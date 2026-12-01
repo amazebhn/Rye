@@ -88,7 +88,7 @@ import { CLEF_MODELS, clefTarget, ollamaDecisionModelsOrEmpty, resolveDecisionMo
 import { listOllamaModels, probeEmbeddingModel, sameModel } from "./embeddings/models.js";
 import { ollamaRerankProblem } from "./embeddings/rerank.js";
 import { getCopilotBearerToken } from "./copilot-auth.js";
-import { copilotFetch, fetchCopilotModels, readModelsCache, supportsChatCompletions } from "./copilot-models.js";
+import { copilotFetch, fetchCopilotModels, readModelsCache, copilotServesChat } from "./copilot-models.js";
 import { fetchOllamaModels } from "./llm-provider.js";
 import { CLAUDE_MODEL_ALIASES, claudeHarnessInfo } from "./harness/claude-sdk.js";
 import { ChatKindRegistry, codeChatKind, kindChatTurn } from "./chat/kinds.js";
@@ -1501,11 +1501,11 @@ async function listProviderModels(cfg: ReturnType<typeof getSettings>, chatOnly:
     if (provider === "copilot") {
       try {
         const live = await fetchCopilotModels();
-        models.push(...(chatOnly ? live.filter(supportsChatCompletions) : live));
+        models.push(...(chatOnly ? live.filter(copilotServesChat) : live));
       } catch (err) {
         // Serve the last successful fetch rather than a stale hardcoded list.
         const cached = readModelsCache();
-        models.push(...(cached?.models ?? []).filter((m) => !chatOnly || supportsChatCompletions(m)));
+        models.push(...(cached?.models ?? []).filter((m) => !chatOnly || copilotServesChat(m)));
         cachedAt = cached?.fetchedAt;
         errors.push(`Copilot: ${err instanceof Error ? err.message : String(err)}`);
       }

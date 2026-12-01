@@ -7,9 +7,11 @@
 
 import { createModels, createProvider, type ProviderAuth } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
+import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import { join } from "node:path";
 import { DATA_DIR, getSettings, type LlmProvider, type Settings } from "./config.js";
 import { getCopilotBearerToken } from "./copilot-auth.js";
+import { copilotApiFor } from "./copilot-models.js";
 import { CLAUDE_SDK_API, CLAUDE_WEB_TOOLS, claudeAgentSdkApi } from "./harness/claude-sdk.js";
 import { ollamaModelSeesImages } from "./embeddings/models.js";
 
@@ -65,7 +67,7 @@ export async function providerForModel(settings: Settings, id: string): Promise<
 export interface ResolvedModel {
   id: string;
   name: string;
-  api: "openai-completions" | typeof CLAUDE_SDK_API;
+  api: "openai-completions" | "openai-responses" | typeof CLAUDE_SDK_API;
   provider: "github-copilot" | "ollama" | "claude";
   baseUrl: string;
   headers?: Record<string, string>;
@@ -104,17 +106,25 @@ const perRequestKeyAuth = (name: string): ProviderAuth => ({
 });
 
 /**
- * The Models collection every LLM call goes through. Copilot and Ollama speak
- * the OpenAI completions API at the baseUrl on each ResolvedModel, and the
- * Claude harness runs the Agent SDK, so the models list stays empty and
- * resolveModel builds definitions on demand.
+ * The Models collection every LLM call goes through. Ollama speaks the OpenAI
+ * completions API; Copilot serves each model on /chat/completions or
+ * /responses (its catalog says which), so it gets both and pi-ai dispatches on
+ * `model.api`. The Claude harness runs the Agent SDK. The models lists stay
+ * empty and resolveModel builds definitions on demand.
  */
 export const models = createModels();
-for (const [id, name] of [["github-copilot", "GitHub Copilot"], ["ollama", "Ollama"]] as const) {
-  models.setProvider(
-    createProvider({ id, name, auth: perRequestKeyAuth(name), models: [], api: openAICompletionsApi() }),
-  );
-}
+models.setProvider(
+  createProvider({
+    id: "github-copilot",
+    name: "GitHub Copilot",
+    auth: perRequestKeyAuth("GitHub Copilot"),
+    models: [],
+    api: { "openai-completions": openAICompletionsApi(), "openai-responses": openAIResponsesApi() },
+  }),
+);
+models.setProvider(
+  createProvider({ id: "ollama", name: "Ollama", auth: perRequestKeyAuth("Ollama"), models: [], api: openAICompletionsApi() }),
+);
 models.setProvider(
   createProvider({
     id: "claude",
@@ -147,10 +157,13 @@ export async function resolveModel(settings: Settings, id: string): Promise<Reso
     };
   }
   if (provider === "copilot") {
+    // A model on neither endpoint keeps the old completions route; Copilot's own error then explains.
+    const api = copilotApiFor(id) ?? "openai-completions";
     return {
       ...SHARED,
       id,
       name: "GitHub Copilot",
+      api,
       provider: "github-copilot",
       baseUrl: settings.copilot.base_url,
       // pi-ai's "github-copilot" provider expects these Copilot integration headers.

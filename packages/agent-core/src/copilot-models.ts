@@ -21,7 +21,15 @@ const LAST_RESORT_MODEL = "claude-sonnet-4.5";
 export interface ModelsCache {
   models: string[];
   fetchedAt: number;
+  /** `supported_endpoints` per model id, for models whose metadata lists them. */
+  endpoints?: Record<string, string[]>;
 }
+
+/** The pi-ai API that talks to a Copilot model's inference endpoint. */
+export type CopilotApi = "openai-completions" | "openai-responses";
+
+// Latest endpoints seen from the live catalog, so routing doesn't reread the cache file each turn.
+let liveEndpoints: Record<string, string[]> | null = null;
 
 /**
  * Copilot fetch with auth retry.
@@ -60,10 +68,10 @@ export function readModelsCache(): ModelsCache | null {
   }
 }
 
-export function writeModelsCache(models: string[]): void {
+export function writeModelsCache(models: string[], endpoints?: Record<string, string[]>): void {
   try {
     mkdirSync(DATA_DIR, { recursive: true });
-    writeFileSync(MODELS_CACHE_FILE, JSON.stringify({ models, fetchedAt: Date.now() }), "utf8");
+    writeFileSync(MODELS_CACHE_FILE, JSON.stringify({ models, fetchedAt: Date.now(), endpoints }), "utf8");
   } catch {
     // Best-effort; a failed cache write just means we refetch next time.
   }
@@ -77,10 +85,44 @@ export async function fetchCopilotModels(): Promise<string[]> {
     { "Copilot-Integration-Id": "vscode-chat", "Editor-Version": "vscode/1.90.0" }
   );
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-  const data = (await resp.json()) as { data?: Array<{ id: string; capabilities?: { type?: string } }> };
-  const models = (data.data ?? []).filter((m) => m.capabilities?.type === "chat").map((m) => m.id);
-  if (models.length > 0) writeModelsCache(models);
+  const data = (await resp.json()) as {
+    data?: Array<{ id: string; capabilities?: { type?: string }; supported_endpoints?: unknown }>;
+  };
+  const chat = (data.data ?? []).filter((m) => m.capabilities?.type === "chat");
+  const models = chat.map((m) => m.id);
+  const endpoints: Record<string, string[]> = {};
+  for (const m of chat) {
+    if (Array.isArray(m.supported_endpoints)) {
+      endpoints[m.id] = m.supported_endpoints.filter((e): e is string => typeof e === "string");
+    }
+  }
+  if (models.length > 0) {
+    liveEndpoints = endpoints;
+    writeModelsCache(models, endpoints);
+  }
   return models;
+}
+
+/** Endpoints the catalog lists for a model, or undefined when it lists none or the model is unknown. */
+export function copilotEndpoints(id: string): string[] | undefined {
+  liveEndpoints ??= readModelsCache()?.endpoints ?? null;
+  return liveEndpoints?.[id];
+}
+
+/**
+ * The API to call a Copilot model with, from its `supported_endpoints`, or
+ * null when it serves neither /chat/completions nor /responses. Models without
+ * that metadata (older gpt-4 family) are served on /chat/completions; when the
+ * catalog has never been fetched, ids are matched by family instead.
+ */
+export function copilotApiFor(id: string, endpoints = copilotEndpoints(id)): CopilotApi | null {
+  if (!endpoints) {
+    if (liveEndpoints && Object.keys(liveEndpoints).length > 0) return "openai-completions";
+    return /^(gpt-[5-9]|o\d)|codex|grok/i.test(id) ? "openai-responses" : "openai-completions";
+  }
+  if (endpoints.includes("/chat/completions")) return "openai-completions";
+  if (endpoints.includes("/responses")) return "openai-responses";
+  return null;
 }
 
 /** Compare dotted version strings segment by segment, e.g. "4.6" < "5". */
@@ -193,7 +235,7 @@ export async function autoSelectStrongModel(): Promise<string> {
   return model;
 }
 
-/** Whether Copilot serves this model on /chat/completions, which Rye uses. */
-export function supportsChatCompletions(id: string): boolean {
-  return !/^(gpt-5|o\d)|codex|grok/i.test(id);
+/** Whether Copilot serves this model on an endpoint Rye can call (/chat/completions or /responses). */
+export function copilotServesChat(id: string): boolean {
+  return copilotApiFor(id) !== null;
 }
