@@ -3,9 +3,10 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ChevronRight, CircleAlert } from "lucide-react";
 import type { ToolCall } from "../../utils/types";
-import { toolLabel } from "../../utils/toolLabel";
+import { codeStepSummary, toolLabel } from "../../utils/toolLabel";
 import InlineMarkdown from "./InlineMarkdown";
-import ToolChip, { STATUS_TEXT, ToolDetails, hasToolDetails, toolStatus, type ToolStatus } from "./ToolChip";
+import ToolChip, { STATUS_TEXT, SummaryLine, ToolDetails, hasToolDetails, toolStatus, type ToolStatus } from "./ToolChip";
+import { StepContext } from "./stepContext";
 import Collapse from "../shared/Collapse";
 
 const REMARK_PLUGINS = [remarkGfm];
@@ -58,9 +59,16 @@ function ThinkingBlock({ thinking, toolCalls, summary, live, awaiting, sessionId
   // A lone tool call is the step itself: show its details directly instead of a nested row repeating the title.
   const soloTool = toolCalls.length === 1 ? toolCalls[0] : undefined;
   const expandable = hasThinking || (soloTool ? hasToolDetails(soloTool, statuses[0]) : toolCalls.length > 0);
+  // In a code chat the step reads as what the engine did: "Edited `src/a.ts` +1 −1", "Read 3 files".
+  const code = React.useContext(StepContext);
+  const codeSummary = code && !summary?.trim() ? codeStepSummary(toolCalls, statuses, code.tools) : undefined;
   const title = (
     <span className="timeline-step-title">
-      <InlineMarkdown text={stepTitle(summary, toolCalls, toolCalls[statuses.indexOf("running")], thinking, live)} />
+      {codeSummary ? (
+        <SummaryLine summary={codeSummary} />
+      ) : (
+        <InlineMarkdown text={stepTitle(summary, toolCalls, toolCalls[statuses.indexOf("running")], thinking, live)} />
+      )}
     </span>
   );
 

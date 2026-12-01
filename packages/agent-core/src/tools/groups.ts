@@ -246,6 +246,11 @@ export interface ToolGroupSelectionInput {
   /** Mode instructions from the UI, e.g. SOP or Skill editing. */
   systemPromptSuffix?: string;
   sessionId?: string;
+  /**
+   * Skip the decision model: keyword picks plus the groups used earlier only. Voice turns set it, since the
+   * decision model can take seconds before the reply starts; the agent still loads any group with load_tools_tool.
+   */
+  fast?: boolean;
 }
 
 /** Returns the group ids to enable besides core. */

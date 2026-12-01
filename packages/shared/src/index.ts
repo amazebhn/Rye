@@ -5,6 +5,8 @@
 import type { CodeSessionStatus } from "./code";
 
 export * from "./code";
+export * from "./voice";
+export * from "./voice-stream";
 
 export interface ChatMessage {
   role: "user" | "assistant" | "tool";
@@ -38,6 +40,10 @@ export type SSEEvent = {
   session_id?: string;
   /** Code sessions: the event's sequence number in the session's event log (also the SSE frame's `id:`). */
   seq?: number;
+  /** Code sessions: when the event was logged (epoch ms), so a view opened later shows real durations. */
+  at?: number;
+  /** Code sessions, on `done`: the turn was cut short by the user's next message (it steered the run). */
+  interrupted?: true;
   content?: string;
   error?: string;
   // agent fields
@@ -46,6 +52,10 @@ export type SSEEvent = {
   // tool_start / tool_result fields
   name?: string;
   args?: Record<string, unknown>;
+  /** Code sessions, on `tool_result`: the engine reported the call as failed (a command's non-zero exit, a refused call). */
+  is_error?: true;
+  /** Code sessions, on `tool_result`: how long the call ran, not counting the wait for an approval it needed. */
+  duration_ms?: number;
   // usage fields
   input_tokens?: number;
   output_tokens?: number;

@@ -466,6 +466,8 @@ class AcpCodeRun implements CodeRun, AgentClient {
   private interrupted = false;
   private replaying = false;
   private toolCalls = 0;
+  /** Plan updates forwarded so far (each gets its own call id). */
+  private plans = 0;
   private waitingOnUser = 0;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly home: string;
@@ -897,8 +899,23 @@ class AcpCodeRun implements CodeRun, AgentClient {
       case "tool_call":
       case "tool_call_update":
         return this.onToolCall(u as unknown as ToolCallFields);
+      case "plan": {
+        // The agent's plan, reported as Claude Code reports its own (`TodoWrite`), which is what the
+        // code chat's plan row reads. Not a tool call of the agent's: it doesn't count toward the limit.
+        const entries = Array.isArray(u.entries) ? (u.entries as Array<{ content?: unknown; status?: unknown } | null>) : [];
+        const todos = entries.flatMap((e) =>
+          e && typeof e.content === "string" && e.content.trim()
+            ? [{ content: e.content, status: e.status === "completed" || e.status === "in_progress" ? e.status : "pending" }]
+            : [],
+        );
+        if (todos.length === 0) return;
+        const id = `plan-${++this.plans}`;
+        this.emit({ type: "tool_start", id, name: "TodoWrite", args: { todos } });
+        this.emit({ type: "tool_result", id, content: "", isError: false });
+        return;
+      }
       default:
-        // Thoughts, plans, commands, modes and context use aren't shown in a code chat.
+        // Thoughts, commands, modes and context use aren't shown in a code chat.
         return;
     }
   }

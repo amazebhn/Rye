@@ -13,17 +13,31 @@ import {
   Globe,
   MessageCircleQuestion,
   Search,
+  SquareTerminal,
   Ticket,
   Workflow,
   Wrench,
   type LucideIcon,
 } from "lucide-react";
-import { isToolError, toolDetail, toolLabel } from "../../utils/toolLabel";
+import { codeToolSummary, isToolError, toolDetail, toolLabel, type CodeToolSummary } from "../../utils/toolLabel";
 import ResultTable from "../results/ResultTable";
 import { ARTIFACT_MARKER_ALL } from "../artifacts/ArtifactCard";
 import { CODE_SESSION_MARKER_ALL } from "../code/CodeSessionCard";
+import Stat from "../code/Stat";
 import Collapse from "../shared/Collapse";
 import InlineMarkdown from "./InlineMarkdown";
+import { StepContext } from "./stepContext";
+
+/** A coding engine's step as one line (code chats): the label, an edit's ± counts, then a quiet note. */
+export function SummaryLine({ summary }: { summary: CodeToolSummary }) {
+  return (
+    <>
+      <InlineMarkdown text={summary.label} />
+      {summary.stat && <Stat file={summary.stat} />}
+      {summary.note && <span className="step-note">{summary.note}</span>}
+    </>
+  );
+}
 
 const RESULT_MARKER = /\[rye:result:(res_[a-z0-9]+)\]/;
 // Huge payloads are slow to lay out; Copy still gets the full text.
@@ -49,6 +63,10 @@ export function toolStatus(tc: ToolCall, live: boolean, awaiting: boolean): Tool
 
 function toolIcon(name: string): LucideIcon {
   if (name.startsWith("mcp__") || name === "WebSearch" || name === "WebFetch") return Globe;
+  // A coding engine's tools (code chats).
+  if (/^(Read|Write|Edit|MultiEdit|NotebookEdit)$/.test(name)) return FileText;
+  if (name === "Bash") return SquareTerminal;
+  if (name === "Grep" || name === "Glob") return Search;
   if (/^(sql|mysql|result)_/.test(name)) return Database;
   if (/^(cloudwatch|rds|ecs|ec2|alb)_/.test(name)) return Cloud;
   if (name.startsWith("git_")) return GitBranch;
@@ -164,6 +182,9 @@ interface Props extends ResultProps {
 
 // A tool call's arguments and result.
 export function ToolDetails({ tc, sessionId, status, onNewChat, className = "tool-row-body" }: Props & { className?: string }) {
+  // A code chat shows a command's output, an edit's lines or a file's text instead of raw arguments.
+  const custom = React.useContext(StepContext)?.renderDetails?.(tc, status);
+  if (custom !== undefined && custom !== null) return <div className={className}>{custom}</div>;
   const argEntries = Object.entries(tc.args);
   // A pending approval's result is a placeholder for the model.
   const showResult = tc.result !== undefined && status !== "awaiting";
@@ -183,15 +204,17 @@ export function hasToolDetails(tc: ToolCall, status: ToolStatus): boolean {
 // One tool call in a timeline step; expands to its arguments and result.
 export default function ToolChip({ tc, sessionId, status, onNewChat }: Props) {
   const [open, setOpen] = useState(false);
+  const code = React.useContext(StepContext);
+  const summary = code ? codeToolSummary(tc, code.tools, status) : undefined;
   const Icon = toolIcon(tc.name);
-  const detail = toolDetail(tc);
+  const detail = toolDetail(tc, code?.tools);
   const hasDetail = hasToolDetails(tc, status);
 
   const head = (
     <>
       <Icon size={14} className="tool-row-icon" aria-hidden="true" />
       <span className="tool-row-label">
-        <InlineMarkdown text={toolLabel(tc)} />
+        {summary ? <SummaryLine summary={summary} /> : <InlineMarkdown text={toolLabel(tc, code?.tools)} />}
       </span>
       {detail && <span className="tool-row-detail">{detail}</span>}
       <RowStatus status={status} />

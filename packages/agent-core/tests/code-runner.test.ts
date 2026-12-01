@@ -398,6 +398,7 @@ describe("CodeRunner", () => {
     for (const action of [
       () => h.runner.stage(session.id, ["src/app.ts"], true),
       () => h.runner.discard(session.id, ["src/app.ts"]),
+      () => h.runner.undoTurn(session.id, 1),
       () => h.runner.createBranch(session.id, {}),
       () => h.runner.merge(session.id, {}),
       () => h.runner.archive(session.id),
@@ -535,5 +536,166 @@ describe("CodeRunner", () => {
     const rec = h.store.get(session.id)!;
     expect(rec.status).toBe("archived");
     expect(git(h.repo, ["for-each-ref", "--format=%(refname)", `refs/rye/${session.id}/`])).toContain("turn-1");
+  }, TIMEOUT);
+
+  /** Turn 1 adds a file; later turns rewrite it, add another, delete one and commit part of it in the clone. */
+  const busyScript: FakeScript = async function* (ctx) {
+    const repo = ctx.options.workspace.repoDir;
+    const said = ctx.options.input.text.split("\n")[0];
+    yield { type: "engine_session", id: "engine-undo" };
+    writeFileSync(join(repo, "src", "new.ts"), `export const said = ${JSON.stringify(said)};\n`);
+    if (said !== "first") {
+      writeFileSync(join(repo, "src", "extra.ts"), "export const extra = true;\n");
+      rmSync(join(repo, "src", "app.ts"), { force: true });
+      // The agent commits part of its work, as a real one may.
+      git(repo, ["add", "src/extra.ts"]);
+      git(repo, ["commit", "-q", "-m", `agent: ${said}`]);
+      writeFileSync(join(repo, "README.md"), `# Demo\n\n${said}\n`);
+    }
+    yield { type: "text", delta: `Did ${said}.` };
+    yield { type: "done", reason: "end" };
+  };
+
+  test("each snapshot says where its turn's changes start; `until` compares up to a snapshot", async () => {
+    const h = harness(busyScript);
+    const { session, chatId } = await h.runner.create({ repo: "demo", task: "first" });
+    await h.runner.idle(session.id);
+    await h.runner.send(chatId, { message: "second" });
+    await h.runner.idle(session.id);
+    const snaps = await h.runner.snapshots(session.id);
+    expect(snaps.snapshots.map((s) => [s.turn, s.since, s.undone])).toEqual([[1, "base", undefined], [2, "turn-1", undefined]]);
+    expect(snaps.current).toBe("turn-1");
+    expect(snaps.turn).toBe(2);
+    // Turn 1's own changes, though the workspace has moved on.
+    const first = await h.runner.changes(session.id, "base", "turn-1");
+    expect(first.until).toBe("turn-1");
+    expect(first.files.map((f) => [f.path, f.status])).toEqual([["src/new.ts", "added"]]);
+    expect(first.files[0].blob).toMatch(/^[0-9a-f]{40}/);
+    const second = await h.runner.changes(session.id, "turn-1", "turn-2");
+    expect(second.files.map((f) => [f.path, f.status])).toEqual([["README.md", "modified"], ["src/app.ts", "deleted"], ["src/extra.ts", "added"], ["src/new.ts", "modified"]]);
+    expect(second.files.find((f) => f.path === "src/app.ts")!.blob).toBeUndefined();
+    // A file's object id changes when the file does (what a "reviewed" mark is kept against).
+    expect(second.files.find((f) => f.path === "src/new.ts")!.blob).not.toBe(first.files[0].blob);
+    const diff = await h.runner.fileDiff(session.id, "src/new.ts", "base", "turn-1");
+    expect(diff.file.hunks![0].lines.map((l) => l.text)).toEqual(['export const said = "first";']);
+    await expect(h.runner.changes(session.id, "base", "turn-9")).rejects.toMatchObject({ code: "not_found" });
+    await expect(h.runner.changes(session.id, "base", "nonsense")).rejects.toMatchObject({ code: "invalid" });
+  }, TIMEOUT);
+
+  test("undo turn: the files go back to the previous snapshot, nothing is deleted, and the engine is told once", async () => {
+    const h = harness(busyScript);
+    const { session, chatId } = await h.runner.create({ repo: "demo", task: "first" });
+    await h.runner.idle(session.id);
+    await h.runner.send(chatId, { message: "second" });
+    await h.runner.idle(session.id);
+    const clone = join(h.root, session.id, "repo");
+    const headBefore = git(clone, ["rev-parse", "HEAD"]);
+    const refsBefore = git(h.repo, ["for-each-ref", "--format=%(refname) %(objectname)", `refs/rye/${session.id}/`]).split("\n");
+
+    // Only the latest turn, and only with a real turn number.
+    await expect(h.runner.undoTurn(session.id, 1)).rejects.toMatchObject({ code: "invalid", status: 400 });
+    await expect(h.runner.undoTurn(session.id, 3)).rejects.toMatchObject({ code: "invalid" });
+    await expect(h.runner.undoTurn(session.id, "2")).rejects.toMatchObject({ code: "invalid" });
+    await expect(h.runner.undoTurn("cs_none", 2)).rejects.toMatchObject({ code: "not_found" });
+
+    const undone = await h.runner.undoTurn(session.id, 2);
+    expect(undone.turn).toBe(2);
+    expect(undone.restoredTo).toBe("turn-1");
+    expect(undone.snapshot.ref).toBe(`refs/rye/${session.id}/undo-2`);
+    // The workspace is turn 1's again: the rewrite, the new file and the deletion are all undone.
+    expect(readFileSync(join(clone, "src", "new.ts"), "utf8")).toBe('export const said = "first";\n');
+    expect(existsSync(join(clone, "src", "extra.ts"))).toBe(false);
+    expect(readFileSync(join(clone, "src", "app.ts"), "utf8")).toBe("export const x = 1;\n");
+    expect(readFileSync(join(clone, "README.md"), "utf8")).toBe("# Demo\n");
+    expect(undone.changes.files.map((f) => f.path)).toEqual(["src/new.ts"]);
+    expect((await h.runner.changes(session.id, "turn-1")).files).toEqual([]);
+    // The agent's commit is still there (HEAD didn't move), and every snapshot is kept, plus the one before the undo.
+    expect(git(clone, ["rev-parse", "HEAD"])).toBe(headBefore);
+    const refsAfter = git(h.repo, ["for-each-ref", "--format=%(refname) %(objectname)", `refs/rye/${session.id}/`]).split("\n");
+    for (const ref of refsBefore) expect(refsAfter).toContain(ref);
+    expect(refsAfter).toHaveLength(refsBefore.length + 1);
+    // The state before the undo can be read back from its snapshot.
+    expect(git(h.repo, ["show", `refs/rye/${session.id}/undo-2:src/new.ts`])).toBe('export const said = "second";');
+    expect(git(h.repo, ["show", `refs/rye/${session.id}/undo-2:src/extra.ts`])).toBe("export const extra = true;");
+    // The user's checkout is untouched.
+    expect(git(h.repo, ["status", "--porcelain"])).toBe("");
+    expect(git(h.repo, ["rev-parse", "--abbrev-ref", "HEAD"])).toBe("main");
+
+    const snaps = await h.runner.snapshots(session.id);
+    expect(snaps.snapshots.map((s) => [s.turn, s.since, s.undone])).toEqual([[1, "base", undefined], [2, "turn-1", true]]);
+    expect(snaps.current).toBe("turn-1");
+    // Once only.
+    await expect(h.runner.undoTurn(session.id, 2)).rejects.toMatchObject({ code: "invalid" });
+    expect(h.store.get(session.id)!.activity).toBe("ready");
+
+    // The next turn's prompt says the files went back; the one after doesn't.
+    await h.runner.send(chatId, { message: "third" });
+    await h.runner.idle(session.id);
+    expect(h.engine.runs[2].options.input.text).toContain("The user undid your last turn in Rye");
+    expect(h.engine.runs[2].options.input.text).toContain("<rye_context>");
+    expect(h.engine.runs[2].options.input.text).toContain("the end of turn 1");
+    expect(h.store.get(session.id)!.revertNote).toBeUndefined();
+    await h.runner.send(chatId, { message: "fourth" });
+    await h.runner.idle(session.id);
+    expect(h.engine.runs[3].options.input.text).not.toContain("undid your last turn");
+    // A turn after an undone one starts from where the undo left the files, not from the undone snapshot.
+    const later = await h.runner.snapshots(session.id);
+    expect(later.snapshots.map((s) => [s.turn, s.since, s.undone])).toEqual([[1, "base", undefined], [2, "turn-1", true], [3, "turn-1", undefined], [4, "turn-3", undefined]]);
+    expect(later.current).toBe("turn-3");
+  }, TIMEOUT);
+
+  test("undoing the first turn goes back to the base", async () => {
+    const h = harness(editScript);
+    const { session } = await h.runner.create({ repo: "demo", task: "only" });
+    await h.runner.idle(session.id);
+    expect(h.store.get(session.id)!.activity).toBe("ready");
+    const undone = await h.runner.undoTurn(session.id, 1);
+    expect(undone.restoredTo).toBe("base");
+    expect(undone.changes.files).toEqual([]);
+    expect(existsSync(join(h.root, session.id, "repo", "src", "new.ts"))).toBe(false);
+    expect(h.store.get(session.id)!.activity).toBe("idle");
+    expect(h.store.get(session.id)!.revertNote).toContain("the session's starting point, main");
+    // Archived: nothing to undo in.
+    await h.runner.archive(session.id);
+    await expect(h.runner.undoTurn(session.id, 1)).rejects.toMatchObject({ code: "archived" });
+  }, TIMEOUT);
+
+  test("a command's duration leaves out the wait for its approval, and a failed call is marked", async () => {
+    const h = harness(async function* (ctx) {
+      yield { type: "tool_start", id: "c1", name: "Bash", args: { command: "bun add x" } };
+      await ctx.options.approve({ id: "ask-1", sessionId: ctx.options.workspace.sessionId, toolName: "Bash", toolUseId: "c1", kind: "command", category: "install", reason: "installs packages", command: "bun add x", cwd: "", hosts: [], pattern: "bun add *" });
+      await ctx.sleep(20);
+      yield { type: "tool_result", id: "c1", content: "exit 1", isError: true };
+      yield { type: "done", reason: "end" };
+    });
+    const { session } = await h.runner.create({ repo: "demo", task: "install" });
+    const promptOf = () => h.log(session.id).find((e) => e.event.type === "prompt")?.event;
+    await waitFor(() => promptOf() !== undefined, 5000, "the prompt");
+    // The user takes a while to answer.
+    await Bun.sleep(400);
+    h.runner.answer(session.id, promptOf()!.prompt_id!, ALLOW_ONCE);
+    await h.runner.idle(session.id);
+    const result = h.log(session.id).find((e) => e.event.type === "tool_result")!.event;
+    expect(result.is_error).toBe(true);
+    expect(result.duration_ms).toBeGreaterThanOrEqual(15);
+    expect(result.duration_ms).toBeLessThan(300);
+    const command = h.runner.commands(session.id).commands[0];
+    expect(command.status).toBe("failed");
+    expect(command.durationMs!).toBeLessThan(300);
+  }, TIMEOUT);
+
+  test("a steering message marks the turn it cut short", async () => {
+    const h = harness(async function* (ctx) {
+      yield { type: "text", delta: "starting " };
+      const steer = await ctx.nextSteer();
+      yield { type: "text", delta: `got ${steer?.split("\n")[0]}` };
+      yield { type: "done", reason: "end" };
+    });
+    const { session, chatId } = await h.runner.create({ repo: "demo", task: "wait for me" });
+    await waitFor(() => h.log(session.id).some((e) => e.event.type === "token"));
+    await h.runner.send(chatId, { message: "use tabs" });
+    await h.runner.idle(session.id);
+    const dones = h.log(session.id).filter((e) => e.event.type === "done").map((e) => e.event.interrupted);
+    expect(dones).toEqual([true, undefined]);
   }, TIMEOUT);
 });

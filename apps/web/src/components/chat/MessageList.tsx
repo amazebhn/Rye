@@ -700,9 +700,12 @@ interface Props {
   onPromptAnswer: (answer: string) => void;
   /** Drawn under a reply (after its cards), given the index of the reply's last message: a code chat's changes summary. */
   afterReply?: (lastIndex: number) => React.ReactNode;
+  /** Who signs the replies when it isn't Rye or an agent: a code chat's engine ("Claude", "Copilot"). */
+  assistantName?: string;
 }
 
 interface MessageProps {
+  assistantName?: string;
   // A user message, or an assistant reply: segments alternating with the prompt answers between them.
   msgs: RenderMessage[];
   sessionId: string;
@@ -741,6 +744,7 @@ export default function MessageList({
   pendingPrompt,
   onPromptAnswer,
   afterReply,
+  assistantName,
 }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -1045,6 +1049,7 @@ export default function MessageList({
     continuing,
     setContinuing,
     afterReply,
+    assistantName,
   };
 
   return (
@@ -1260,6 +1265,7 @@ export function Message({
   continuing,
   setContinuing,
   afterReply,
+  assistantName,
 }: MessageProps) {
   const msg = msgs[0];
   const lastMsg = msgs[msgs.length - 1];
@@ -1322,7 +1328,7 @@ export function Message({
             <AgentAvatar agent={respondingAgent} size="md" hideTooltip />
           </AgentHoverCard>
         ) : (
-          "Rye"
+          assistantName ?? "Rye"
         )}
       </span>
       <div

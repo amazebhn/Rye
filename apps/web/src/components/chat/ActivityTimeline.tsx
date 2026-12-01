@@ -1,8 +1,9 @@
-import React, { useCallback, useRef, useState } from "react";
+import React, { useCallback, useContext, useMemo, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import type { AgentTurn, ToolCall } from "../../utils/types";
-import { isToolError } from "../../utils/toolLabel";
+import { codeSteps, isToolError } from "../../utils/toolLabel";
 import ThinkingBlock from "./ThinkingBlock";
+import { StepContext } from "./stepContext";
 import Collapse from "../shared/Collapse";
 
 type NewChat = (opts: { display: string; context: string }) => void;
@@ -41,10 +42,18 @@ export default function ActivityTimeline({
   // Stable identity so memoised steps skip the per-token re-renders.
   const stableNewChat = useCallback<NewChat>((opts) => onNewChatRef.current?.(opts), []);
 
-  const steps: AgentTurn[] = toolCalls.length > 0 ? [...turns, { thinking: "", toolCalls }] : turns;
+  // A code chat's steps are tidied for reading (reads grouped, plan updates left to the plan's own place).
+  const code = useContext(StepContext);
+  const { steps, liveIndex } = useMemo(() => {
+    const all: AgentTurn[] = toolCalls.length > 0 ? [...turns, { thinking: "", toolCalls }] : turns;
+    const last = toolCalls.length > 0 ? all.length - 1 : -1;
+    if (!code) return { steps: all, liveIndex: last };
+    const tidy = codeSteps(all, last);
+    return { steps: tidy.steps, liveIndex: tidy.live };
+  }, [turns, toolCalls, code]);
   if (steps.length === 0) return null;
 
-  const open = manualOpen ?? (streaming || awaiting);
+  const open = manualOpen ?? (streaming || awaiting || (code?.keepOpenUpTo !== undefined && steps.length <= code.keepOpenUpTo));
   const failed = steps.filter((s) => s.toolCalls.some(isToolError)).length;
   const label = [
     streaming ? "Working…" : durationMs !== undefined ? `Worked for ${formatElapsed(durationMs)}` : null,
@@ -53,7 +62,6 @@ export default function ActivityTimeline({
   ]
     .filter(Boolean)
     .join(" · ");
-  const liveIndex = toolCalls.length > 0 ? steps.length - 1 : -1;
 
   return (
     <div className={`activity${open ? " open" : ""}`}>

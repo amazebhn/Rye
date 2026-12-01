@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Archive, ArrowDownUp, Check, CircleDollarSign, Copy, ExternalLink, FileDiff, GitBranch, ShieldCheck, ShieldOff, X } from "lucide-react";
+import { Archive, ArrowDownUp, Check, CircleDollarSign, Copy, ExternalLink, FileDiff, GitBranch, ShieldCheck, ShieldOff, SquareTerminal, X } from "lucide-react";
 import type { CodePolicyResponse, CodeSessionDetail, CodeSessionStatus } from "@rye/shared";
 import { codeApi } from "../../utils/codeApi";
 import Modal from "../shared/Modal";
@@ -121,12 +121,34 @@ function ResumeRow({ command }: { command: string }) {
   );
 }
 
+/** "Commands N": the commands the agent ran, opened as a list (they used to be the Log tab). */
+function CommandsRow({ count, onOpen }: { count?: number; onOpen: () => void }) {
+  return (
+    <button type="button" role="menuitem" className="sidebar-dropdown-item code-menu-count" onClick={onOpen} title="The commands the agent ran, with their output">
+      <SquareTerminal size={17} aria-hidden="true" />
+      <span>Commands</span>
+      {count !== undefined && count > 0 && <span className="code-menu-n">{count}</span>}
+    </button>
+  );
+}
+
 /**
  * The header's branch chip: the session's branch, short, with a dot when the base has moved on. It opens
- * the session's details (repo, branch ← base, ahead/behind, files, checks, cost, sandbox) with Open in
- * editor and Continue in terminal under them; on a phone, the details as a sheet.
+ * the session's details (repo, branch ← base, ahead/behind, files, checks, cost, sandbox) with Commands,
+ * Open in editor and Continue in terminal under them; on a phone, the details and Commands as a sheet.
  */
-export default function BranchChip({ detail, status, phone }: { detail: CodeSessionDetail; status: CodeSessionStatus | null; phone: boolean }) {
+export default function BranchChip({
+  detail,
+  status,
+  phone,
+  commands,
+}: {
+  detail: CodeSessionDetail;
+  status: CodeSessionStatus | null;
+  phone: boolean;
+  /** How many commands the agent ran (when known) and how to open their list. */
+  commands?: { count?: number; onOpen: () => void };
+}) {
   const [sheet, setSheet] = useState(false);
   const branch = status?.branch ?? null;
   const name = branch?.branch ?? detail.branch;
@@ -150,6 +172,11 @@ export default function BranchChip({ detail, status, phone }: { detail: CodeSess
         {sheet && (
           <Modal title="Branch" className="modal--compact code-facts-sheet" onClose={() => setSheet(false)}>
             <BranchFacts detail={detail} status={status} />
+            {commands && (
+              <div className="code-facts-actions">
+                <CommandsRow count={commands.count} onOpen={() => { setSheet(false); commands.onOpen(); }} />
+              </div>
+            )}
           </Modal>
         )}
       </>
@@ -161,9 +188,10 @@ export default function BranchChip({ detail, status, phone }: { detail: CodeSess
       {(close) => (
         <>
           <BranchFacts detail={detail} status={status} />
+          {(commands || (!archived && (detail.editorUrl || detail.resumeCommand))) && <div className="sidebar-dropdown-separator" role="separator" />}
+          {commands && <CommandsRow count={commands.count} onOpen={() => { close(); commands.onOpen(); }} />}
           {!archived && (detail.editorUrl || detail.resumeCommand) && (
             <>
-              <div className="sidebar-dropdown-separator" role="separator" />
               {detail.editorUrl && (
                 <a role="menuitem" className="sidebar-dropdown-item" href={detail.editorUrl} onClick={close} title="Open the session's workspace in your editor">
                   <ExternalLink size={17} aria-hidden="true" />

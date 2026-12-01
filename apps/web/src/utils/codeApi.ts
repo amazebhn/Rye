@@ -16,6 +16,8 @@ import { useSyncExternalStore } from "react";
 import type {
   ApprovalAnswerRequest,
   ChangesSince,
+  ChangesUntil,
+  UndoTurnResponse,
   CodeBranchesResponse,
   CodeChangesResponse,
   CodeCommandsResponse,
@@ -101,14 +103,17 @@ export const codeApi = {
   stop: (id: string) => request<CodeOkResponse>("POST", session(id, "/stop"), {}),
   answer: (id: string, promptId: string, body: ApprovalAnswerRequest) =>
     request<CodeOkResponse>("POST", session(id, `/approvals/${enc(promptId)}`), body),
-  changes: (id: string, since: ChangesSince = "base", signal?: AbortSignal) =>
-    request<CodeChangesResponse>("GET", session(id, `/changes${query({ since: since === "base" ? undefined : since })}`), undefined, signal),
-  diff: (id: string, path: string, since: ChangesSince = "base", signal?: AbortSignal) =>
-    request<CodeFileDiffResponse>("GET", session(id, `/diff${query({ path, since: since === "base" ? undefined : since })}`), undefined, signal),
+  /** `until`: up to that turn's snapshot (what one turn changed) instead of the workspace as it is now. */
+  changes: (id: string, since: ChangesSince = "base", signal?: AbortSignal, until?: ChangesUntil) =>
+    request<CodeChangesResponse>("GET", session(id, `/changes${query({ since: since === "base" ? undefined : since, until })}`), undefined, signal),
+  diff: (id: string, path: string, since: ChangesSince = "base", signal?: AbortSignal, until?: ChangesUntil) =>
+    request<CodeFileDiffResponse>("GET", session(id, `/diff${query({ path, since: since === "base" ? undefined : since, until })}`), undefined, signal),
   snapshots: (id: string, signal?: AbortSignal) => request<CodeSnapshotsResponse>("GET", session(id, "/snapshots"), undefined, signal),
   commands: (id: string, signal?: AbortSignal) => request<CodeCommandsResponse>("GET", session(id, "/commands"), undefined, signal),
   stage: (id: string, paths: string[], staged: boolean) => request<CodeChangesResponse>("POST", session(id, "/files/stage"), { paths, staged }),
   discard: (id: string, paths: string[]) => request<DiscardFilesResponse>("POST", session(id, "/files/discard"), { paths }),
+  /** Undo turn: the workspace's files go back to how they were before `turn` (the latest one). */
+  undoTurn: (id: string, turn: number) => request<UndoTurnResponse>("POST", session(id, "/undo"), { turn }),
   draftBranchMessage: (id: string) => request<DraftBranchMessageResponse>("POST", session(id, "/branch/message"), {}),
   createBranch: (id: string, body: CreateBranchRequest) => request<CreateBranchResponse>("POST", session(id, "/branch"), body),
   merge: (id: string, body: MergeWithBaseRequest = {}) => request<MergeResult>("POST", session(id, "/merge"), body),

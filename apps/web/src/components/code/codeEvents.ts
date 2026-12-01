@@ -6,12 +6,21 @@
  * first event after the previous `done` (or `error`) and closes with the next one. User messages are
  * not in the log: they come from the chat's stored messages (the server saves each one when its turn
  * starts) and are paired with the turns in order (`assemble`).
+ *
+ * **Times come from the log.** Every event carries the time it was logged (`at`), so a turn's duration
+ * and a command's are the same whether the view watched them happen, opened half-way or replayed them
+ * after a reload. The browser's clock is only a fallback for a server that doesn't send `at`.
  */
 
 import type { CodeSessionStatus, PendingPrompt, SSEEvent } from "@rye/shared";
 import type { RenderMessage } from "../../utils/types";
 
+/** Bump when what is folded into a transcript changes, so a tab's cached one is rebuilt from the log. */
+export const TRANSCRIPT_VERSION = 3;
+
 export interface CodeTranscript {
+  /** `TRANSCRIPT_VERSION` when it was built. */
+  v?: number;
   /** The last sequence number folded in. */
   seq: number;
   /** One assistant message per turn, oldest first. */
@@ -24,9 +33,12 @@ export interface CodeTranscript {
   status: CodeSessionStatus | null;
 }
 
-export const EMPTY_TRANSCRIPT: CodeTranscript = { seq: 0, turns: [], open: false, prompt: null, status: null };
+export const EMPTY_TRANSCRIPT: CodeTranscript = { v: TRANSCRIPT_VERSION, seq: 0, turns: [], open: false, prompt: null, status: null };
 
 const IGNORED = new Set<SSEEvent["type"]>(["session", "code_status", "agent", "env_changed", "sop_draft", "pause"]);
+
+/** What the runner logged before `interrupted` existed, when a message steered the run. */
+const LEGACY_STEERED = "Continued after your next message.";
 
 function patchLast(t: CodeTranscript, fn: (m: RenderMessage) => RenderMessage): CodeTranscript {
   const turns = [...t.turns];
@@ -35,11 +47,12 @@ function patchLast(t: CodeTranscript, fn: (m: RenderMessage) => RenderMessage): 
 }
 
 /**
- * Folds one event in. `live` is false for events replayed from the log (so no timings are invented
- * for them) and true for ones arriving as they happen.
+ * Folds one event in. Times are the event's own (`at`); without one, `live` says whether the browser's
+ * clock may stand in (an event arriving as it happens) or not (one replayed from the log).
  */
 export function foldCodeEvent(t: CodeTranscript, event: SSEEvent, seq: number, live: boolean): CodeTranscript {
   let next: CodeTranscript = { ...t, seq: Math.max(t.seq, seq) };
+  const at = typeof event.at === "number" ? event.at : live ? Date.now() : undefined;
 
   if (event.type === "code_status" && event.code_status) {
     const status = event.code_status;
@@ -53,12 +66,13 @@ export function foldCodeEvent(t: CodeTranscript, event: SSEEvent, seq: number, l
       if (event.type !== "error") return { ...next, prompt: null };
       next = { ...next, turns: [...next.turns, { role: "assistant", content: "", toolCalls: [] }], open: true };
     }
-    const now = Date.now();
+    const steered = event.type === "done" && (event.interrupted === true || event.content === LEGACY_STEERED);
     next = patchLast(next, (m) => ({
       ...m,
+      ...(steered ? { interrupted: true } : {}),
       meta: {
-        ...(m.meta ?? { startedAt: now }),
-        ...(live && m.meta ? { finishedAt: now } : {}),
+        ...(m.meta ?? { startedAt: at ?? Date.now() }),
+        ...(at !== undefined && m.meta ? { finishedAt: at } : {}),
         status: event.type === "done" ? "done" : "error",
         ...(event.type === "error" ? { error: event.error ?? event.content ?? "The run failed." } : {}),
       },
@@ -68,7 +82,7 @@ export function foldCodeEvent(t: CodeTranscript, event: SSEEvent, seq: number, l
   if (IGNORED.has(event.type)) return next;
 
   if (!next.open) {
-    const opened: RenderMessage = { role: "assistant", content: "", toolCalls: [], ...(live ? { meta: { startedAt: Date.now() } } : {}) };
+    const opened: RenderMessage = { role: "assistant", content: "", toolCalls: [], ...(at !== undefined ? { meta: { startedAt: at } } : {}) };
     next = { ...next, turns: [...next.turns, opened], open: true };
   }
 
@@ -78,7 +92,7 @@ export function foldCodeEvent(t: CodeTranscript, event: SSEEvent, seq: number, l
       return patchLast(next, (m) => ({
         ...m,
         content: m.content + event.content,
-        ...(live && m.meta && !m.meta.firstTokenAt ? { meta: { ...m.meta, firstTokenAt: Date.now() } } : {}),
+        ...(at !== undefined && m.meta && !m.meta.firstTokenAt ? { meta: { ...m.meta, firstTokenAt: at } } : {}),
       }));
     case "iter_start":
       return patchLast(next, (m) => {
@@ -95,14 +109,28 @@ export function foldCodeEvent(t: CodeTranscript, event: SSEEvent, seq: number, l
       });
     case "tool_start":
       if (!event.name) return next;
-      return patchLast(next, (m) => ({ ...m, toolCalls: [...(m.toolCalls ?? []), { name: event.name!, args: event.args ?? {} }] }));
+      return patchLast(next, (m) => ({
+        ...m,
+        toolCalls: [...(m.toolCalls ?? []), { name: event.name!, args: event.args ?? {}, ...(at !== undefined ? { startedAt: at } : {}) }],
+      }));
     case "tool_result": {
       if (!event.name) return next;
       return patchLast(next, (m) => {
         const calls = [...(m.toolCalls ?? [])];
         for (let i = calls.length - 1; i >= 0; i--) {
           if (calls[i].name === event.name && calls[i].result === undefined) {
-            calls[i] = { ...calls[i], result: event.content ?? "" };
+            const { startedAt, ...call } = calls[i];
+            calls[i] = {
+              ...call,
+              result: event.content ?? "",
+              ...(event.is_error ? { failed: true } : {}),
+              // The server's own figure leaves out the wait for an approval; the log's times stand in for an older log.
+              ...(typeof event.duration_ms === "number"
+                ? { durationMs: event.duration_ms }
+                : at !== undefined && startedAt !== undefined
+                  ? { durationMs: Math.max(0, at - startedAt) }
+                  : {}),
+            };
             break;
           }
         }
@@ -111,7 +139,7 @@ export function foldCodeEvent(t: CodeTranscript, event: SSEEvent, seq: number, l
     }
     case "usage":
       return patchLast(next, (m) => {
-        const meta = m.meta ?? { startedAt: Date.now() };
+        const meta = m.meta ?? { startedAt: at ?? Date.now() };
         return {
           ...m,
           meta: {
@@ -163,4 +191,14 @@ export function assemble(users: RenderMessage[], pending: PendingUserMessage[], 
     if (turns[i]) out.push(turns[i]);
   }
   return out;
+}
+
+/** Which turn (1-based, the server's own count) each assistant message of an assembled conversation is. */
+export function turnNumbers(messages: RenderMessage[]): Map<number, number> {
+  const at = new Map<number, number>();
+  let turn = 0;
+  messages.forEach((m, i) => {
+    if (m.role === "assistant") at.set(i, ++turn);
+  });
+  return at;
 }

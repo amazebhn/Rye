@@ -59,6 +59,11 @@ export interface CodeSessionRow extends CodeSessionRecord {
   instructions: string;
   /** `<worktree_root>/<id>` when the session was made (holds session.json and events.jsonl). */
   sessionDir: string;
+  /**
+   * What the engine must be told on its next turn (the user undid a turn, so files it edited went
+   * back): put in that turn's `<rye_context>`, then cleared.
+   */
+  revertNote?: string;
 }
 
 const COLUMNS: Array<[name: string, decl: string]> = [
@@ -91,6 +96,7 @@ const COLUMNS: Array<[name: string, decl: string]> = [
   ["session_rules", "TEXT NOT NULL DEFAULT '[]'"],
   ["instructions", "TEXT NOT NULL DEFAULT ''"],
   ["session_dir", "TEXT NOT NULL DEFAULT ''"],
+  ["revert_note", "TEXT"],
 ];
 
 const COMMAND_COLUMNS: Array<[name: string, decl: string]> = [
@@ -141,6 +147,7 @@ interface SessionDbRow {
   session_rules: string;
   instructions: string;
   session_dir: string;
+  revert_note: string | null;
 }
 
 interface CommandDbRow {
@@ -205,6 +212,7 @@ function toRow(r: SessionDbRow): CodeSessionRow {
       : [],
     instructions: r.instructions,
     sessionDir: r.session_dir,
+    ...(r.revert_note ? { revertNote: r.revert_note } : {}),
   };
 }
 
@@ -239,9 +247,10 @@ const FIELD_COLUMNS: Partial<Record<keyof CodeSessionRow, string>> = {
   sessionRules: "session_rules",
   instructions: "instructions",
   sessionDir: "session_dir",
+  revertNote: "revert_note",
 };
 
-const NULLABLE = new Set<keyof CodeSessionRow>(["parentChatId", "model", "engineSessionId", "archivedAt", "lastSnapshotTurn", "runStartedAt", "pendingPrompt"]);
+const NULLABLE = new Set<keyof CodeSessionRow>(["parentChatId", "model", "engineSessionId", "archivedAt", "lastSnapshotTurn", "runStartedAt", "pendingPrompt", "revertNote"]);
 
 function toColumnValue(field: keyof CodeSessionRow, value: unknown): string | number | null {
   if (value === undefined || value === null) return null;

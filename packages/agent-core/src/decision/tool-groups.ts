@@ -149,7 +149,7 @@ export function createDecisionToolGroupSelector(deps: DecisionSelectorDeps = {})
     const keywordPicks = await keyword(input);
     const settings = loadSettings();
     const { provider, timeout_ms, tool_threshold } = settings.decision;
-    if (provider === "off") return keywordPicks;
+    if (provider === "off" || input.fast) return keywordPicks;
 
     const enabled = unionSelection(input.previouslyEnabled, keywordPicks);
     const candidates = input.availableGroups.filter((g) => !enabled.includes(g.id));

@@ -16,6 +16,12 @@ export interface ToolCall {
   name: string;
   args: Record<string, unknown>;
   result?: string;
+  /** Code sessions: the engine reported the call as failed (a command's non-zero exit, a refused call). */
+  failed?: boolean;
+  /** Code sessions: how long the call took, from the event log's own times. */
+  durationMs?: number;
+  /** Code sessions: when the call started (epoch ms, the log's time), until its result gives `durationMs`. */
+  startedAt?: number;
 }
 
 export interface AgentTurn {
@@ -36,6 +42,7 @@ export interface RenderMessage {
   kind?: "approval" | "answer" | "continue";
   agentId?: string; // assistant turns answered by a specific custom agent (dedicated chat or @mention)
   meta?: MessageMeta; // assistant turns only
+  interrupted?: boolean; // code sessions: the turn was cut short by the user's next message (it steered the run)
   attachments?: AttachmentRef[]; // user turns only: files sent with the message (stored on the server by id)
   references?: ContextRef[]; // user turns only: SOPs and tools the message was pointed at
 }

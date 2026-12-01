@@ -239,6 +239,9 @@ describe("events", () => {
       { type: "tool_result", id: "t1", content: "file1\nfile2\n", isError: false },
       { type: "tool_start", id: "t2", name: "Edit", args: { file_path: "/repo/a.ts", description: "Edit a.ts" } },
       { type: "tool_result", id: "t2", content: "no such file", isError: true },
+      // The agent's plan, forwarded as a TodoWrite call (the code chat's plan row reads it).
+      { type: "tool_start", id: "plan-1", name: "TodoWrite", args: { todos: [{ content: "step", status: "pending" }] } },
+      { type: "tool_result", id: "plan-1", content: "", isError: false },
       { type: "usage", inputTokens: 12, outputTokens: 5 },
       { type: "done", reason: "end" },
     ]);

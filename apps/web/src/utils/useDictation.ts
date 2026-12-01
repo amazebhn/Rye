@@ -60,11 +60,27 @@ export function joinDictation(before: string, spoken: string): string {
   return before && !/\s$/.test(before) ? `${before} ${said}` : `${before}${said}`;
 }
 
-async function transcribeWav(wav: Blob): Promise<string> {
+/** Transcribes a WAV recording on the Rye server (`POST /speech/transcribe`); voice mode uses it too. */
+export async function transcribeWav(wav: Blob): Promise<string> {
   const r = await fetch("/speech/transcribe", { method: "POST", headers: { "Content-Type": "audio/wav" }, body: wav });
   const body = (await r.json().catch(() => ({}))) as { text?: string; error?: string };
   if (!r.ok) throw new Error(body.error ?? `Transcription failed (HTTP ${r.status}).`);
   return body.text ?? "";
+}
+
+/**
+ * An interim pass on the recording so far, while the user is still talking (`?partial=1`). The server drops one
+ * that hasn't started when a newer one or the final pass arrives (speech/queue.ts): null then, and on any failure.
+ */
+export async function transcribePartial(wav: Blob): Promise<string | null> {
+  try {
+    const r = await fetch("/speech/transcribe?partial=1", { method: "POST", headers: { "Content-Type": "audio/wav" }, body: wav });
+    if (!r.ok) return null;
+    const body = (await r.json()) as { text?: string | null; skipped?: boolean };
+    return body.skipped || typeof body.text !== "string" ? null : body.text;
+  } catch {
+    return null;
+  }
 }
 
 type Engine = "local" | "browser" | null;
@@ -121,6 +137,8 @@ export function useDictation(): Dictation {
   const startLocal = useCallback(async (current: string, onText: (text: string) => void) => {
     let capture: Capture;
     starting.current = true;
+    // The server's warm transcriber loads while the user talks (speech/warm.ts); it answers at once.
+    void fetch("/speech/warm", { method: "POST" }).catch(() => undefined);
     try {
       capture = await startCapture();
     } catch (err) {
@@ -139,10 +157,9 @@ export function useDictation(): Dictation {
         if (session.busy || session.done) return;
         if (capture.peak() < SPEECH_LEVEL || capture.seconds() < 1 || capture.seconds() > LIVE_MAX_SECONDS) return;
         session.busy = true;
-        void transcribeWav(capture.wav())
+        // Marked partial, so it never holds up the final pass; a failed or dropped one isn't worth reporting.
+        void transcribePartial(capture.wav())
           .then((text) => { if (!session.done && text) onText(joinDictation(current, text)); })
-          // A failed live pass isn't worth reporting; the final pass will say what went wrong.
-          .catch(() => undefined)
           .finally(() => { session.busy = false; });
       }, LIVE_INTERVAL_MS),
       finish: (discard) => {

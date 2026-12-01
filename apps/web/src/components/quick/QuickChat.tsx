@@ -13,6 +13,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { MessageSquareShare, SquarePen, X, Zap } from "lucide-react";
 import { formatModelName } from "../../utils/modelNames";
 import { useIsMobile } from "../../utils/viewport";
+import { shortcutLabel, useShortcut } from "../../utils/shortcuts";
 
 interface Props {
   /** The model of the latest reply; the low tier's model (fetched here) until there is one. */
@@ -85,6 +86,8 @@ export function focusQuickChatComposer(): void {
 
 export default function QuickChat({ replyModel, canNew, canSave, onNew, onSave, onClose, children }: Props) {
   const isMobile = useIsMobile();
+  // Its toggle shortcut as set in Settings → General → Keyboard shortcuts ("" when off).
+  const toggleKey = shortcutLabel(useShortcut("quickChat"));
   const panelRef = useRef<HTMLDivElement>(null);
 
   // Focus moves into the composer on open and goes back where it was on close.
@@ -196,7 +199,7 @@ export default function QuickChat({ replyModel, canNew, canSave, onNew, onSave, 
           <button type="button" className="quick-chat-icon-btn" onClick={onSave} disabled={!canSave} aria-label="Save as chat" title="Save as chat">
             <MessageSquareShare size={15} />
           </button>
-          <button type="button" className="quick-chat-icon-btn" onClick={onClose} aria-label="Close quick chat" title="Close (⌘J)">
+          <button type="button" className="quick-chat-icon-btn" onClick={onClose} aria-label="Close quick chat" title={toggleKey ? `Close (${toggleKey})` : "Close"}>
             <X size={16} />
           </button>
         </div>

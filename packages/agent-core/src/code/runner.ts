@@ -58,6 +58,7 @@ import type {
   MergeWithBaseRequest,
   PendingPrompt,
   SSEEvent,
+  UndoTurnResponse,
 } from "@rye/shared";
 import { attachTurnContext, buildTurnContext } from "../agent/turn-context.js";
 import { quotesNote, type QuoteRef } from "../agent/references.js";
@@ -417,6 +418,8 @@ interface ActiveRun {
   /** The last event was a tool result: the next text or tool call starts a new iteration. */
   afterTool: boolean;
   toolNames: Map<string, string>;
+  /** When each unfinished tool call started running (epoch ms): its start, or the approval it waited for. Absent on a run built before this existed. */
+  toolStarts?: Map<string, number>;
   /** Tool calls the user (or the timeout) refused, by tool-use id, with why. */
   denied: Map<string, string>;
   asks: PendingAsk[];
@@ -967,16 +970,19 @@ export class CodeRunner {
       stopping: false,
       afterTool: false,
       toolNames: new Map(),
+      toolStarts: new Map(),
       denied: new Map(),
       asks: [],
       finished: Promise.resolve(),
     };
     this.active.set(rec.id, a);
-    this.deps.store.update(rec.id, { turns: turn, runState: "running", activity: "running", runCostUsd: 0, runStartedAt: now, updatedAt: now });
+    // A turn undone since the engine last ran: this turn's context says so, once.
+    const revert = rec.revertNote ?? "";
+    this.deps.store.update(rec.id, { turns: turn, runState: "running", activity: "running", runCostUsd: 0, runStartedAt: now, updatedAt: now, revertNote: undefined });
     // Opens the turn in the log at once, so the view shows it going.
     this.append(rec, { type: "iter_start" });
     void this.emitStatus(rec.id);
-    a.finished = this.runTurn(a, text, attachments, quotes).catch((err) => this.log(`turn ${turn} of ${rec.id} failed: ${err instanceof Error ? err.stack : String(err)}`));
+    a.finished = this.runTurn(a, text, attachments, quotes, revert).catch((err) => this.log(`turn ${turn} of ${rec.id} failed: ${err instanceof Error ? err.stack : String(err)}`));
     return { sessionId: rec.id, after };
   }
 
@@ -995,7 +1001,7 @@ export class CodeRunner {
       budget?.resolve({ behavior: "allow", scope: "once" });
     }
     // The earlier turn ends here and this message's begins, so the n-th message pairs with the n-th turn.
-    this.append(rec, { type: "done", content: "Continued after your next message." });
+    this.append(rec, { type: "done", content: "Continued after your next message.", interrupted: true });
     const after = this.lastSeq(rec);
     this.append(rec, { type: "iter_start" });
     a.turn = turn;
@@ -1004,10 +1010,11 @@ export class CodeRunner {
     return { sessionId: rec.id, after };
   }
 
-  private withContext(text: string, attachments: Attachment[], quotes: QuoteRef[] = []): string {
+  /** `revert`: what an Undo turn since the engine's last turn put back (`CodeSessionRow.revertNote`). */
+  private withContext(text: string, attachments: Attachment[], quotes: QuoteRef[] = [], revert = ""): string {
     const note = attachmentNote(attachments);
     const quoted = quotesNote(quotes);
-    return attachTurnContext(text, buildTurnContext({ notes: [...(note ? [note] : []), ...(quoted ? [quoted] : [])] }));
+    return attachTurnContext(text, buildTurnContext({ notes: [...(revert ? [revert] : []), ...(note ? [note] : []), ...(quoted ? [quoted] : [])] }));
   }
 
   private systemPrompt(rec: CodeSessionRow, ws: Workspace): string {
@@ -1023,9 +1030,9 @@ export class CodeRunner {
     ].join("\n");
   }
 
-  private async runTurn(a: ActiveRun, text: string, attachments: Attachment[], quotes: QuoteRef[] = []): Promise<void> {
+  private async runTurn(a: ActiveRun, text: string, attachments: Attachment[], quotes: QuoteRef[] = [], revert = ""): Promise<void> {
     let outcome: { kind: "done" } | { kind: "stopped" } | { kind: "error"; error: string } = { kind: "done" };
-    let input = this.withContext(text, attachments, quotes);
+    let input = this.withContext(text, attachments, quotes, revert);
     let atts = attachments;
     try {
       for (;;) {
@@ -1119,6 +1126,7 @@ export class CodeRunner {
       case "tool_start": {
         this.iterationBoundary(a, rec);
         a.toolNames.set(ev.id, ev.name);
+        a.toolStarts?.set(ev.id, this.now());
         const args = ev.args && typeof ev.args === "object" && !Array.isArray(ev.args) ? (ev.args as Record<string, unknown>) : { input: ev.args };
         this.append(rec, { type: "tool_start", name: ev.name, args });
         if (ev.name === "Bash" && typeof args.command === "string") {
@@ -1135,7 +1143,15 @@ export class CodeRunner {
       }
       case "tool_result": {
         const name = a.toolNames.get(ev.id) ?? "tool";
-        this.append(rec, { type: "tool_result", name, content: ev.content });
+        const began = a.toolStarts?.get(ev.id);
+        a.toolStarts?.delete(ev.id);
+        this.append(rec, {
+          type: "tool_result",
+          name,
+          content: ev.content,
+          ...(ev.isError ? { is_error: true as const } : {}),
+          ...(began !== undefined ? { duration_ms: Math.max(0, this.now() - began) } : {}),
+        });
         a.afterTool = true;
         const c = store.getCommand(a.id, ev.id);
         if (c) {
@@ -1253,6 +1269,13 @@ export class CodeRunner {
       const c = this.deps.store.getCommand(a.id, p.request.toolUseId);
       if (c) this.deps.store.putCommand(a.id, { ...c, status: "denied", deniedReason: reason });
     }
+    if (d.behavior === "allow" && p.request.toolUseId) {
+      // The call starts running now: its duration is its own, not the wait for this answer.
+      const id = p.request.toolUseId;
+      if (a.toolStarts?.has(id)) a.toolStarts.set(id, this.now());
+      const c = this.deps.store.getCommand(a.id, id);
+      if (c && c.status === "running") this.deps.store.putCommand(a.id, { ...c, startedAt: this.now() });
+    }
     if (!p.shown) return;
     if (d.behavior === "deny" && d.reason === "timeout") this.log(`${a.id}: approval ${p.request.id} timed out`);
     const next = a.asks[0];
@@ -1314,25 +1337,56 @@ export class CodeRunner {
     return raw as string[];
   }
 
-  async changes(id: string, sinceRaw?: unknown): Promise<CodeChangesResponse> {
-    const since = this.since(sinceRaw);
-    const ws = this.liveWorkspace(this.record(id));
-    const { files, stat } = await this.git.changes(ws, since);
-    return { since, files, stat };
+  /** `until`: absent (the workspace as it is now) or a turn's snapshot. */
+  private until(raw: unknown): `turn-${number}` | undefined {
+    if (raw === undefined || raw === null || raw === "") return undefined;
+    if (typeof raw === "string" && /^turn-\d{1,9}$/.test(raw)) return raw as `turn-${number}`;
+    throw new CodeError('until must be "turn-<n>".', "invalid");
   }
 
-  async fileDiff(id: string, path: unknown, sinceRaw?: unknown): Promise<CodeFileDiffResponse> {
+  async changes(id: string, sinceRaw?: unknown, untilRaw?: unknown): Promise<CodeChangesResponse> {
+    const since = this.since(sinceRaw);
+    const until = this.until(untilRaw);
+    const ws = this.liveWorkspace(this.record(id));
+    const { files, stat } = await this.git.changes(ws, since, until);
+    return { since, ...(until ? { until } : {}), files, stat };
+  }
+
+  async fileDiff(id: string, path: unknown, sinceRaw?: unknown, untilRaw?: unknown): Promise<CodeFileDiffResponse> {
     if (typeof path !== "string" || !path) throw new CodeError("path is required.", "invalid");
     const since = this.since(sinceRaw);
+    const until = this.until(untilRaw);
     const ws = this.liveWorkspace(this.record(id));
-    const file = await this.git.fileDiff(ws, path, since);
+    const file = await this.git.fileDiff(ws, path, since, until);
     if (!file) throw new CodeError(`${path} didn't change.`, "not_found");
-    return { since, file };
+    return { since, ...(until ? { until } : {}), file };
+  }
+
+  /**
+   * The turn snapshots, each with where its own changes start (`since`: the snapshot before it that
+   * wasn't undone, or the base) and whether it was undone (`refs/rye/<id>/undo-<turn>` exists), and
+   * where the latest turn's changes start (`current`).
+   */
+  private async turnSnapshots(rec: CodeSessionRow, ws: Workspace): Promise<CodeSnapshotsResponse> {
+    const snaps = await this.deps.workspaces.snapshots(ws);
+    const refs = await this.deps.workspaces.git.listRefs(ws, ws.refPrefix);
+    const undone = new Set(refs.flatMap((r) => (/\/undo-(\d+)$/.exec(r.ref) ? [Number(/\/undo-(\d+)$/.exec(r.ref)![1])] : [])));
+    let start: ChangesSince = "base";
+    const snapshots = snaps.map((s): SnapshotRef => {
+      const since = start;
+      const wasUndone = undone.has(s.turn);
+      if (!wasUndone) start = `turn-${s.turn}`;
+      return { ...s, since, ...(wasUndone ? { undone: true as const } : {}) };
+    });
+    const last = snapshots[snapshots.length - 1];
+    // The latest turn has its snapshot (its run ended): its changes start where that snapshot's do.
+    const current = last && last.turn >= rec.turns ? (last.since ?? "base") : start;
+    return { snapshots, current, turn: rec.turns };
   }
 
   async snapshots(id: string): Promise<CodeSnapshotsResponse> {
-    const ws = this.requireWorkspace(this.record(id));
-    return { snapshots: await this.deps.workspaces.snapshots(ws) };
+    const rec = this.record(id);
+    return this.turnSnapshots(rec, this.requireWorkspace(rec));
   }
 
   commands(id: string): CodeCommandsResponse {
@@ -1350,16 +1404,25 @@ export class CodeRunner {
     return this.changes(id, "base");
   }
 
-  /** A snapshot of the clone as it is now, as `refs/rye/<id>/discard-<n>` (undo for a discard). */
-  private async discardSnapshot(rec: CodeSessionRow, ws: Workspace): Promise<SnapshotRef> {
+  /**
+   * A snapshot of the clone as it is now, taken before Rye changes its files: `refs/rye/<id>/discard-<n>`
+   * before a discard, `refs/rye/<id>/undo-<turn>` before Undo turn (which also marks that turn undone).
+   */
+  private async safetySnapshot(rec: CodeSessionRow, ws: Workspace, undoTurn?: number): Promise<SnapshotRef> {
     const git = this.deps.workspaces.git;
-    const existing = await git.listRefs(ws, ws.refPrefix);
-    const n = 1 + Math.max(0, ...existing.map((r) => Number(/\/discard-(\d+)$/.exec(r.ref)?.[1] ?? 0)));
+    let name: string;
+    if (undoTurn === undefined) {
+      const existing = await git.listRefs(ws, ws.refPrefix);
+      name = `discard-${1 + Math.max(0, ...existing.map((r) => Number(/\/discard-(\d+)$/.exec(r.ref)?.[1] ?? 0)))}`;
+    } else {
+      name = `undo-${undoTurn}`;
+    }
     const at = this.now();
     const st = await git.worktreeState(ws);
-    const sha = await git.commitTree(ws, st.worktreeTree, [st.head ?? ws.baseSha], snapshotMessage(ws.sessionId, `before discard ${n}`, at));
+    const label = undoTurn === undefined ? `before ${name.replace("-", " ")}` : `before undoing turn ${undoTurn}`;
+    const sha = await git.commitTree(ws, st.worktreeTree, [st.head ?? ws.baseSha], snapshotMessage(ws.sessionId, label, at));
     await git.transferToUser(ws, [sha], await git.knownUserShas(ws));
-    const ref = `${ws.refPrefix}discard-${n}`;
+    const ref = `${ws.refPrefix}${name}`;
     if ((await git.createRefOnly(ws, ref, sha)) === "exists") throw new CodeError("The undo snapshot already exists; try again.", "busy");
     return { turn: rec.turns, ref, sha, createdAt: at };
   }
@@ -1369,10 +1432,47 @@ export class CodeRunner {
     this.assertIdle(id);
     const rec = this.record(id);
     const ws = this.liveWorkspace(rec);
-    const snapshot = await this.discardSnapshot(rec, ws);
+    const snapshot = await this.safetySnapshot(rec, ws);
     await this.git.discard(ws, paths);
     void this.emitStatus(id);
     return { changes: await this.changes(id, "base"), snapshot };
+  }
+
+  /**
+   * `POST /code/sessions/:id/undo`: put the workspace's files back as they were before the latest
+   * turn (the snapshot before it, or the base). The state before the undo is kept as
+   * `refs/rye/<id>/undo-<turn>` and no snapshot is ever deleted; the clone's HEAD doesn't move, so
+   * commits the agent made stay and the undo shows as uncommitted changes on top of them. The
+   * engine is told on its next turn (`revertNote`), since its own memory of the files is now wrong.
+   */
+  async undoTurn(id: string, turnRaw: unknown): Promise<UndoTurnResponse> {
+    if (typeof turnRaw !== "number" || !Number.isInteger(turnRaw) || turnRaw < 1) throw new CodeError("turn must be a turn number.", "invalid");
+    const turn = turnRaw;
+    this.assertIdle(id);
+    const rec = this.record(id);
+    const ws = this.liveWorkspace(rec);
+    const { snapshots } = await this.turnSnapshots(rec, ws);
+    const snap = snapshots[snapshots.length - 1];
+    if (turn !== rec.turns || !snap || snap.turn !== turn) throw new CodeError("Only the latest turn can be undone, once its run has ended.", "invalid");
+    if (snap.undone) throw new CodeError(`Turn ${turn} was already undone.`, "invalid");
+    const restoredTo = snap.since ?? "base";
+    const target = restoredTo === "base" ? ws.baseSha : snapshots.find((s) => `turn-${s.turn}` === restoredTo)?.sha;
+    if (!target) throw new CodeError("The snapshot before this turn is missing.", "not_found");
+    const snapshot = await this.safetySnapshot(rec, ws, turn);
+    // A run that started while the snapshot was taken keeps its files.
+    this.assertIdle(id);
+    await this.git.restoreTree(ws, target);
+    const stat = (await this.git.status(ws).catch(() => null))?.stat ?? ZERO_STAT;
+    const now = this.record(id);
+    const note = `**The user undid your last turn in Rye.** The files in the workspace were put back as they were before it (${restoredTo === "base" ? `the session's starting point, ${rec.baseRef}` : `the end of turn ${restoredTo.slice(5)}`}). Edits you made in that turn are gone from the files; commits you made are still in the branch's history, with the undo as uncommitted changes on top. Read a file again before you change it.`;
+    this.deps.store.update(id, {
+      revertNote: note,
+      updatedAt: this.now(),
+      ...(now.activity === "ready" || now.activity === "idle" ? { activity: stat.files > 0 ? ("ready" as const) : ("idle" as const) } : {}),
+    });
+    this.log(`${id}: undid turn ${turn} (files restored to ${restoredTo})`);
+    void this.emitStatus(id);
+    return { turn, restoredTo, snapshot, changes: await this.changes(id, "base") };
   }
 
   async draftBranchMessage(id: string): Promise<DraftBranchMessageResponse> {

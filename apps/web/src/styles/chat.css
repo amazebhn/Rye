@@ -1665,6 +1665,10 @@ svg.link-chip-icon {
   100% { box-shadow: 0 0 0 7px transparent; }
 }
 .mic-btn--busy { cursor: progress; }
+/* ⌘ / Ctrl held: the mic starts voice mode (MessageInput); a long press does the same on touch, so no callout or selection. */
+.mic-btn--voice { background: color-mix(in srgb, var(--main-ai-accent) 14%, var(--main-bg)); color: var(--main-ai-accent); }
+.mic-btn--voice:hover { background: color-mix(in srgb, var(--main-ai-accent) 20%, var(--main-bg)); color: var(--main-ai-accent); }
+.mic-btn--holdable { -webkit-touch-callout: none; user-select: none; touch-action: manipulation; }
 .mic-btn-spinner { animation: mic-spin 0.9s linear infinite; }
 @keyframes mic-spin {
   to { transform: rotate(360deg); }
@@ -1673,10 +1677,36 @@ svg.link-chip-icon {
   .mic-btn--on,
   .mic-btn-spinner { animation: none; }
 }
+/* The dictation waveform (DictationWave): its bars fill this box. Voice mode uses the same one (below). */
 .dictation-wave {
+  display: block;
   flex-shrink: 0;
+  width: 110px;
+  height: 24px;
   color: var(--main-accent);
 }
+
+/* Voice mode has no bar of its own (the user found one "doing too much"): the composer shows it the way it shows
+   dictation. The same wave beside the mic, coloured by whose turn it is (plain tokens: the canvas reads `color` when
+   the state changes); the mic button held on in the AI accent, ending voice mode; and the status, or the user's words
+   as they speak, as the empty box's placeholder, kept to one line so the box never grows. */
+.dictation-wave.is-idle { opacity: 0.55; }
+.dictation-wave.is-rye { color: var(--main-ai-accent); }
+.dictation-wave.is-busy { color: var(--main-fg-muted); opacity: 0.8; }
+.dictation-wave.is-off { color: var(--main-fg-faint); opacity: 0.6; }
+.mic-btn--voice-on { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--main-ai-accent) 45%, transparent); }
+.input-box.is-voice .chat-input--rich:empty::before {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 767px) {
+  /* A phone's row is short: a narrower wave leaves the model picker its room. */
+  .input-box.is-voice .dictation-wave { width: 56px; }
+}
+.input-box.is-voice-words .chat-input--rich:empty::before { color: var(--main-fg-muted); }
+.input-box.is-voice-error .chat-input--rich:empty::before { color: var(--color-danger); }
 .dictation-error {
   max-width: 260px;
   color: var(--main-fg-muted);

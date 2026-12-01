@@ -4,7 +4,8 @@ import { refForServer, type AttachmentRef, type ContextRef } from "../../utils/a
 import type { ChatRecord, RenderMessage } from "../../utils/types";
 import { codeApi, CodeApiError, noteCodeStatus, refreshCodeSessions, sendCodeMessage, subscribeCodeEvents } from "../../utils/codeApi";
 import { useSyncRefresh } from "../../utils/sync";
-import { assemble, EMPTY_TRANSCRIPT, foldCodeEvent, type CodeTranscript, type PendingUserMessage } from "./codeEvents";
+import { latestPlan, type PlanItem } from "../../utils/toolLabel";
+import { assemble, EMPTY_TRANSCRIPT, foldCodeEvent, TRANSCRIPT_VERSION, type CodeTranscript, type PendingUserMessage } from "./codeEvents";
 
 // What a tab has rebuilt from a session's log, so reopening the chat (or reloading the tab) resumes with
 // `?after=<seq>` instead of replaying the whole log. Session storage: per tab, survives a reload.
@@ -19,7 +20,8 @@ function readCached(id: string): CodeTranscript | null {
     const raw = window.sessionStorage.getItem(STORE_PREFIX + id);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CodeTranscript;
-    if (typeof parsed.seq !== "number" || !Array.isArray(parsed.turns)) return null;
+    // One built by an older version of the fold (no log times, no durations) is replayed from the log instead.
+    if (parsed.v !== TRANSCRIPT_VERSION || typeof parsed.seq !== "number" || !Array.isArray(parsed.turns)) return null;
     memory.set(id, parsed);
     return parsed;
   } catch {
@@ -71,8 +73,12 @@ export interface CodeSessionHandle {
   prompt: PendingPrompt | null;
   /** A run is going (or waiting on a live prompt). */
   running: boolean;
-  /** Bumped on every `code_status`, so the Changes and Log tabs refetch. */
+  /** Bumped on every `code_status`, so the Changes tab and the turn cards refetch. */
   version: number;
+  /** Bumped whenever a command starts or ends (and on `version`), so the command list and its count refetch. */
+  commandsVersion: number;
+  /** The engine's latest plan (its last `TodoWrite`), or null for a session that never made one. */
+  plan: PlanItem[] | null;
   /** The event stream dropped and is reconnecting. */
   reconnecting: boolean;
   /** `references`: the quotes picked for the message (a code session takes no SOPs or tools). */
@@ -93,6 +99,7 @@ export function useCodeSession(chat: ChatRecord): CodeSessionHandle {
   const [users, setUsers] = useState<RenderMessage[]>([]);
   const [pending, setPending] = useState<PendingUserMessage[]>([]);
   const [version, setVersion] = useState(0);
+  const [commandEvents, setCommandEvents] = useState(0);
   const [reconnecting, setReconnecting] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [answered, setAnswered] = useState<string | null>(null);
@@ -160,6 +167,8 @@ export function useCodeSession(chat: ChatRecord): CodeSessionHandle {
           setVersion((v) => v + 1);
           void refreshCodeSessions();
         }
+        // A command started or ended: the command list (and its count in the branch menu) is behind.
+        if ((event.type === "tool_start" || event.type === "tool_result") && event.name === "Bash" && seq > replayedUpTo) setCommandEvents((n) => n + 1);
         if (current.turns.length !== before.turns.length) setUsersStale((n) => n + 1);
         // Tokens arrive fast: draw at most once a frame.
         if (!frame) frame = window.requestAnimationFrame(flush);
@@ -209,6 +218,15 @@ export function useCodeSession(chat: ChatRecord): CodeSessionHandle {
   const prompt = rawPrompt && rawPrompt.id !== answered ? rawPrompt : null;
 
   const messages = useMemo(() => assemble(users, pending, transcript.turns), [users, pending, transcript.turns]);
+  // The newest plan anywhere in the session, so its place above the composer stays once there is one.
+  const plan = useMemo(() => {
+    for (let i = transcript.turns.length - 1; i >= 0; i--) {
+      const m = transcript.turns[i];
+      const found = latestPlan([...(m.turns ?? []), { thinking: "", toolCalls: m.toolCalls ?? [] }]);
+      if (found) return found;
+    }
+    return null;
+  }, [transcript.turns]);
 
   const send = useCallback(async (text: string, attachments: AttachmentRef[] = [], references: ContextRef[] = []) => {
     const turnId = crypto.randomUUID();
@@ -259,5 +277,5 @@ export function useCodeSession(chat: ChatRecord): CodeSessionHandle {
   const refresh = useCallback(() => setDetailKey((k) => k + 1), []);
   const clearSendError = useCallback(() => setSendError(null), []);
 
-  return { load, detail, status, messages, prompt, running, version, reconnecting, send, stop, answer, refresh, sendError, clearSendError };
+  return { load, detail, status, messages, prompt, running, version, commandsVersion: version + commandEvents, plan, reconnecting, send, stop, answer, refresh, sendError, clearSendError };
 }

@@ -195,6 +195,49 @@ describe("/code/ routes", () => {
     expect((await a.request(`/code/sessions/${session.id}`)).status).toBe(404);
   }, TIMEOUT);
 
+  test("undo turn: guarded like discard, busy during a run, and frames carry their log time", async () => {
+    const h = codeHarness(script);
+    const a = app(h);
+    const created = await post(a, "/code/sessions", { repo: "demo", task: "add a feature" });
+    const { session } = (await created.json()) as { session: { id: string } };
+    const undo = `/code/sessions/${session.id}/undo`;
+
+    // While the run waits on its approval: busy. Never from another site, never without JSON.
+    const frames = await readEvents(await a.request(`/code/sessions/${session.id}/events`), (e) => e.type === "prompt");
+    expect(frames.every((f) => typeof f.event.at === "number" && f.event.at > 0)).toBe(true);
+    const busy = await post(a, undo, { turn: 1 });
+    expect(busy.status).toBe(409);
+    expect(((await busy.json()) as { code: string }).code).toBe("busy");
+    expect((await post(a, undo, { turn: 1 }, { "Content-Type": "application/json", Origin: "https://evil.example" })).status).toBe(403);
+    expect((await a.request(undo, { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify({ turn: 1 }) })).status).toBe(415);
+
+    const prompt = frames.at(-1)!.event;
+    await post(a, `/code/sessions/${session.id}/approvals/${prompt.prompt_id}`, { answer: "Allow once" });
+    await h.runner.idle(session.id);
+    expect((await post(a, undo, {})).status).toBe(400);
+    expect((await post(a, undo, { turn: 2 })).status).toBe(400);
+
+    // What turn 1 changed, read up to its snapshot.
+    const turn = (await (await a.request(`/code/sessions/${session.id}/changes?since=base&until=turn-1`)).json()) as { until: string; files: Array<{ path: string }> };
+    expect(turn.until).toBe("turn-1");
+    expect(turn.files.map((f) => f.path)).toEqual(["src/feature.ts"]);
+    expect((await a.request(`/code/sessions/${session.id}/changes?until=later`)).status).toBe(400);
+
+    const res = await post(a, undo, { turn: 1 });
+    expect(res.status).toBe(200);
+    const undone = (await res.json()) as { turn: number; restoredTo: string; snapshot: { ref: string }; changes: { files: unknown[] } };
+    expect(undone).toMatchObject({ turn: 1, restoredTo: "base", snapshot: { ref: `refs/rye/${session.id}/undo-1` } });
+    expect(undone.changes.files).toEqual([]);
+    const snaps = (await (await a.request(`/code/sessions/${session.id}/snapshots`)).json()) as { snapshots: Array<{ turn: number; undone?: boolean }>; current: string };
+    expect(snaps.snapshots).toMatchObject([{ turn: 1, since: "base", undone: true }]);
+    expect(snaps.current).toBe("base");
+    // The turn's own changes are still readable from its snapshot; the session's status follows.
+    const still = (await (await a.request(`/code/sessions/${session.id}/diff?path=src/feature.ts&until=turn-1`)).json()) as { file: { path: string; hunks: unknown[] } };
+    expect(still.file.hunks).toHaveLength(1);
+    expect(((await (await a.request(`/code/sessions/${session.id}/status`)).json()) as { activity: string }).activity).toBe("idle");
+    expect(git(h.repo, ["status", "--porcelain"])).toBe("");
+  }, TIMEOUT);
+
   test("bad bodies and unknown sessions answer { error, code }", async () => {
     const h = codeHarness(script);
     const a = app(h);

@@ -12,7 +12,7 @@ import { delimiter, join } from "node:path";
 
 export const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
 const TIMEOUT_MS = 120_000;
-const DEFAULT_MODEL = "mlx-community/whisper-large-v3-turbo";
+export const DEFAULT_MODEL = "mlx-community/whisper-large-v3-turbo";
 
 const EXTENSIONS: Record<string, string> = {
   "audio/mp4": "mp4",

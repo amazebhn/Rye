@@ -1,6 +1,7 @@
 import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import type { IncomingMessage } from "node:http";
+import { voiceRuntime, voiceRuntimeWorker } from "./plugins/voiceRuntime";
 
 // Pages with an address of their own (src/utils/routes.ts) whose path is also an API prefix.
 // A page load of one (a reload, a pasted link) gets the app; the app's own fetch calls, which
@@ -20,8 +21,13 @@ export default defineConfig(({ mode }) => {
   const agentUrl = env.VITE_AGENT_URL ?? `http://${host}:${port}`;
 
   return {
-    plugins: [react()],
+    // voiceRuntime: voice mode's worklet, models and WebAssembly, served from Rye itself (plugins/voiceRuntime.ts).
+    plugins: [react(), voiceRuntime()],
     publicDir: "assets",
+    // Voice mode's Kokoro worker imports transformers.js, which loads code on demand: workers are ES modules.
+    worker: { format: "es", plugins: () => [voiceRuntimeWorker()] },
+    // Voice mode's libraries are pre-bundled when the dev server starts, not discovered (and reloaded for) on first use.
+    optimizeDeps: { include: ["@ricky0123/vad-web", "kokoro-js", "@huggingface/transformers"] },
     server: {
       port: 8080,
       // Keys are matched as prefixes unless they start with "^" (a regular expression).

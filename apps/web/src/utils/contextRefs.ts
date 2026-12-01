@@ -12,7 +12,7 @@ export const ADD_CONTEXT_EVENT = "rye:add-context";
 export interface AddContextOptions {
   /** The chat whose draft gets the ref; the open chat's (or the new chat's) draft when left out. */
   chatId?: string;
-  /** Also open that chat if it isn't the one on screen (a code session switches its own tab instead). */
+  /** Also open that chat if it isn't the one on screen (a code session's diff quotes into the composer under it instead). */
   focus?: boolean;
 }
 

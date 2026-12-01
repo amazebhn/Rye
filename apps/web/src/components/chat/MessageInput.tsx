@@ -1,6 +1,7 @@
 import React from "react";
-import { Square, ArrowUp, Clock, LoaderCircle, Mic, Pencil, X } from "lucide-react";
+import { Square, ArrowUp, AudioLines, Clock, LoaderCircle, Mic, Pencil, X } from "lucide-react";
 import { useDictation } from "../../utils/useDictation";
+import { voiceModeSupported } from "../../voice/prefs";
 import DictationWave from "./DictationWave";
 import ModelSelect from "../shared/ModelSelect";
 import MentionComposer from "./MentionComposer";
@@ -9,6 +10,43 @@ import type { AgentRecord } from "../../utils/types";
 import type { ContextRef, PendingAttachment } from "../../utils/attachments";
 import AttachMenu from "./AttachMenu";
 import AttachmentChips from "./AttachmentChips";
+import { IS_MAC } from "../../utils/shortcuts";
+import type { VoiceComposerState } from "../../voice/types";
+
+/** ⌘ on a Mac, Ctrl elsewhere: held, the mic button starts voice mode instead of dictation. */
+const VOICE_KEY = IS_MAC ? "Meta" : "Control";
+const VOICE_KEY_LABEL = IS_MAC ? "⌘" : "Ctrl";
+/** How long a touch on the mic is held to start voice mode (a tap is dictation). */
+const LONG_PRESS_MS = 500;
+
+/** Whether the voice-mode modifier is held right now; never sticks (reset on blur and when the tab hides). */
+function useVoiceModifier(enabled: boolean): boolean {
+  const [held, setHeld] = React.useState(false);
+  React.useEffect(() => {
+    if (!enabled) return;
+    const down = (e: KeyboardEvent) => {
+      if (e.key === VOICE_KEY) setHeld(true);
+      // Any other key with it is a shortcut being typed, not a click about to happen.
+      else if (!(IS_MAC ? e.metaKey : e.ctrlKey)) setHeld(false);
+    };
+    const up = (e: KeyboardEvent) => {
+      if (e.key === VOICE_KEY) setHeld(false);
+    };
+    const reset = () => setHeld(false);
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    window.addEventListener("blur", reset);
+    document.addEventListener("visibilitychange", reset);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+      window.removeEventListener("blur", reset);
+      document.removeEventListener("visibilitychange", reset);
+      setHeld(false);
+    };
+  }, [enabled]);
+  return enabled && held;
+}
 
 interface Props {
   /** "hero" renders the larger, centered composer used on an empty chat; "compact" fits a small card (the quick chat). */
@@ -43,6 +81,14 @@ interface Props {
   modelSlot?: React.ReactNode;
   /** Replaces the default placeholder. */
   placeholder?: string;
+  /** Opens voice mode (the main chat only); without it, or without a microphone API, there is no voice mode button. */
+  onVoiceMode?: () => void;
+  /**
+   * Voice mode is on in this chat. It has no bar of its own: this box shows it as dictation does, with the wave
+   * beside the mic, the status or the user's words as the placeholder, and the mic button ending it. Typing, files
+   * and Send keep working. `state` is null while voice mode's code loads.
+   */
+  voice?: { state: VoiceComposerState | null; onEnd: () => void };
 }
 
 export default function MessageInput({
@@ -70,7 +116,10 @@ export default function MessageInput({
   onRemoveReference,
   modelSlot,
   placeholder: placeholderOverride,
+  onVoiceMode,
+  voice,
 }: Props) {
+  const [canVoice] = React.useState(voiceModeSupported);
   const uploading = attachments.some((a) => a.status === "uploading");
   const ready = attachments.some((a) => a.status === "ready") || references.length > 0;
   // A message may be only files, but not while any of them is still uploading.
@@ -85,13 +134,68 @@ export default function MessageInput({
     if (files.length > 0) onAddFiles(files);
   };
   const dictation = useDictation();
+  // One mic button for both: a click dictates; ⌘-click (Ctrl-click) or a long press starts voice mode, where offered.
+  const voiceAvailable = Boolean(onVoiceMode) && canVoice;
+  const modifierHeld = useVoiceModifier(voiceAvailable);
+  const micIdle = !dictation.listening && !dictation.transcribing;
+  const voiceArmed = voiceAvailable && micIdle && modifierHeld;
+  const longPress = React.useRef<{ timer: number; fired: boolean } | null>(null);
+  const startVoice = () => {
+    dictation.stop(true);
+    onVoiceMode?.();
+  };
+  const cancelLongPress = () => {
+    if (longPress.current && !longPress.current.fired) window.clearTimeout(longPress.current.timer);
+  };
+  const micClick = (e: React.MouseEvent) => {
+    if (longPress.current?.fired) {
+      longPress.current = null;
+      return;
+    }
+    longPress.current = null;
+    // In voice mode the mic button ends it.
+    if (voice) return voice.onEnd();
+    if (voiceAvailable && micIdle && (modifierHeld || (IS_MAC ? e.metaKey : e.ctrlKey))) return startVoice();
+    if (dictation.listening) dictation.stop();
+    else dictation.start(input, onInput);
+  };
+  const micPointerDown = (e: React.PointerEvent) => {
+    if (voice || !voiceAvailable || !micIdle || e.pointerType !== "touch") return;
+    const press = {
+      fired: false,
+      timer: window.setTimeout(() => {
+        press.fired = true;
+        try {
+          navigator.vibrate?.(12);
+        } catch {
+          // No haptics here.
+        }
+        startVoice();
+      }, LONG_PRESS_MS),
+    };
+    longPress.current = press;
+  };
+  const micLabel = voice ? "End voice mode" : dictation.transcribing ? "Transcribing" : dictation.listening ? "Stop dictation" : voiceArmed ? "Voice mode" : "Dictate";
+  const micTitle = voice
+    ? "End voice mode (Esc)"
+    : dictation.transcribing
+    ? "Transcribing…"
+    : dictation.listening
+      ? "Stop and transcribe"
+      : voiceArmed
+        ? "Voice mode"
+        : voiceAvailable
+          ? `Dictate · ${VOICE_KEY_LABEL}-click for voice mode`
+          : "Dictate";
   const send = () => {
     // Stop listening first (dropping an unfinished recording) so late words don't land in the emptied box.
     dictation.stop(true);
     onSend();
   };
 
-  const placeholder = placeholderOverride ??
+  // Voice mode: the status, or the user's words as they speak, is the empty box's one line.
+  const voicePlaceholder = voice ? (voice.state?.caption ?? "Starting the microphone…") : undefined;
+  const placeholder = voicePlaceholder ?? placeholderOverride ??
     (loading && isViewingInflight
       ? "Type to queue a message…"
       : promptPending === "question"
@@ -131,7 +235,7 @@ export default function MessageInput({
           </ul>
         )}
         <div
-          className={`input-box${dragging ? " is-dropping" : ""}`}
+          className={`input-box${dragging ? " is-dropping" : ""}${voice ? ` is-voice${voice.state?.words ? " is-voice-words" : ""}${voice.state?.phase === "error" ? " is-voice-error" : ""}` : ""}`}
           style={{ position: "relative" }}
           onDragOver={(e) => {
             if (!onAddFiles || !Array.from(e.dataTransfer.types).includes("Files")) return;
@@ -175,21 +279,54 @@ export default function MessageInput({
             </div>
             <div className="input-box-actions-right">
               {dictation.error && <span className="dictation-error" role="status">{dictation.error}</span>}
-              {dictation.listening && <DictationWave levels={dictation.levels} />}
-              {dictation.supported && (
+              {voice && (
+                // Voice mode keeps a Stop slot at the left of the wave, always there (hidden when there's nothing to
+                // stop), so the wave, the mic and Send never shift as turns change hands. While Rye talks it silences
+                // the speech (and the rest of that reply); otherwise it stops the run.
                 <button
-                  type="button"
-                  className={`mic-btn${dictation.listening ? " mic-btn--on" : ""}${dictation.transcribing ? " mic-btn--busy" : ""}`}
-                  onClick={() => (dictation.listening ? dictation.stop() : dictation.start(input, onInput))}
-                  disabled={dictation.transcribing}
-                  aria-pressed={dictation.listening}
-                  aria-label={dictation.transcribing ? "Transcribing" : dictation.listening ? "Stop dictation" : "Dictate"}
-                  title={dictation.transcribing ? "Transcribing…" : dictation.listening ? "Stop and transcribe" : "Dictate"}
+                  className="stop-btn"
+                  onClick={voice.state?.speaking ? voice.state.stopSpeaking : onStop}
+                  disabled={!voice.state?.speaking && !(isViewingInflight && loading)}
+                  style={{ visibility: voice.state?.speaking || (isViewingInflight && loading) ? "visible" : "hidden" }}
+                  title={voice.state?.speaking ? "Stop speaking" : "Stop current response"}
+                  aria-label={voice.state?.speaking ? "Stop speaking" : "Stop current response"}
                 >
-                  {dictation.transcribing ? <LoaderCircle size={15} className="mic-btn-spinner" /> : <Mic size={15} />}
+                  <Square size={10} fill="currentColor" strokeWidth={0} />
                 </button>
               )}
-              {isViewingInflight && loading && (
+              {dictation.listening && !voice && <DictationWave levels={dictation.levels} />}
+              {/* Voice mode: the same wave, in its usual place, for whoever is talking. */}
+              {voice?.state && <DictationWave levels={voice.state.levels} tone={voice.state.tone} className={`is-${voice.state.tone}`} />}
+              {(dictation.supported || voice) && (
+                // Dictation, and voice mode on ⌘-click / Ctrl-click or a long press (where voice mode is offered).
+                // Its icon swaps in place while the modifier is held; the button's size never changes.
+                <button
+                  type="button"
+                  className={`mic-btn${dictation.listening && !voice ? " mic-btn--on" : ""}${dictation.transcribing && !voice ? " mic-btn--busy" : ""}${voiceArmed || voice ? " mic-btn--voice" : ""}${voice ? " mic-btn--voice-on" : ""}${voiceAvailable ? " mic-btn--holdable" : ""}`}
+                  onClick={micClick}
+                  onPointerDown={micPointerDown}
+                  onPointerUp={cancelLongPress}
+                  onPointerLeave={cancelLongPress}
+                  onPointerCancel={cancelLongPress}
+                  onContextMenu={(e) => {
+                    if (voiceAvailable) e.preventDefault();
+                  }}
+                  disabled={dictation.transcribing && !voice}
+                  aria-pressed={voice ? true : dictation.listening}
+                  aria-label={micLabel}
+                  aria-description={!voice && voiceAvailable && micIdle && !voiceArmed ? `${VOICE_KEY_LABEL}-click or long-press for voice mode` : undefined}
+                  title={micTitle}
+                >
+                  {dictation.transcribing && !voice ? (
+                    <LoaderCircle size={15} className="mic-btn-spinner" />
+                  ) : voiceArmed || voice ? (
+                    <AudioLines size={16} />
+                  ) : (
+                    <Mic size={15} />
+                  )}
+                </button>
+              )}
+              {!voice && isViewingInflight && loading && (
                 <button className="stop-btn" onClick={onStop} title="Stop current response" aria-label="Stop current response">
                   <Square size={10} fill="currentColor" strokeWidth={0} />
                 </button>

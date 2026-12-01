@@ -34,7 +34,7 @@ import { LEGACY_MYSQL_NAME, engineName, listConnections } from "./db/connections
 import { driverFor, errorText } from "./db/drivers.js";
 import { readAgentSettings, chattinessPolicy } from "./agents/settings.js";
 import { pickAutoRoutedAgent, pickFollowUpAgent, pickTaggedAgent, type RecentTurn } from "./agents/router.js";
-import { chatRequestKind, runTurns, type TurnOutcome } from "./agents/turns.js";
+import { chatRequestKind, isVoiceRequest, runTurns, type TurnOutcome } from "./agents/turns.js";
 import { QuickRewindSchema, rewindPlan, StoredRewindSchema } from "./chat/rewind.js";
 import { ChatStore } from "./chat/store.js";
 import { ChatFolderStore } from "./chat/folders.js";
@@ -297,6 +297,8 @@ app.post("/chat/", async (c) => {
     system_prompt_suffix?: string;
     // The web app's quick chat: never routed to agents, and on the low model tier unless `model` names one.
     quick?: boolean;
+    // The web app's voice mode: the reply will be read aloud (agent/turn-context.ts VOICE_NOTE).
+    voice?: boolean;
     model?: string;
     turn_id?: string;
     rewind?: unknown;
@@ -335,6 +337,8 @@ app.post("/chat/", async (c) => {
   // The web app's quick chat (`quick: true`) routes the user's own @tags but never auto-routes or hands over,
   // and runs on the low model tier (a tagged agent with a model of its own keeps that model).
   const requestKind = chatRequestKind(body);
+  // Voice mode: each turn's context (follow-up agents' too) asks for a reply that reads well aloud.
+  const voice = isVoiceRequest(body);
   const isAuthoring = requestKind.authoring;
   const allAgents = agentStore.list();
   const collabSettings = readAgentSettings();
@@ -432,6 +436,7 @@ app.post("/chat/", async (c) => {
         handOffs ? allAgents : undefined,
         { store: attachmentStore, items: turnAttachments },
         turnRefs,
+        { voice },
       )) {
         switch (ev.type) {
           case "session":
@@ -493,7 +498,9 @@ app.post("/chat/", async (c) => {
 
     try {
       // Optional decision-model auto-routing for untagged messages in generic chats
-      if (!isDedicatedAgentChat && requestKind.autoRoute && !activeAgent && !body.continue && collabSettings.autoRoute && allAgents.length > 0) {
+      // Not for voice turns: the decision model can take seconds before the reply starts (explicit tags and
+      // agent chats still route).
+      if (!isDedicatedAgentChat && requestKind.autoRoute && !voice && !activeAgent && !body.continue && collabSettings.autoRoute && allAgents.length > 0) {
         activeAgent = await pickAutoRoutedAgent({
           message,
           recentTurns,

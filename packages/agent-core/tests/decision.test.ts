@@ -279,6 +279,13 @@ describe("decision tool-group selector", () => {
     expect(decide).not.toHaveBeenCalled();
   });
 
+  test("fast (voice turns): keyword and previous picks only, no decision call", async () => {
+    const decide = yesTo(["aws"]);
+    const picked = await selector("chat", decide)({ ...input("run a mysql query", ["jira"]), fast: true });
+    expect(new Set(picked)).toEqual(new Set(["sql", "jira"]));
+    expect(decide).not.toHaveBeenCalled();
+  });
+
   test("union: decision adds groups, keyword and previous picks stay", async () => {
     const decide = yesTo(["aws", "mcp:grafana"]);
     const picked = await selector("chat", decide)(input("run a mysql query", ["jira"]));

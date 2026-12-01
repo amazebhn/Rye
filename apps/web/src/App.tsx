@@ -37,6 +37,11 @@ import { MAX_ATTACHMENTS, readyRefs, refForServer, refKey, refLabel, uploadAttac
 import { ADD_CONTEXT_EVENT, type AddContextDetail } from "./utils/contextRefs";
 import { PANEL_PATHS, parseAppPath, redirectMovedPath, settingsPath, sopPath, type AppRoute } from "./utils/routes";
 import type { ToolFocus } from "./components/settings/ToolsSection";
+import type { VoiceComposerState, VoiceRunObserver } from "./voice/types";
+import { matchesShortcut, readShortcut } from "./utils/shortcuts";
+
+// Voice mode (voice/VoiceMode.tsx) and everything behind it (voice detection, ONNX Runtime, Kokoro) load on first use.
+const VoiceMode = React.lazy(() => import("./voice/VoiceMode"));
 
 const HANDOFF_PROMPT =
   "Write a handoff doc for this conversation as a Markdown file named handoff, so another engineer (or their AI agent) can pick it up cold. " +
@@ -406,6 +411,18 @@ export default function App() {
   const quickOpenRef = useRef(false);
   quickOpenRef.current = quickOpen;
   const [quickEpoch, setQuickEpoch] = useState(0);
+  // Voice mode (voice/VoiceMode.tsx; shown by the composer itself): on for one chat until ended (the mic button, Escape, or leaving
+  // that chat). Every turn of that chat is then a voice turn (`voice: true`), and sendMessage tells the bar, through
+  // voiceObserverRef, each reply once it is final and how the run ended: that is what gets spoken.
+  const [voiceOn, setVoiceOn] = useState(false);
+  // What the composer shows for voice mode (the wave, the status or the user's words); null until its code has loaded.
+  const [voiceState, setVoiceState] = useState<VoiceComposerState | null>(null);
+  const voiceObserverRef = useRef<VoiceRunObserver | null>(null);
+  // The chat voice mode is for: its id, or null for a new chat until its first send gives it one.
+  const voiceChatRef = useRef<string | null>(null);
+  const endVoice = useCallback(() => setVoiceOn(false), []);
+  // The Voice mode shortcut (when one is set): starts voice mode in the open chat, or ends it. Set each render below.
+  const toggleVoiceRef = useRef<() => void>(() => undefined);
   // Model for the active chat. Sent with each /chat request so what the
   // dropdown shows is exactly what the session uses (no hidden global drift).
   const [selectedModel, setSelectedModel] = useState<string | undefined>();
@@ -503,6 +520,10 @@ export default function App() {
   }, [heroExitId]);
   const activePanelRef = useRef(activePanel);
   useEffect(() => { activePanelRef.current = activePanel; }, [activePanel]);
+  // Opening another chat or page ends voice mode (a run that's going carries on, as it would in text).
+  useEffect(() => {
+    if (voiceOn && (activePanel !== "chat" || voiceChatRef.current !== (activeChatId ?? null))) setVoiceOn(false);
+  }, [voiceOn, activeChatId, activePanel]);
   // Shows the page an address names. False for "/" and chat addresses, which the chat code handles.
   // Only page state changes here: never the chat list or the open chat.
   const showRoute = useCallback((route: AppRoute): boolean => {
@@ -1285,10 +1306,17 @@ export default function App() {
       const detail = (e as CustomEvent<QuickChatDetail>).detail;
       if (detail) onQuickChatEventRef.current(detail);
     };
+    // The Quick chat shortcut (⌘J / Ctrl+J unless changed in Settings → General → Keyboard shortcuts); only a
+    // match is taken from the page, and Voice mode's, when one is set, toggles voice mode in the open chat.
     const onKey = (e: KeyboardEvent) => {
-      if (e.key.toLowerCase() !== "j" || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
-      e.preventDefault();
-      onQuickChatEventRef.current({ action: "toggle" });
+      if (e.repeat) return;
+      if (matchesShortcut(e, readShortcut("quickChat"))) {
+        e.preventDefault();
+        onQuickChatEventRef.current({ action: "toggle" });
+      } else if (matchesShortcut(e, readShortcut("voiceMode"))) {
+        e.preventDefault();
+        toggleVoiceRef.current();
+      }
     };
     window.addEventListener(QUICK_CHAT_EVENT, onEvent);
     window.addEventListener("keydown", onKey, true);
@@ -1349,6 +1377,10 @@ export default function App() {
     // The quick chat runs like any chat; what differs: the server picks its model (`quick: true`), it isn't
     // listed (upsertChat keeps it apart), and it never takes over the address, the title or notifications.
     const quick = chatId === QUICK_CHAT_ID;
+    // Voice mode's chat (a new chat's first send included): the reply will be read aloud.
+    const voice =
+      !quick && voiceObserverRef.current !== null &&
+      (chatId === voiceChatRef.current || (voiceChatRef.current === null && !continuation && target.chatId === undefined));
     if (deletedChatIdsRef.current.has(chatId)) return;
     // A chat whose messages haven't loaded can't be sent into: the run would start from an empty
     // history and saving it would replace the real one. The composer is disabled until it loads.
@@ -1385,6 +1417,8 @@ export default function App() {
     const chatAgentId = chatsRef.current.find((c) => c.id === chatId)?.agentId;
     // What the user last sent with is what a new chat starts on (agent chats use their agent's model).
     if (!continuation && !chatAgentId && !quick) rememberLastModel(model);
+    // A voice turn may run on its own model (Settings → General → Voice → Model); the chat keeps its own.
+    const runModel = (voice ? voiceObserverRef.current?.model() : undefined) ?? model;
     const turnId = crypto.randomUUID();
     // Typing "continue" at a paused reply is the same action as the Continue button.
     const turnKind = kind ?? (/^continue[.!]?$/i.test(text) && baseMessages.at(-1)?.paused ? "continue" : undefined);
@@ -1393,7 +1427,7 @@ export default function App() {
       // Sending anything resolves the pause, so retire the Continue button.
       ...baseMessages.map((m) => (m.paused ? { ...m, paused: false } : m)),
       { role: "user", content: text, id: turnId, ...(turnKind ? { kind: turnKind } : {}), ...(sending.length > 0 ? { attachments: sending } : {}), ...(pointing.length > 0 ? { references: pointing } : {}) },
-      { role: "assistant", content: "", toolCalls: [], ...(chatAgentId ? { agentId: chatAgentId } : {}), meta: { startedAt: Date.now(), model, env } },
+      { role: "assistant", content: "", toolCalls: [], ...(chatAgentId ? { agentId: chatAgentId } : {}), meta: { startedAt: Date.now(), model: runModel, env } },
     ];
     // localMessages is always synchronously up to date, unlike React state, which batches
     // token + done events from the same SSE chunk. Persist from it, never from state.
@@ -1443,6 +1477,8 @@ export default function App() {
     };
     // Don't yank the user back if they navigated away while the queue drained. The quick chat stays in its card.
     if (!continuation && !quick) {
+      // Voice mode on a new chat stays with it once it has an id (set before the id changes, so it isn't ended).
+      if (voice && voiceChatRef.current === null) voiceChatRef.current = chatId;
       // The first message of a blank new chat: its greeting floats away instead of vanishing.
       if (blankChat && displayMessages.length === 0) setHeroExitId(chatId);
       setActiveChatId(chatId);
@@ -1458,6 +1494,12 @@ export default function App() {
     // that skips `done`) would otherwise leave the reply unsaved, and it blanks out once the run is gone.
     let streamEnded = false;
     let currentPrompt: PendingPrompt | undefined;
+    let runError: string | undefined;
+    let pauseRounds = 10;
+    // The voice bar, while voice mode is still on for this chat. It hears the run as it streams (voice/types.ts):
+    // text, tool calls (what a step wrote before one was narration, not the answer), new steps, hand-offs, prompts.
+    const voiceListener = () => (voice && voiceChatRef.current === chatId ? voiceObserverRef.current : null);
+    voiceListener()?.begin();
 
     try {
       const resp = await fetch("/chat/", {
@@ -1467,10 +1509,12 @@ export default function App() {
           message: serverText,
           ...(turnKind === "continue" ? { continue: true } : {}),
           session_id: startSessionId,
-          model,
+          model: runModel,
           turn_id: turnId,
           // The server runs it on the low model tier and never auto-routes it or adds agent follow-ups.
           ...(quick ? { quick: true } : {}),
+          // Voice mode: the turn's context asks for a reply that reads well aloud (agent-core turn-context.ts).
+          ...(voice ? { voice: true } : {}),
           ...(env ? { env } : {}),
           ...(chatAgentId ? { agent_id: chatAgentId } : {}),
           // The quick chat isn't stored on the server, so an edit or retry sends the messages it rewinds.
@@ -1528,6 +1572,8 @@ export default function App() {
               });
             } else if (event.type === "agent_turn_start" && event.agent_id) {
               const nextAgentId = event.agent_id;
+              // The reply before a hand-off is final: voice mode finishes saying it, then speaks the next agent's.
+              voiceListener()?.handOff();
               updateMessages((prev) => [
                 ...prev,
                 {
@@ -1535,10 +1581,11 @@ export default function App() {
                   content: "",
                   toolCalls: [],
                   agentId: nextAgentId,
-                  meta: { startedAt: Date.now(), model, env },
+                  meta: { startedAt: Date.now(), model: runModel, env },
                 },
               ]);
             } else if (event.type === "iter_start") {
+              voiceListener()?.stepStart();
               updateMessages((prev) => {
                 const updated = [...prev];
                 const last = { ...updated[updated.length - 1] };
@@ -1553,6 +1600,7 @@ export default function App() {
               });
             } else if (event.type === "token" && event.content) {
               markFirstOutput();
+              voiceListener()?.token(event.content);
               updateMessages((prev) => {
                 const updated = [...prev];
                 const last = updated[updated.length - 1];
@@ -1561,6 +1609,7 @@ export default function App() {
               });
             } else if (event.type === "tool_start" && event.name) {
               markFirstOutput();
+              voiceListener()?.toolStart();
               const name = event.name;
               const args = event.args ?? {};
               updateMessages((prev) => {
@@ -1645,12 +1694,14 @@ export default function App() {
                 ...(event.multi_select ? { multiSelect: true } : {}),
               };
               patchRun({ prompt: currentPrompt });
+              voiceListener()?.prompt(currentPrompt);
               // Start the history sync immediately rather than waiting for the
               // trailing done event; this makes a prompt durable once rendered.
               saveChat(currentSessionId ?? chatId, localMessages, currentPrompt);
             } else if (event.type === "pause") {
               streamPaused = true;
               const rounds = event.rounds ?? 10;
+              pauseRounds = rounds;
               updateMessages((prev) =>
                 prev.map((m, i, arr) => (i === arr.length - 1 ? { ...m, paused: true, pause: { rounds } } : m))
               );
@@ -1658,6 +1709,7 @@ export default function App() {
               setChatEnv(chatId, event.env_key);
             } else if (event.type === "error") {
               const errMsg = (event as { error?: string }).error ?? "Unknown error";
+              runError = errMsg;
               patchMeta(() => ({ finishedAt: Date.now(), status: "error", error: errMsg }));
               // The stream ends after an error without a `done` event, so persist
               // the error into the chat record — otherwise reload shows empty history.
@@ -1700,10 +1752,20 @@ export default function App() {
         }
       } else {
         const errMsg = err instanceof Error ? err.message : String(err);
+        runError = errMsg;
         patchMeta(() => ({ finishedAt: Date.now(), status: "error", error: errMsg }));
         saveChat(currentSessionId ?? chatId, localMessages);
       }
     } finally {
+      // Voice mode hears how the run ended: the last sentence is said (done), or the pause, or the failure.
+      const voiceBar = deletedChatIdsRef.current.has(chatId) ? null : voiceListener();
+      if (voiceBar) {
+        if (aborted || (!streamEnded && !hadPrompt)) voiceBar.ended({ kind: "stopped" });
+        else if (hadPrompt) voiceBar.ended({ kind: "prompt" });
+        else if (runError !== undefined) voiceBar.ended({ kind: "error", error: runError });
+        else if (streamPaused) voiceBar.ended({ kind: "paused", rounds: pauseRounds });
+        else voiceBar.ended({ kind: "done" });
+      }
       const owned = runsRef.current.get(chatId);
       if (owned?.controller === controller) {
         // A run that ended on a prompt stays visible so the PromptWidget renders until answered.
@@ -1805,6 +1867,26 @@ export default function App() {
     setDraft(draftKey, "");
     answerPrompt(text, target);
   }
+
+  /**
+   * Starts voice mode in the open chat. From Home (the large composer) it runs in a chat laid out like any other:
+   * a blank new chat, or the empty agent chat on screen.
+   */
+  function startVoice() {
+    const fromHome = displayMessages.length === 0 && !blankChat;
+    if (fromHome) {
+      if (activeChatId) setBlankChat(true);
+      else startNewChat();
+    }
+    voiceChatRef.current = activeChatId ?? null;
+    setVoiceOn(true);
+  }
+  // Only where the composer is the plain chat's (not a code chat, Settings, or a chat still loading).
+  toggleVoiceRef.current = () => {
+    if (voiceOn) return setVoiceOn(false);
+    if (activePanel !== "chat" || KindView || (activeNeedsLoad && displayMessages.length === 0)) return;
+    startVoice();
+  };
 
   return (
     <SidebarControlContext.Provider value={sidebarControl}>
@@ -1929,6 +2011,8 @@ export default function App() {
               <ChatHero agent={activeChat?.agentId ? agentById.get(activeChat.agentId) : undefined} />
               <MessageInput
                 variant="hero"
+                // Voice mode runs in a chat laid out like any other (composer docked): a blank new chat, or this empty agent chat.
+                onVoiceMode={startVoice}
                 input={input}
                 loading={loading}
                 isViewingInflight={isViewingInflight}
@@ -1981,7 +2065,27 @@ export default function App() {
         />
         </ArtifactsPanelContext.Provider>
         </div>
+        {voiceOn && (
+          // Voice mode draws nothing of its own: it listens and speaks, and tells the composer below what to show.
+          // What's said goes through the same sendMessage and answer paths as typing.
+          <React.Suspense fallback={null}>
+            <VoiceMode
+              onState={setVoiceState}
+              messages={displayMessages}
+              prompt={visiblePrompt}
+              loading={loading}
+              onSend={(text) => void sendMessage(text)}
+              onAnswer={(answer) => answerPrompt(answer)}
+              onContinue={() => void sendMessage("continue", undefined, undefined, "continue")}
+              onStopRun={stopActiveRun}
+              onEnd={endVoice}
+              observerRef={voiceObserverRef}
+            />
+          </React.Suspense>
+        )}
         <MessageInput
+          onVoiceMode={startVoice}
+          voice={voiceOn ? { state: voiceState, onEnd: endVoice } : undefined}
           input={input}
           loading={loading}
           isViewingInflight={isViewingInflight}

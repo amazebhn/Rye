@@ -41,6 +41,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { LucideIcon } from "lucide-react";
+import { ariaShortcut as ariaSpec, matchesShortcut, shortcutLabel as specLabel, useShortcut } from "../../utils/shortcuts";
 
 export interface TextSelection<M = unknown> {
   /** The selected text (or what `textOf` made of the range). */
@@ -100,46 +101,18 @@ const TOUCH_HANDLES = 22;
 const KEYBOARD_SETTLE_MS = 300;
 const TOUCH_SETTLE_MS = 450;
 
-const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
-
-interface Combo { mod: boolean; shift: boolean; alt: boolean; key: string }
-
-function parseCombo(spec: string): Combo | null {
-  const parts = spec.split("+").map((p) => p.trim()).filter(Boolean);
-  const key = parts.pop();
-  if (!key) return null;
-  const lower = parts.map((p) => p.toLowerCase());
-  return { mod: lower.includes("mod"), shift: lower.includes("shift"), alt: lower.includes("alt"), key: key.toLowerCase() };
-}
-
-function matchesCombo(e: KeyboardEvent, spec: string | null | undefined): boolean {
-  const c = spec ? parseCombo(spec) : null;
-  if (!c) return false;
-  const mod = IS_MAC ? e.metaKey : e.ctrlKey;
-  if (mod !== c.mod || e.shiftKey !== c.shift || e.altKey !== c.alt) return false;
-  if (IS_MAC ? e.ctrlKey : e.metaKey) return false;
-  // `code` keeps letters right whatever Shift or Option did to `key`.
-  const fromCode = /^Key([A-Z])$/.exec(e.code)?.[1]?.toLowerCase() ?? /^Digit(\d)$/.exec(e.code)?.[1];
-  return (fromCode ?? e.key.toLowerCase()) === c.key;
-}
+// Shortcut specs ("Mod+K", "Alt+Shift+Q") are parsed, matched and labelled by utils/shortcuts.ts, Rye's one registry.
+const matchesCombo = (e: KeyboardEvent, spec: string | null | undefined): boolean => matchesShortcut(e, spec);
 
 /** The shortcut for `aria-keyshortcuts`: "Meta+Shift+A" on a Mac, "Control+Shift+A" elsewhere. */
-function ariaShortcut(spec: string): string {
-  const c = parseCombo(spec);
-  if (!c) return spec;
-  return [c.mod ? (IS_MAC ? "Meta" : "Control") : "", c.alt ? "Alt" : "", c.shift ? "Shift" : "", c.key.length === 1 ? c.key.toUpperCase() : c.key].filter(Boolean).join("+");
-}
+const ariaShortcut = (spec: string): string => ariaSpec(spec) || spec;
 
 const sameRange = (a: Range, b: Range) =>
   a.startContainer === b.startContainer && a.startOffset === b.startOffset && a.endContainer === b.endContainer && a.endOffset === b.endOffset;
 
 /** "⌘⇧A" on a Mac, "Ctrl+Shift+A" elsewhere. */
 export function shortcutLabel(spec: string): string {
-  const c = parseCombo(spec);
-  if (!c) return spec;
-  const key = c.key.length === 1 ? c.key.toUpperCase() : c.key;
-  if (IS_MAC) return `${c.mod ? "⌘" : ""}${c.alt ? "⌥" : ""}${c.shift ? "⇧" : ""}${key}`;
-  return [c.mod ? "Ctrl" : "", c.alt ? "Alt" : "", c.shift ? "Shift" : "", key].filter(Boolean).join("+");
+  return specLabel(spec) || spec;
 }
 
 const asElement = (node: Node | null): Element | null => (node ? (node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement) : null);
@@ -219,10 +192,13 @@ export default function SelectionActions<M = unknown>({
   clip,
   describe,
   textOf,
-  shortcut = "Alt+Shift+Q",
+  shortcut: shortcutProp,
   label = "Selection actions",
   disabled = false,
 }: SelectionActionsProps<M>) {
+  // The focus key: as passed, else the one set in Settings → General → Keyboard shortcuts (⌥⇧Q by default).
+  const registered = useShortcut("selectionBar");
+  const shortcut = shortcutProp === undefined ? registered : shortcutProp;
   const [shown, setShown] = useState<Shown<M> | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const barRef = useRef<HTMLDivElement>(null);

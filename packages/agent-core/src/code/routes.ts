@@ -72,7 +72,8 @@ export function streamCodeEvents(c: Context, open: (signal: AbortSignal) => Asyn
     try {
       if (first) await stream.write(`data: ${JSON.stringify(first)}\n\n`);
       for await (const entry of open(ctrl.signal)) {
-        await stream.write(`id: ${entry.seq}\ndata: ${JSON.stringify(entry.event)}\n\n`);
+        // `at`: when it was logged, so a view that replays the log shows real durations.
+        await stream.write(`id: ${entry.seq}\ndata: ${JSON.stringify({ ...entry.event, at: entry.at })}\n\n`);
       }
     } catch (err) {
       if (!ctrl.signal.aborted) await stream.write(`data: ${JSON.stringify({ type: "error", error: err instanceof Error ? err.message : String(err) })}\n\n`).catch(() => {});
@@ -159,13 +160,14 @@ export function codeRoutes(o: CodeRoutesOptions): Hono {
     return { ok: true };
   }));
 
-  r.get("/sessions/:id/changes", read((c, runner) => runner.changes(param(c, "id"), c.req.query("since"))));
-  r.get("/sessions/:id/diff", read((c, runner) => runner.fileDiff(param(c, "id"), c.req.query("path"), c.req.query("since"))));
+  r.get("/sessions/:id/changes", read((c, runner) => runner.changes(param(c, "id"), c.req.query("since"), c.req.query("until"))));
+  r.get("/sessions/:id/diff", read((c, runner) => runner.fileDiff(param(c, "id"), c.req.query("path"), c.req.query("since"), c.req.query("until"))));
   r.get("/sessions/:id/snapshots", read((c, runner) => runner.snapshots(param(c, "id"))));
   r.get("/sessions/:id/commands", read((c, runner) => runner.commands(param(c, "id"))));
 
   r.post("/sessions/:id/files/stage", write((c, runner, body) => runner.stage(param(c, "id"), body.paths, body.staged)));
   r.post("/sessions/:id/files/discard", write((c, runner, body) => runner.discard(param(c, "id"), body.paths)));
+  r.post("/sessions/:id/undo", write((c, runner, body) => runner.undoTurn(param(c, "id"), body.turn)));
   r.post("/sessions/:id/branch/message", write((c, runner) => runner.draftBranchMessage(param(c, "id"))));
   r.post("/sessions/:id/branch", write((c, runner, body) => runner.createBranch(param(c, "id"), body as never)));
   r.post("/sessions/:id/merge", write((c, runner, body) => runner.merge(param(c, "id"), body as never)));

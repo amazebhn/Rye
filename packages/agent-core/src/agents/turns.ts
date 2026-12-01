@@ -26,6 +26,14 @@ export function chatRequestKind(body: { system_prompt_suffix?: unknown; quick?: 
   return { authoring, quick, tags: !authoring, autoRoute: !authoring && !quick };
 }
 
+/**
+ * The web app's voice mode (`voice: true`): every turn of the request, follow-up agents' included, is told in its
+ * turn context that the reply will be read aloud (turn-context.ts VOICE_NOTE). Only a literal true counts.
+ */
+export function isVoiceRequest(body: { voice?: unknown }): boolean {
+  return body.voice === true;
+}
+
 /** What one agent turn did (server.ts `streamOneTurn`). */
 export interface TurnOutcome {
   text: string;

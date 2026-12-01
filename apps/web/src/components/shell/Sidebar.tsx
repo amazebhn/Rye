@@ -614,7 +614,8 @@ export default function Sidebar({
   }
 
   function renderChat(chat: ChatRecord) {
-    const isActive = chat.id === activeChatId;
+    // Only while the chat itself is showing: a page (Settings, SOPs…) keeps the last chat open behind it.
+    const isActive = activePanel === "chat" && chat.id === activeChatId;
     // A code chat (when the server has code sessions) shows its kind's icon and its session's state.
     const kind = kindOf(chat);
     const KindIcon = kind !== "chat" && kinds.some((k) => k.id === kind) ? kindClient(kind)?.icon : undefined;
@@ -927,7 +928,7 @@ export default function Sidebar({
             const isCollapsed = collapsed.has(folder.id);
             const anyRunning = items.some((c) => runningChatIds.has(c.id));
             const anyUnread = items.some((c) => c.unread);
-            const holdsActive = isCollapsed && items.some((c) => c.id === activeChatId);
+            const holdsActive = isCollapsed && activePanel === "chat" && items.some((c) => c.id === activeChatId);
             const menuOpen = folderMenuId === folder.id;
             return (
               <div

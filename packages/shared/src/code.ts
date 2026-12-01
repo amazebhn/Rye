@@ -25,12 +25,13 @@
  * | GET    | `/code/sessions/:id/events?after=<seq>`    | `CodeEventsQuery` → `text/event-stream` of `SSEEvent` (see below) |
  * | POST   | `/code/sessions/:id/stop`                  | `{}` → `CodeOkResponse` |
  * | POST   | `/code/sessions/:id/approvals/:promptId`    | `ApprovalAnswerRequest` → `CodeOkResponse` |
- * | GET    | `/code/sessions/:id/changes?since=`        | `CodeChangesQuery` → `CodeChangesResponse` |
- * | GET    | `/code/sessions/:id/diff?path=&since=`     | `CodeFileDiffQuery` → `CodeFileDiffResponse` |
+ * | GET    | `/code/sessions/:id/changes?since=&until=` | `CodeChangesQuery` → `CodeChangesResponse` |
+ * | GET    | `/code/sessions/:id/diff?path=&since=&until=` | `CodeFileDiffQuery` → `CodeFileDiffResponse` |
  * | GET    | `/code/sessions/:id/snapshots`             | → `CodeSnapshotsResponse` |
  * | GET    | `/code/sessions/:id/commands`              | → `CodeCommandsResponse` |
  * | POST   | `/code/sessions/:id/files/stage`           | `StageFilesRequest` → `CodeChangesResponse` |
  * | POST   | `/code/sessions/:id/files/discard`         | `DiscardFilesRequest` → `DiscardFilesResponse` |
+ * | POST   | `/code/sessions/:id/undo`                  | `UndoTurnRequest` → `UndoTurnResponse` (Undo turn) |
  * | POST   | `/code/sessions/:id/branch/message`        | `{}` → `DraftBranchMessageResponse` |
  * | POST   | `/code/sessions/:id/branch`                | `CreateBranchRequest` → `CreateBranchResponse` |
  * | POST   | `/code/sessions/:id/merge`                 | `MergeWithBaseRequest` → `MergeResult` |
@@ -217,6 +218,11 @@ export interface DiffFile {
   sensitive: SensitiveFlag[];
   /** Lockfiles: every host the changed entries resolve packages from (the "resolved-URL summary"). */
   resolvedHosts?: string[];
+  /**
+   * The object id of the file's contents on the new side (absent for a deleted file). It changes
+   * whenever the file does, so a "reviewed" mark can be dropped when the file changes again.
+   */
+  blob?: string;
   /** Parsed hunks (per-file diff only). */
   hunks?: DiffHunk[];
   /** The diff was cut short because the file is too large to show whole. */
@@ -263,10 +269,20 @@ export interface SnapshotRef {
   sha: string;
   /** Epoch milliseconds. */
   createdAt: number;
+  /**
+   * Where this turn's own changes start (`GET …/snapshots` only): the snapshot before it, skipping
+   * turns that were undone, or the base. `changes?since=<since>&until=turn-<turn>` is what the turn changed.
+   */
+  since?: ChangesSince;
+  /** The turn was undone (`POST …/undo`): the workspace went back to `since`. Its snapshot is kept. */
+  undone?: true;
 }
 
 /** What a comparison is against: the session's base, or the snapshot closing turn n. */
 export type ChangesSince = "base" | `turn-${number}`;
+
+/** Where a comparison ends when it isn't the workspace as it is now: the snapshot closing turn n. */
+export type ChangesUntil = `turn-${number}`;
 
 /** One file that didn't merge cleanly with the latest base. */
 export interface MergeConflict {
@@ -621,11 +637,15 @@ export interface ApprovalAnswerRequest {
 export interface CodeChangesQuery {
   /** Default `base`. */
   since?: ChangesSince;
+  /** Compare up to this turn's snapshot instead of the workspace as it is now (one turn's own changes). */
+  until?: ChangesUntil;
 }
 
 /** `GET /code/sessions/:id/changes`: every changed file, without hunks. */
 export interface CodeChangesResponse {
   since: ChangesSince;
+  /** Set when the comparison ends at a snapshot; then `stage` says nothing about the workspace. */
+  until?: ChangesUntil;
   files: DiffFile[];
   stat: DiffStat;
 }
@@ -636,17 +656,27 @@ export interface CodeFileDiffQuery {
   path: string;
   /** Default `base`. */
   since?: ChangesSince;
+  /** As for `CodeChangesQuery`. */
+  until?: ChangesUntil;
 }
 
 /** `GET /code/sessions/:id/diff`: one file with its hunks. */
 export interface CodeFileDiffResponse {
   since: ChangesSince;
+  until?: ChangesUntil;
   file: DiffFile;
 }
 
-/** `GET /code/sessions/:id/snapshots`: oldest first, for the "changes since turn n" picker. */
+/** `GET /code/sessions/:id/snapshots`: oldest first, each with where its turn's changes start. */
 export interface CodeSnapshotsResponse {
   snapshots: SnapshotRef[];
+  /**
+   * Where the changes of the latest turn start ("This turn"): for a turn still going (or one that
+   * ended without a snapshot) the last snapshot that wasn't undone; else the latest snapshot's `since`.
+   */
+  current: ChangesSince;
+  /** The latest turn (user messages so far); its snapshot exists once its run has ended. */
+  turn: number;
 }
 
 /** `GET /code/sessions/:id/commands`: the Terminal tab, oldest first. */
@@ -671,6 +701,27 @@ export interface DiscardFilesResponse {
   changes: CodeChangesResponse;
   /** The snapshot taken just before discarding, to undo from. */
   snapshot: SnapshotRef;
+}
+
+/**
+ * `POST /code/sessions/:id/undo`: Undo turn (confirmed in the UI). Puts the workspace's files back as
+ * they were before the latest turn. Only the latest turn, once its run has ended, and once.
+ */
+export interface UndoTurnRequest {
+  /** The turn to undo; must be the session's latest (so a stale view can't undo something else). */
+  turn: number;
+}
+
+/** `POST /code/sessions/:id/undo`. */
+export interface UndoTurnResponse {
+  /** The turn that was undone. */
+  turn: number;
+  /** What the workspace's files were restored to: the snapshot before that turn, or the base. */
+  restoredTo: ChangesSince;
+  /** The workspace as it was just before the undo (`refs/rye/<session>/undo-<turn>`), to restore forward from. */
+  snapshot: SnapshotRef;
+  /** The changes against the base now. */
+  changes: CodeChangesResponse;
 }
 
 /** `POST /code/sessions/:id/branch/message`: a squash commit message drafted by the model, for the user to edit. */

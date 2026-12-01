@@ -23,7 +23,19 @@ export interface TurnContextParts {
   notes?: string[];
   /** Already-formatted knowledge hits (KnowledgeStore.formatHitsForPrompt). */
   knowledge?: string;
+  /** The message came from the web app's voice mode (`voice: true` on `POST /chat/`): add VOICE_NOTE. */
+  voice?: boolean;
 }
+
+/**
+ * Told to the model on a voice-mode turn, in that turn's context (never the system prompt, which stays the same
+ * between turns). It makes the reply speakable at the source: the web app reads the final reply aloud.
+ */
+export const VOICE_NOTE =
+  "**Voice mode.** The user is talking to you in voice mode and will hear your reply read aloud (it is shown in the chat too). " +
+  "Reply the way you'd speak: natural sentences, usually short, no markdown, tables, lists, code blocks, links or emoji unless they ask for them; " +
+  "say numbers the way a person would. Use tools exactly as you normally would, but if you need them, call them before you say anything: " +
+  "don't narrate what you're about to do, since everything you write is spoken as it streams.";
 
 /** "Mon, Nov 23, 2026, 14:03 (America/New_York); UTC 2026-11-23T19:03Z" */
 export function formatNow(now: Date, timeZone: string): string {
@@ -46,6 +58,7 @@ export function buildTurnContext(parts: TurnContextParts): string {
   const sections = [`${INTRO}\nCurrent date/time: ${formatNow(now, timeZone)}`];
   for (const note of parts.notes ?? []) if (note.trim()) sections.push(note.trim());
   if (parts.knowledge?.trim()) sections.push(parts.knowledge.trim());
+  if (parts.voice) sections.push(VOICE_NOTE);
   return `${OPEN}\n${sections.join("\n\n")}\n${CLOSE}`;
 }
 

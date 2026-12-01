@@ -24,6 +24,16 @@ function CopyButton({ text, label }: { text: string; label: string }) {
   );
 }
 
+/** Output (a command's, a file's text, a search's matches) in the code font, with a copy button on hover. */
+export function OutputBlock({ text, label = "Copy output" }: { text: string; label?: string }) {
+  return (
+    <div className="code-log-output-wrap">
+      <pre className="code-log-output" tabIndex={0}>{text}</pre>
+      <CopyButton text={text} label={label} />
+    </div>
+  );
+}
+
 const COMMAND_STATUS: Record<CodeCommandEntry["status"], string> = { running: "Running", ok: "Succeeded", failed: "Failed", denied: "Denied" };
 
 function StatusIcon({ status }: { status: CodeCommandEntry["status"] | CheckResult["status"] }) {
@@ -33,9 +43,45 @@ function StatusIcon({ status }: { status: CodeCommandEntry["status"] | CheckResu
   return <X size={13} aria-hidden="true" />;
 }
 
-/** One command, collapsed to a row (status, command, duration); its details and output open under it. */
-function CommandRow({ entry, open, onToggle }: { entry: CodeCommandEntry; open: boolean; onToggle: () => void }) {
+/**
+ * What a command says once opened: how it ended, where it ran, copy, and its output. Shared by the
+ * Commands list's rows and by a "Ran …" step in the conversation, which knows less about its command
+ * (no turn, exit code or folder: those fields are optional here).
+ */
+export function CommandDetail({
+  entry,
+  className = "code-log-detail",
+  statusText,
+}: {
+  entry: Pick<CodeCommandEntry, "command" | "status" | "output"> & Partial<Pick<CodeCommandEntry, "exitCode" | "turn" | "cwd" | "argv" | "deniedReason" | "outputTruncated" | "durationMs">>;
+  className?: string;
+  /** In place of the status word, when the caller knows better ("Waiting for your approval"). */
+  statusText?: string;
+}) {
   const exit = entry.exitCode === undefined ? undefined : entry.exitCode === null ? "killed" : `exit ${entry.exitCode}`;
+  return (
+    <div className={className}>
+      <div className="code-log-where">
+        <span>{statusText ?? `${COMMAND_STATUS[entry.status]}${exit ? ` (${exit})` : ""}`}</span>
+        {entry.turn !== undefined && <span>Turn {entry.turn}</span>}
+        {entry.cwd !== undefined && <span>in {entry.cwd ? `${entry.cwd}/` : "the repo root"}</span>}
+        {entry.turn === undefined && entry.durationMs !== undefined && <span>{formatDuration(entry.durationMs)}</span>}
+        {entry.argv && entry.argv.length > 1 && <span title={JSON.stringify(entry.argv)}>{entry.argv.length} arguments</span>}
+        <CopyButton text={entry.command} label="Copy command" />
+      </div>
+      {entry.deniedReason && <p className="code-log-denied">{entry.deniedReason}</p>}
+      {entry.output ? (
+        <OutputBlock text={entry.output} />
+      ) : (
+        entry.status !== "denied" && !statusText && <p className="code-log-empty">{entry.status === "running" ? "No output yet." : "No output."}</p>
+      )}
+      {entry.outputTruncated && <p className="code-log-empty">Output was cut short.</p>}
+    </div>
+  );
+}
+
+/** One command, collapsed to a row (status, command, turn and duration); its details and output open under it. */
+function CommandRow({ entry, open, onToggle }: { entry: CodeCommandEntry; open: boolean; onToggle: () => void }) {
   return (
     <li className={`code-log-item code-log-item--${entry.status}${open ? " is-open" : ""}`}>
       <div className="code-log-row">
@@ -46,31 +92,13 @@ function CommandRow({ entry, open, onToggle }: { entry: CodeCommandEntry; open: 
           </span>
           <code className="code-log-cmd">{entry.command}</code>
           <span className="code-log-meta">
-            {entry.durationMs !== undefined ? formatDuration(entry.durationMs) : entry.status === "running" ? "running" : ""}
+            <span>turn {entry.turn}</span>
+            {entry.durationMs !== undefined ? <span>{formatDuration(entry.durationMs)}</span> : entry.status === "running" ? <span>running</span> : null}
+            {entry.status === "denied" && <span>denied</span>}
           </span>
         </button>
       </div>
-      {open && (
-        <div className="code-log-detail">
-          <div className="code-log-where">
-            <span>{COMMAND_STATUS[entry.status]}{exit ? ` (${exit})` : ""}</span>
-            <span>Turn {entry.turn}</span>
-            <span>in {entry.cwd ? `${entry.cwd}/` : "the repo root"}</span>
-            {entry.argv && entry.argv.length > 1 && <span title={JSON.stringify(entry.argv)}>{entry.argv.length} arguments</span>}
-            <CopyButton text={entry.command} label="Copy command" />
-          </div>
-          {entry.deniedReason && <p className="code-log-denied">{entry.deniedReason}</p>}
-          {entry.output ? (
-            <div className="code-log-output-wrap">
-              <pre className="code-log-output">{entry.output}</pre>
-              <CopyButton text={entry.output} label="Copy output" />
-            </div>
-          ) : (
-            entry.status !== "denied" && <p className="code-log-empty">{entry.status === "running" ? "No output yet." : "No output."}</p>
-          )}
-          {entry.outputTruncated && <p className="code-log-empty">Output was cut short.</p>}
-        </div>
-      )}
+      {open && <CommandDetail entry={entry} />}
     </li>
   );
 }
@@ -81,8 +109,10 @@ export interface CommandLogState {
 }
 
 /**
- * The commands the agent ran, re-read on every state change (`version`) and, while a run goes and the
- * log is on screen (`watching`), every few seconds as their output grows. The header's Log count reads it too.
+ * The commands the agent ran. Re-read whenever one starts or ends and on every state change (`version`:
+ * `commandsVersion` of the session), each time the list is opened (`watching` turning true), and, while
+ * a run goes and the list is on screen, every few seconds as output grows. The branch menu's
+ * "Commands N" count reads it too.
  */
 export function useCommandLog(sessionId: string | undefined, version: number, running: boolean, watching: boolean): CommandLogState {
   const [state, setState] = useState<CommandLogState & { id?: string }>({ commands: null, error: null });
@@ -96,7 +126,8 @@ export function useCommandLog(sessionId: string | undefined, version: number, ru
       (e: Error) => { if (!ctrl.signal.aborted) setState((s) => ({ ...s, error: e.message })); },
     );
     return () => ctrl.abort();
-  }, [sessionId, version, tick]);
+    // `watching`: opening the list reads it afresh, so it is never the list as it was when last looked at.
+  }, [sessionId, version, tick, watching]);
 
   const live = running && state.commands?.some((c) => c.status === "running");
   useEffect(() => {
@@ -110,8 +141,9 @@ export function useCommandLog(sessionId: string | undefined, version: number, ru
 }
 
 /**
- * The Log tab: one row per command the agent ran (status, command, duration), full width; a click opens
- * its exit, turn, folder, copy and output under it. Only Rye runs commands; there is no interactive shell.
+ * The Commands list (opened from the branch chip's menu): one row per command the agent ran (status,
+ * command, turn, duration); a click opens its exit, folder, copy and output under it. Only Rye runs
+ * commands; there is no interactive shell.
  */
 export function CommandLog({ commands, error, archived }: CommandLogState & { archived: boolean }) {
   const [openIds, setOpenIds] = useState<Set<string>>(new Set());

@@ -337,10 +337,19 @@ export type GitRunner = (
 export interface CodeGit {
   /** The session branch against its base and the base's current tip. */
   status(ws: Workspace): Promise<BranchStatus>;
-  /** Every changed file since `since`, without hunks, with sensitive flags. */
-  changes(ws: Workspace, since: ChangesSince): Promise<{ files: DiffFile[]; stat: DiffStat }>;
+  /**
+   * Every changed file since `since`, without hunks, with sensitive flags: up to the workspace as it
+   * is now, or, with `until`, up to that turn's snapshot (what one turn changed).
+   */
+  changes(ws: Workspace, since: ChangesSince, until?: `turn-${number}`): Promise<{ files: DiffFile[]; stat: DiffStat }>;
   /** One file with its parsed hunks, or null when it didn't change. */
-  fileDiff(ws: Workspace, path: string, since: ChangesSince): Promise<DiffFile | null>;
+  fileDiff(ws: Workspace, path: string, since: ChangesSince, until?: `turn-${number}`): Promise<DiffFile | null>;
+  /**
+   * Undo turn: make the clone's files those of `commit`'s tree (a snapshot or the base). The clone's
+   * HEAD and branch stay where they are, so nothing the agent committed is lost; the caller
+   * snapshots first.
+   */
+  restoreTree(ws: Workspace, commit: string): Promise<void>;
   /** Stage (`true`) or unstage files in the clone. */
   stage(ws: Workspace, paths: string[], staged: boolean): Promise<void>;
   /** Drop files' uncommitted changes in the clone (the caller snapshots first). */

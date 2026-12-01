@@ -187,9 +187,28 @@ function writeInRepo(ctx: FakeRunContext, rel: string, content: string) {
   writeFileSync(path, content);
 }
 
+const DEMO_PLAN = ["Read the README and the greeting module", "Change the greeting", "Run the tests", "Add left-pad for the banner", "Summarise"];
+
+/** A `TodoWrite` call as Claude Code makes it: the first `done` steps completed, the next one in progress. */
+function* demoPlan(done: number): Generator<CodeEvent> {
+  const id = randomUUID();
+  const todos = DEMO_PLAN.map((content, i) => ({ content, activeForm: content, status: i < done ? "completed" : i === done ? "in_progress" : "pending" }));
+  yield { type: "tool_start", id, name: "TodoWrite", args: { todos } };
+  yield { type: "tool_result", id, content: "Todos have been modified successfully.", isError: false };
+}
+
+function readInRepo(ctx: FakeRunContext, rel: string): string | null {
+  try {
+    return readFileSync(join(ctx.options.workspace.repoDir, rel), "utf8");
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Edits two files, runs a slow "test", and asks one live approval (a package install) whose
- * answer decides the third edit. Steered messages are acknowledged as they arrive.
+ * Keeps a plan (`TodoWrite`), reads three files, edits one (an `Edit` when it exists, else a `Write`),
+ * runs a slow "test", and asks one live approval (a package install) whose answer decides the last
+ * edit. Steered messages are acknowledged as they arrive.
  */
 export const demoScript: FakeScript = async function* (ctx) {
   const o = ctx.options;
@@ -197,30 +216,35 @@ export const demoScript: FakeScript = async function* (ctx) {
   yield { type: "engine_session", id: o.resume ?? `fake-${randomUUID()}`, version: "fake" };
   yield* say(ctx, `Working on: ${turn}. `);
   yield* say(ctx, "First I'll read the README. ");
+  yield* demoPlan(0);
 
-  const readId = randomUUID();
-  yield { type: "tool_start", id: readId, name: "Read", args: { file_path: join(o.workspace.repoDir, "README.md") } };
-  let readme = "";
-  try {
-    readme = readFileSync(join(o.workspace.repoDir, "README.md"), "utf8");
-  } catch {
-    readme = "(no README.md)";
+  for (const rel of ["README.md", "src/greeting.ts", "package.json"]) {
+    const readId = randomUUID();
+    yield { type: "tool_start", id: readId, name: "Read", args: { file_path: join(o.workspace.repoDir, rel) } };
+    const text = readInRepo(ctx, rel);
+    yield { type: "tool_result", id: readId, content: text === null ? `File does not exist: ${rel}` : text.slice(0, 2000), isError: text === null };
   }
-  yield { type: "tool_result", id: readId, content: readme.slice(0, 2000), isError: false };
+  yield* demoPlan(1);
 
   const editId = randomUUID();
-  yield { type: "tool_start", id: editId, name: "Write", args: { file_path: join(o.workspace.repoDir, "src/greeting.ts") } };
-  writeInRepo(ctx, "src/greeting.ts", `export const greeting = ${JSON.stringify(`Hello from a Rye code session (${turn})`)};\n`);
-  yield { type: "tool_result", id: editId, content: "Wrote src/greeting.ts", isError: false };
+  const before = readInRepo(ctx, "src/greeting.ts");
+  const after = `export const greeting = ${JSON.stringify(`Hello from a Rye code session (${turn})`)};\n`;
+  const greetingPath = join(o.workspace.repoDir, "src/greeting.ts");
+  if (before === null) yield { type: "tool_start", id: editId, name: "Write", args: { file_path: greetingPath, content: after } };
+  else yield { type: "tool_start", id: editId, name: "Edit", args: { file_path: greetingPath, old_string: before.trimEnd(), new_string: after.trimEnd() } };
+  writeInRepo(ctx, "src/greeting.ts", after);
+  yield { type: "tool_result", id: editId, content: before === null ? "Wrote src/greeting.ts" : "The file src/greeting.ts has been updated.", isError: false };
+  yield* demoPlan(2);
 
   yield* say(ctx, "Now the tests; they take a few seconds. ");
   const testId = randomUUID();
   yield { type: "tool_start", id: testId, name: "Bash", args: { command: "bun test", description: "Run the tests" } };
   yield { type: "tool_output", id: testId, chunk: "bun test v1 (fake)\n" };
   await ctx.sleep(6000);
-  yield { type: "tool_result", id: testId, content: "3 pass\n0 fail", isError: false };
+  yield { type: "tool_result", id: testId, content: "bun test v1 (fake)\n3 pass\n0 fail", isError: false };
 
   for (const m of ctx.steered.splice(0)) yield* say(ctx, `Noted your message: "${m}". `);
+  yield* demoPlan(3);
 
   const installId = randomUUID();
   const command = "bun add left-pad";
@@ -247,8 +271,9 @@ export const demoScript: FakeScript = async function* (ctx) {
   }
 
   for (const m of ctx.steered.splice(0)) yield* say(ctx, `Noted your message: "${m}". `);
+  yield* demoPlan(DEMO_PLAN.length);
   yield { type: "usage", inputTokens: 1200, outputTokens: 340, costUsd: 0.02 };
-  yield* say(ctx, decision.behavior === "allow" ? "Done: added src/greeting.ts and the left-pad dependency." : "Done: added src/greeting.ts (no new dependency, as you asked).");
+  yield* say(ctx, decision.behavior === "allow" ? "Done: changed src/greeting.ts and added the left-pad dependency." : "Done: changed src/greeting.ts (no new dependency, as you asked).");
   yield { type: "done", reason: "end" };
 };
 

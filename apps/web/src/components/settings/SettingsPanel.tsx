@@ -15,6 +15,8 @@ import SettingsListHeader, { type SettingsListView } from "./SettingsListHeader"
 import ThemeSetting from "./ThemeSetting";
 import TableSetting from "./TableSetting";
 import NotificationsSetting from "./NotificationsSetting";
+import VoiceSetting from "./VoiceSetting";
+import ShortcutsSetting from "./ShortcutsSetting";
 import { saveUserName, useUserProfile } from "../../utils/profile";
 import type { SettingsPageKey } from "../../utils/routes";
 import ToolsSection, { type ToolFocus } from "./ToolsSection";
@@ -266,6 +268,8 @@ function SettingsPage({
             <TableSetting />
           </section>
           <NotificationsSetting />
+          <VoiceSetting />
+          <ShortcutsSetting />
           <FoldersSection {...folderProps} />
         </div>
       );

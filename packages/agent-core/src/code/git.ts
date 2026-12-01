@@ -1032,6 +1032,13 @@ export function createCodeGit(o: CodeGitOptions = {}): CodeGit & { readonly git:
     return sha;
   };
 
+  /** What a comparison ends at: the clone's working tree as it is now, or a turn's snapshot (`until`). */
+  const comparedTo = async (ws: Workspace, until?: `turn-${number}`): Promise<{ to: string; st: WorktreeState | null }> => {
+    if (until !== undefined) return { to: await sinceCommit(ws, until), st: null };
+    const st = await git.worktreeState(ws);
+    return { to: st.worktreeTree, st };
+  };
+
   /** Staged and unstaged paths relative to HEAD and the index. */
   const stageMaps = async (ws: Workspace, st: WorktreeState) => {
     if (st.indexTree === null) return { staged: new Map<string, string>(), unstaged: await git.changedNames(ws, st.headTree, st.worktreeTree) };
@@ -1039,11 +1046,15 @@ export function createCodeGit(o: CodeGitOptions = {}): CodeGit & { readonly git:
     return { staged, unstaged };
   };
 
-  const listFiles = async (ws: Workspace, from: string, st: WorktreeState): Promise<DiffFile[]> => {
+  /**
+   * The files that differ between `from` and `to`. `st` is the clone's state when `to` is its working
+   * tree; without it (`to` is a snapshot) every file counts as committed.
+   */
+  const listFiles = async (ws: Workspace, from: string, to: string, st: WorktreeState | null): Promise<DiffFile[]> => {
     const [raw, num, maps] = await Promise.all([
-      git.diffTree(ws, ["-z", "--raw", "-M"], from, st.worktreeTree).then((r) => parseRawZ(r.out)),
-      git.diffTree(ws, ["-z", "--numstat", "-M"], from, st.worktreeTree).then((r) => parseNumstatZ(r.out)),
-      stageMaps(ws, st),
+      git.diffTree(ws, ["-z", "--raw", "-M"], from, to).then((r) => parseRawZ(r.out)),
+      git.diffTree(ws, ["-z", "--numstat", "-M"], from, to).then((r) => parseNumstatZ(r.out)),
+      st ? stageMaps(ws, st) : { staged: new Map<string, string>(), unstaged: new Map<string, string>() },
     ]);
     const files: DiffFile[] = [];
     for (const e of raw) {
@@ -1060,6 +1071,7 @@ export function createCodeGit(o: CodeGitOptions = {}): CodeGit & { readonly git:
         binary: n.binary,
         stage,
         sensitive: [],
+        ...(SHA_RE.test(e.newSha) && !/^0+$/.test(e.newSha) ? { blob: e.newSha } : {}),
       };
       const modeChanged = e.oldMode !== e.newMode;
       if (e.oldMode !== "000000" && (status === "deleted" || modeChanged)) f.oldMode = e.oldMode;
@@ -1071,7 +1083,7 @@ export function createCodeGit(o: CodeGitOptions = {}): CodeGit & { readonly git:
       }
       f.sensitive = sensitiveFlags({ ...f, oldMode: e.oldMode, newMode: e.newMode }, { symlinkTarget });
       if (f.sensitive.some((s) => s.kind === "lockfile") && !f.binary && status !== "deleted") {
-        const { out } = await git.diffTree(ws, ["-p", "-U0", "-M"], from, st.worktreeTree, e.oldPath ? [e.oldPath, e.path] : [e.path], { maxBytes: MAX_DIFF_BYTES * 4 });
+        const { out } = await git.diffTree(ws, ["-p", "-U0", "-M"], from, to, e.oldPath ? [e.oldPath, e.path] : [e.path], { maxBytes: MAX_DIFF_BYTES * 4 });
         f.resolvedHosts = lockfileHosts(out.split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++")));
       }
       files.push(f);
@@ -1151,22 +1163,22 @@ export function createCodeGit(o: CodeGitOptions = {}): CodeGit & { readonly git:
       } satisfies BranchStatus;
     },
 
-    async changes(ws, since) {
+    async changes(ws, since, until) {
       const from = await sinceCommit(ws, since);
-      const st = await git.worktreeState(ws);
-      const files = await listFiles(ws, from, st);
+      const { to, st } = await comparedTo(ws, until);
+      const files = await listFiles(ws, from, to, st);
       return { files, stat: statOf(files) };
     },
 
-    async fileDiff(ws, path, since) {
+    async fileDiff(ws, path, since, until) {
       assertSafePaths([path]);
       const from = await sinceCommit(ws, since);
-      const st = await git.worktreeState(ws);
-      const files = await listFiles(ws, from, st);
+      const { to, st } = await comparedTo(ws, until);
+      const files = await listFiles(ws, from, to, st);
       const file = files.find((f) => f.path === path) ?? files.find((f) => f.oldPath === path);
       if (!file) return null;
       const paths = file.oldPath ? [file.oldPath, file.path] : [file.path];
-      const { out, truncated: cut } = await git.diffTree(ws, ["-p", "-M", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--no-relative"], from, st.worktreeTree, paths, { maxBytes: MAX_DIFF_BYTES });
+      const { out, truncated: cut } = await git.diffTree(ws, ["-p", "-M", "-U3", "--src-prefix=a/", "--dst-prefix=b/", "--no-relative"], from, to, paths, { maxBytes: MAX_DIFF_BYTES });
       let text = out;
       if (cut) text = text.slice(0, text.lastIndexOf("\n") + 1);
       const parsed = parseHunks(text);
@@ -1216,6 +1228,25 @@ export function createCodeGit(o: CodeGitOptions = {}): CodeGit & { readonly git:
           await git.ok(ctx, ["-c", "core.splitIndex=false", "rm", "-q", "--cached", "--ignore-unmatch", "--", ...drop], { what: "git rm --cached" });
           await git.ok(ctx, ["clean", "-f", "-q", "--", ...drop], { what: "git clean" });
         }
+        git.replaceCloneIndex(ws, idx.path);
+      } finally {
+        rmSync(idx.path, { force: true });
+        rmSync(`${idx.path}.lock`, { force: true });
+      }
+    },
+
+    async restoreTree(ws, commit) {
+      if (!SHA_RE.test(commit)) throw new CodeGitError("Invalid object id", "invalid");
+      const tree = (await git.ok(git.shadow(ws, null), ["rev-parse", "--verify", `${commit}^{tree}`], { what: "reading the snapshot" })).trim();
+      const idx = await git.indexForUpdate(ws);
+      try {
+        const ctx = git.shadow(ws, idx.path);
+        // Every file in the working tree goes in Rye's copy of the index first (untracked ones too), so
+        // files the snapshot doesn't have are removed; ignored files are left alone.
+        await git.ok(ctx, ["-c", "core.splitIndex=false", "add", "-A", "--ignore-errors"], { what: "reading the working tree" });
+        await git.ok(ctx, ["-c", "core.splitIndex=false", "read-tree", "--reset", "-u", tree], { what: "restoring the files" });
+        // The index goes back to HEAD (which hasn't moved), so what differs from it reads as uncommitted, as after a restore.
+        await git.ok(ctx, ["-c", "core.splitIndex=false", "read-tree", ...(idx.headTree ? [idx.headTree] : ["--empty"])], { what: "resetting the index" });
         git.replaceCloneIndex(ws, idx.path);
       } finally {
         rmSync(idx.path, { force: true });

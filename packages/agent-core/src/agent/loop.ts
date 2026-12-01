@@ -696,6 +696,8 @@ export async function* runAgent(
   attachments?: { store: AttachmentStore; items: Attachment[] },
   /** SOPs and tools the user pointed this message at. */
   refs?: ContextRef[],
+  /** `voice`: the message came from voice mode; the turn context asks for a reply that reads well aloud. */
+  turnOptions?: { voice?: boolean },
 ): AsyncGenerator<AgentEvent> {
   const settings = getSettings();
   log("info", `session=${sessionId} message="${userMessage.slice(0, 80)}"`);
@@ -762,6 +764,8 @@ export async function* runAgent(
         previouslyEnabled: [...new Set([...getRememberedToolGroups(sessionId), ...groupsUsedInHistory(history, toolGroups)])],
         systemPromptSuffix,
         sessionId,
+        // Voice turns don't wait for the decision model (tools/groups.ts ToolGroupSelectionInput.fast).
+        fast: turnOptions?.voice === true,
       }),
     )
     .then(
@@ -956,6 +960,7 @@ export async function* runAgent(
       ...(referenced.note ? [referenced.note] : []),
     ],
     knowledge: knowledgeStore ? knowledgeStore.formatHitsForPrompt(relevantKnowledge) : "",
+    voice: turnOptions?.voice === true,
   });
   const userText = attachTurnContext(userMessage, turnContext);
   const newUserMessage: TaggedMessage = {
