@@ -48,6 +48,24 @@
   min-height: 44px;
 }
 
+/* The header's contents ease in instead of snapping: the title whenever it changes (a new chat getting its title,
+   the AI title arriving; ChatHeader keys it by its text), and the actions when a new chat first gets them. Opacity and
+   a small rise only, so nothing in the header changes size or position. */
+.chat-header-title-text,
+.chat-header > .chat-header-menu,
+.chat-header > .chat-header-session {
+  animation: chat-header-in 0.32s cubic-bezier(0.2, 0, 0, 1) both;
+}
+@keyframes chat-header-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-header-title-text,
+  .chat-header > .chat-header-menu,
+  .chat-header > .chat-header-session { animation: none; }
+}
+
 .chat-header-wordmark {
   font-family: inherit;
   font-weight: 600;
@@ -368,6 +386,32 @@
   color: var(--main-fg-muted);
   text-align: left;
 }
+
+/* Why an agent, not Rye, wrote this reply when the user didn't ask for it by name (auto-routing, a hand-off, an
+   added reply): one small muted line above the reply, so an agent turning up in a plain chat explains itself. */
+.message-routed {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 1px 0 6px;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--main-fg-faint);
+}
+.message-routed > svg { flex-shrink: 0; }
+.message-routed-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--main-fg-muted);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.message-routed-link:hover { color: var(--main-fg); }
+.message-routed-link:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 2px; border-radius: 2px; }
 
 /* Hanging names: with room either side of the 720px column, the names ("Rye", an agent's picture, "You")
    hang in the margin, so a reply's text and the user's bubbles span the same 720px as the composer and sit

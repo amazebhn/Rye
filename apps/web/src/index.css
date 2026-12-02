@@ -5,6 +5,7 @@
 @import "./styles/settings.css";
 @import "./styles/analytics.css";
 @import "./styles/sops.css";
+@import "./styles/list-page.css";
 @import "./styles/chat.css";
 @import "./styles/artifacts.css";
 @import "./styles/modal.css";

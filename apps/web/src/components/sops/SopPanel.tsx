@@ -2,10 +2,6 @@ import React, { useState, useEffect, useRef } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
-  RefreshCw,
-  Search,
-  LayoutGrid,
-  List,
   ArrowLeft,
   BookOpen,
   ChevronUp,
@@ -25,10 +21,10 @@ import type { SOP } from "../../contexts/SopContext";
 import SopChatSheet, { type PendingDraft } from "./SopChatSheet";
 import NewSopModal from "./NewSopModal";
 import SidebarButton from "../shell/SidebarButton";
-import MobileListControls, { PullToRefresh, SheetOptions } from "../shared/MobileListControls";
-import { useIsMobile } from "../../utils/viewport";
+import { SheetOptions } from "../shared/MobileListControls";
+import { ListPage, type ListView } from "../shared/ListPageHeader";
+import { isMobileViewport } from "../../utils/viewport";
 
-type ViewMode = "card" | "list";
 type SortField = "title" | "updated_at" | "created_at";
 type SortDir = "asc" | "desc";
 
@@ -150,7 +146,8 @@ interface SopPanelProps {
 export default function SopPanel({ openId, onOpenChange }: SopPanelProps = {}) {
   const { sops, sopsLoading, refreshSops, deleteSop, renameSop, duplicateSop } = useSops();
   const [query, setQuery] = useState("");
-  const [viewMode, setViewMode] = useState<ViewMode>("card");
+  // A list, as on every list page; a phone starts with cards, as it did before.
+  const [viewMode, setViewMode] = useState<ListView>(() => (isMobileViewport() ? "card" : "list"));
   const [activeSop, setActiveSop] = useState<SOP | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [sortField, setSortField] = useState<SortField>("title");
@@ -163,7 +160,6 @@ export default function SopPanel({ openId, onOpenChange }: SopPanelProps = {}) {
   const [diffMode, setDiffMode] = useState<"diff" | "preview">("diff");
   const [creating, setCreating] = useState(false);
   const importRef = useRef<HTMLInputElement>(null);
-  const isMobile = useIsMobile();
 
   useEffect(() => {
     if (sops === null) void refreshSops();
@@ -297,19 +293,10 @@ export default function SopPanel({ openId, onOpenChange }: SopPanelProps = {}) {
     return sortDir === "asc" ? cmp : -cmp;
   });
 
-  // Phone width: the toolbar's view toggle, sort and import move to the filter sheet (MobileListControls).
+  // Phone width: sort moves to the filter sheet, after the view toggle the header puts there (ListPage).
   const sortChanged = sortField !== "title" || sortDir !== "asc";
   const mobileFilters = (
     <>
-      <SheetOptions
-        label="View"
-        value={viewMode}
-        onChange={setViewMode}
-        options={[
-          { value: "card", label: "Cards", icon: LayoutGrid },
-          { value: "list", label: "List", icon: List },
-        ]}
-      />
       <SheetOptions
         label="Sort by"
         value={sortField}
@@ -409,7 +396,7 @@ export default function SopPanel({ openId, onOpenChange }: SopPanelProps = {}) {
                         <span className="sop-diff-gutter">
                           {line.type === "add" ? "+" : line.type === "remove" ? "−" : " "}
                         </span>
-                        <span className="sop-diff-text">{line.text || "\u00a0"}</span>
+                        <span className="sop-diff-text">{line.text || "\xa0"}</span>
                       </div>
                     ))}
                   </div>
@@ -444,7 +431,22 @@ export default function SopPanel({ openId, onOpenChange }: SopPanelProps = {}) {
 
   // ── List / Card view ──────────────────────────────────────────────────
   return (
-    <div className="sop-panel">
+    <ListPage
+      id="sops-title"
+      title="SOPs"
+      description="Standard operating procedures the agent follows for recurring tasks."
+      query={query}
+      onQueryChange={setQuery}
+      searchPlaceholder="Search SOPs…"
+      searchLabel="Search SOPs"
+      view={viewMode}
+      onViewChange={setViewMode}
+      primary={{ label: "New SOP", icon: FilePlus, onClick: () => setCreating(true) }}
+      mobileFilters={mobileFilters}
+      mobileActiveFilters={sortChanged ? 1 : 0}
+      onResetFilters={() => { setSortField("title"); setSortDir("asc"); }}
+      onRefresh={refreshSops}
+    >
       {creating && (
         <NewSopModal
           onCreated={handleCreated}
@@ -456,78 +458,15 @@ export default function SopPanel({ openId, onOpenChange }: SopPanelProps = {}) {
           }}
         />
       )}
-      <div className="sop-panel-header">
-        <SidebarButton />
-        <h2 className="sop-panel-title">SOPs</h2>
-        {isMobile ? (
-          <>
-            <button type="button" className="sop-new-btn mlc-primary" onClick={() => setCreating(true)}>
-              <FilePlus size={15} aria-hidden="true" />
-              New SOP
-            </button>
-            <input
-              ref={importRef}
-              type="file"
-              accept=".md,.json"
-              style={{ display: "none" }}
-              onChange={handleImport}
-            />
-          </>
-        ) : (
-        <div className="sop-panel-toolbar">
-          <div className="sop-search-wrap">
-            <Search size={13} className="sop-search-icon" />
-            <input
-              className="sop-search-input"
-              placeholder="Search SOPs…"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </div>
-          <button
-            className={`icon-btn sop-view-btn${viewMode === "card" ? " active" : " faint"}`}
-            onClick={() => setViewMode("card")}
-            title="Card view"
-          >
-            <LayoutGrid size={14} />
-          </button>
-          <button
-            className={`icon-btn sop-view-btn${viewMode === "list" ? " active" : " faint"}`}
-            onClick={() => setViewMode("list")}
-            title="List view"
-          >
-            <List size={14} />
-          </button>
-          <button
-            className="icon-btn faint"
-            onClick={() => void refreshSops()}
-            disabled={sopsLoading}
-            title="Refresh"
-          >
-            <RefreshCw size={13} className={sopsLoading ? "spin" : ""} />
-          </button>
-          <div className="sop-toolbar-divider" />
-          {/* Import is an option in the New SOP dialog; this is the file chooser it opens. */}
-          <input
-            ref={importRef}
-            type="file"
-            accept=".md,.json"
-            style={{ display: "none" }}
-            onChange={handleImport}
-          />
-          <button
-            className="sop-new-btn"
-            onClick={() => setCreating(true)}
-          >
-            <FilePlus size={13} />
-            New SOP
-          </button>
-        </div>
-        )}
-      </div>
+      {/* Import is an option in the New SOP dialog; this is the file chooser it opens. */}
+      <input
+        ref={importRef}
+        type="file"
+        accept=".md,.json"
+        style={{ display: "none" }}
+        onChange={handleImport}
+      />
 
-      <div className="sop-panel-body">
-        <PullToRefresh onRefresh={refreshSops} />
         {sopsLoading && <div className="sop-panel-empty">Loading…</div>}
 
         {!sopsLoading && (sops?.length ?? 0) === 0 && (
@@ -652,16 +591,6 @@ export default function SopPanel({ openId, onOpenChange }: SopPanelProps = {}) {
             </table>
           )
         )}
-        <MobileListControls
-          query={query}
-          onQueryChange={setQuery}
-          searchLabel="Search SOPs"
-          searchPlaceholder="Search SOPs…"
-          filters={mobileFilters}
-          activeFilters={sortChanged ? 1 : 0}
-          onResetFilters={() => { setSortField("title"); setSortDir("asc"); }}
-        />
-      </div>
-    </div>
+    </ListPage>
   );
 }

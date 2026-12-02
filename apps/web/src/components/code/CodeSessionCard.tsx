@@ -70,9 +70,9 @@ export default function CodeSessionCard({ id }: { id: string }) {
         </span>
       </button>
       <div className="artifact-card-actions">
-        <button type="button" className="btn btn--sm btn--ghost" onClick={open}>
-          Open
+        <button type="button" className="btn btn--sm btn--ghost" onClick={open} title="Open the code session">
           <ArrowRight size={14} aria-hidden="true" />
+          <span className="artifact-btn-label">Open</span>
         </button>
       </div>
     </div>

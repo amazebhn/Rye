@@ -1,250 +1,26 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Check, ChevronLeft, Copy, Download, FileCheck2, FilePlus2, FileText, Layers, Maximize2, Pin, PinOff, Search, Table2, X } from "lucide-react";
+import { ChevronLeft, FileCheck2, FilePlus2, FileText, Layers, Pin, PinOff, Search, Table2, X } from "lucide-react";
 import type { Artifact, StoredResultSummary } from "../../utils/types";
 import { useIsMobile } from "../../utils/viewport";
-import ResultDataGrid from "../results/ResultDataGrid";
-import { FullscreenResultContent, downloadText, toCsv, type StoredResult } from "../results/ResultTable";
-import TableFrame from "../shared/TableFrame";
 import { ArtifactIcon } from "./ArtifactCard";
 import ArtifactFileView from "./ArtifactFileView";
+import ArtifactResultView, {
+  NoticeBar,
+  ago,
+  expiresIn,
+  expiresShort,
+  oneLine,
+  saveResultAsFile,
+  savedFileFor,
+  savedText,
+  shapeLabel,
+  sourceLabel,
+  type Notice,
+} from "./ArtifactResultView";
+import type { ArtifactItem } from "./ArtifactsPanelContext";
 import type { ChatArtifacts } from "./useChatArtifacts";
 
-export type ArtifactsView =
-  | { kind: "list" }
-  | { kind: "file"; id: string; version?: number }
-  | { kind: "result"; id: string };
-
-const DAY = 24 * 60 * 60 * 1000;
-const RESULT_RETENTION_MS = 7 * DAY;
-
-function ago(ts: number): string {
-  const elapsed = Math.max(0, Date.now() - ts);
-  const minutes = Math.floor(elapsed / 60_000);
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  if (days < 7) return `${days}d ago`;
-  return new Date(ts).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
-
-/** "7d left" / "3h left": the row's short form of expiresIn. */
-function expiresShort(result: { createdAt: number; expiresAt?: number }): string {
-  const left = (result.expiresAt ?? result.createdAt + RESULT_RETENTION_MS) - Date.now();
-  if (left <= 60 * 60 * 1000) return "<1h left";
-  if (left < DAY) return `${Math.floor(left / (60 * 60 * 1000))}h left`;
-  return `${Math.max(1, Math.round(left / DAY))}d left`;
-}
-
-function expiresIn(result: { createdAt: number; expiresAt?: number }): string {
-  const left = (result.expiresAt ?? result.createdAt + RESULT_RETENTION_MS) - Date.now();
-  if (left <= 60 * 60 * 1000) return "expires within the hour";
-  if (left < DAY) {
-    const hours = Math.floor(left / (60 * 60 * 1000));
-    return `expires in ${hours} hour${hours === 1 ? "" : "s"}`;
-  }
-  const days = Math.max(1, Math.round(left / DAY));
-  return `expires in ${days} day${days === 1 ? "" : "s"}`;
-}
-
-function sourceLabel(source: string): string {
-  return source.replace(/_tool$/, "").replace(/_/g, " ");
-}
-
-function oneLine(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
-}
-
-function shapeLabel(r: { kind: "table" | "text"; rowCount: number; columns: string[] }): string {
-  if (r.kind === "text") return `${r.rowCount.toLocaleString()} line${r.rowCount === 1 ? "" : "s"}`;
-  const cols = r.columns.length;
-  return `${r.rowCount.toLocaleString()} row${r.rowCount === 1 ? "" : "s"} × ${cols} col${cols === 1 ? "" : "s"}`;
-}
-
-/** POST /result/:id/save: the result as a CSV file in the same chat (it then no longer expires). */
-async function saveResultAsFile(sessionId: string, resultId: string): Promise<{ artifact: Artifact; existing: boolean }> {
-  const res = await fetch(`/result/${encodeURIComponent(resultId)}/save?session_id=${encodeURIComponent(sessionId)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: "{}",
-  });
-  const body = (await res.json().catch(() => ({}))) as { artifact?: Artifact; existing?: boolean; error?: string };
-  if (!res.ok || !body.artifact) throw new Error(body.error ?? `Couldn’t save the file (HTTP ${res.status}).`);
-  return { artifact: body.artifact, existing: !!body.existing };
-}
-
-type Notice = { tone: "ok" | "error"; text: string; file?: Artifact; token: number };
-
-function NoticeBar({ notice, onOpenFile, onDismiss }: { notice: Notice; onOpenFile: (a: Artifact) => void; onDismiss: () => void }) {
-  useEffect(() => {
-    if (notice.tone === "error") return;
-    const t = window.setTimeout(onDismiss, 6000);
-    return () => window.clearTimeout(t);
-  }, [notice, onDismiss]);
-  return (
-    <div className={`artifacts-notice artifacts-notice--${notice.tone}`} role={notice.tone === "error" ? "alert" : "status"}>
-      {notice.tone === "ok" && <Check size={14} aria-hidden="true" />}
-      <span className="artifacts-notice-text">{notice.text}</span>
-      {notice.file && (
-        <button type="button" className="artifacts-notice-action" onClick={() => onOpenFile(notice.file!)}>
-          Open
-        </button>
-      )}
-      <button type="button" className="artifacts-notice-close" onClick={onDismiss} aria-label="Dismiss">
-        <X size={13} aria-hidden="true" />
-      </button>
-    </div>
-  );
-}
-
-function savedText(saved: { artifact: Artifact; existing: boolean }): string {
-  return saved.existing ? `Already saved as ${saved.artifact.filename}` : `Saved as ${saved.artifact.filename}`;
-}
-
-// ── One stored result: inline grid, full screen, save as file ─────────────────
-
-function ResultItemView({ sessionId, resultId, summary, savedFile, onSaved, onError, onOpenFile }: {
-  sessionId: string;
-  resultId: string;
-  summary?: StoredResultSummary;
-  savedFile?: Artifact;
-  onSaved: (saved: { artifact: Artifact; existing: boolean }) => void;
-  onError: (message: string) => void;
-  onOpenFile: (file: Artifact) => void;
-}) {
-  const [result, setResult] = useState<StoredResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [fullscreen, setFullscreen] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [copied, setCopied] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    void fetch(`/result/${encodeURIComponent(resultId)}?session_id=${encodeURIComponent(sessionId)}`)
-      .then((r) => {
-        if (!r.ok) throw new Error(r.status === 404 ? "This result has expired and is no longer available." : `Couldn’t load this result (HTTP ${r.status}).`);
-        return r.json() as Promise<StoredResult>;
-      })
-      .then((d) => { if (!cancelled) setResult(d); })
-      .catch((e: Error) => { if (!cancelled) setError(e.message); });
-    return () => { cancelled = true; };
-  }, [resultId, sessionId]);
-
-  useEffect(() => {
-    if (!copied) return;
-    const t = window.setTimeout(() => setCopied(false), 1500);
-    return () => window.clearTimeout(t);
-  }, [copied]);
-
-  const shown = result ?? summary;
-  const label = shown ? oneLine(shown.label) || shown.id : resultId;
-  const meta = shown && {
-    source: sourceLabel(shown.source),
-    shape: result ? shapeLabel({ kind: result.kind, rowCount: result.rows.length, columns: result.columns }) : summary ? shapeLabel(summary) : "",
-    created: ago(shown.createdAt),
-    expires: expiresIn({ createdAt: shown.createdAt, expiresAt: summary?.expiresAt }),
-  };
-
-  const save = () => {
-    setSaving(true);
-    saveResultAsFile(sessionId, resultId)
-      .then(onSaved, (e: Error) => onError(e.message))
-      .finally(() => setSaving(false));
-  };
-
-  return (
-    <div className="artifact-view">
-      <div className="artifact-view-head">
-        <span className="artifact-card-icon">
-          {shown?.kind === "text" ? <FileText size={16} aria-hidden="true" /> : <Table2 size={16} aria-hidden="true" />}
-        </span>
-        <div className="artifact-sheet-heading">
-          <h3 className="artifact-sheet-title artifact-view-query" title={shown?.label}>{label}</h3>
-          {/* Header and toolbar are drawn from the first frame (empty while loading), so nothing below moves. */}
-          <span className="artifact-card-meta artifact-view-meta artifact-view-meta-line">
-            {meta && (
-              <>
-                <span>{meta.source}</span>
-                {meta.shape && <span>{meta.shape}</span>}
-                <span>{meta.created}</span>
-                <span className="artifacts-expiry">{meta.expires}</span>
-              </>
-            )}
-          </span>
-        </div>
-      </div>
-      <div className="artifact-sheet-toolbar">
-      {result && (
-        <>
-          {savedFile ? (
-            <button type="button" className="btn btn--sm btn--ghost" onClick={() => onOpenFile(savedFile)} title={`Saved as ${savedFile.filename}`}>
-              <FileCheck2 size={14} aria-hidden="true" />
-              Open saved file
-            </button>
-          ) : (
-            <button type="button" className="btn btn--sm btn--ghost" onClick={save} disabled={saving} title="Keep it as a CSV file in this chat, so it doesn’t expire">
-              <FilePlus2 size={14} aria-hidden="true" />
-              {saving ? "Saving…" : "Save as file"}
-            </button>
-          )}
-          <span className="artifact-sheet-spacer" />
-          <button type="button" className="btn btn--sm btn--ghost" onClick={() => setFullscreen(true)} title="Full screen">
-            <Maximize2 size={14} aria-hidden="true" />
-            <span className="artifact-btn-label">Full screen</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn--sm btn--ghost"
-            onClick={() => void navigator.clipboard.writeText(toCsv(result)).then(() => setCopied(true), () => {})}
-            title="Copy as CSV"
-            aria-label={copied ? "Copied" : "Copy as CSV"}
-          >
-            {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-            <span className="artifact-btn-label">{copied ? "Copied" : "Copy"}</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn--sm btn--ghost"
-            onClick={() => downloadText(toCsv(result), `${result.id}.csv`, "text/csv;charset=utf-8")}
-            title="Download CSV"
-            aria-label="Download CSV"
-          >
-            <Download size={14} aria-hidden="true" />
-            <span className="artifact-btn-label">Download</span>
-          </button>
-        </>
-      )}
-      </div>
-      <div className="artifact-sheet-body artifact-sheet-body--grid">
-        {error ? (
-          <p className="artifact-sheet-state">{error}</p>
-        ) : !result ? (
-          <p className="artifact-sheet-state">Loading…</p>
-        ) : result.kind === "table" ? (
-          <ResultDataGrid columns={result.columns} rows={result.rows} pageSize={200} />
-        ) : (
-          <pre className="artifact-sheet-pre">{result.rows.map((row) => String(row.line ?? "")).join("\n")}</pre>
-        )}
-      </div>
-      {result && fullscreen && (
-        <TableFrame
-          title={result.label}
-          fullscreenOnly
-          initialFullscreen
-          onFullscreenClose={() => setFullscreen(false)}
-          onCopy={() => navigator.clipboard.writeText(toCsv(result))}
-          onDownload={() => downloadText(toCsv(result), `${result.id}.csv`, "text/csv;charset=utf-8")}
-          copyLabel="Copy as CSV"
-          downloadLabel="Download CSV"
-          fullscreenContent={<FullscreenResultContent result={result} />}
-        >
-          {null}
-        </TableFrame>
-      )}
-    </div>
-  );
-}
+export type ArtifactsView = { kind: "list" } | ArtifactItem;
 
 // ── The list ──────────────────────────────────────────────────────────────────
 
@@ -253,7 +29,7 @@ function FileRow({ file, onOpen }: { file: Artifact; onOpen: () => void }) {
   return (
     <div className="artifacts-row" data-artifact-key={`file:${file.id}`}>
       <button type="button" className="artifacts-row-main" onClick={onOpen}>
-        <span className={`artifacts-row-icon artifact-card-icon--${file.format}`}>
+        <span className="artifacts-row-icon">
           <ArtifactIcon format={file.format} size={15} />
         </span>
         <span className="artifacts-row-text">
@@ -268,12 +44,6 @@ function FileRow({ file, onOpen }: { file: Artifact; onOpen: () => void }) {
       </button>
     </div>
   );
-}
-
-/** The file "Save as file" made from this result, if any (the server names it <stem>-<result id>.csv). */
-function savedFileFor(files: Artifact[], resultId: string): Artifact | undefined {
-  const suffix = `-${resultId.replace(/^res_/, "")}.csv`;
-  return files.find((f) => f.format === "csv" && f.filename.endsWith(suffix));
 }
 
 function ResultRow({ result, saving, savedFile, onOpen, onSave, onOpenFile }: {
@@ -462,7 +232,13 @@ interface Props {
   sessionId: string | undefined;
   data: ChatArtifacts;
   view: ArtifactsView;
+  /**
+   * Asked for with every move between the list and an item. The owner decides where an item opens: data
+   * (a table result, a CSV file) goes to the maximized viewer and this view stays as it is.
+   */
   onViewChange: (view: ArtifactsView) => void;
+  /** The item shown, opened in the maximized viewer over the window; the panel stays on it underneath. */
+  onMaximize: (item: ArtifactItem) => void;
   onClose: () => void;
   /** Docked beside the chat; otherwise a floating card over it (a full-screen sheet on a phone). */
   pinned: boolean;
@@ -474,10 +250,11 @@ interface Props {
 
 /**
  * A chat's files and stored results: a floating card over the chat, or docked beside it when pinned
- * (a full-screen sheet on a phone). A searchable list, and each item opened in place with a way back.
+ * (a full-screen sheet on a phone). A searchable list, and each item opened in place with a way back
+ * and a Maximize button (the last one in its toolbar) that opens it over the whole window.
  * Its width, header and body frame never change while it loads or moves between list and item.
  */
-export default function ArtifactsPanel({ sessionId, data, view, onViewChange, onClose, pinned, onTogglePin, leaving = false }: Props) {
+export default function ArtifactsPanel({ sessionId, data, view, onViewChange, onMaximize, onClose, pinned, onTogglePin, leaving = false }: Props) {
   const isMobile = useIsMobile();
   const floating = !pinned || isMobile;
   const rootRef = useRef<HTMLElement>(null);
@@ -553,8 +330,8 @@ export default function ArtifactsPanel({ sessionId, data, view, onViewChange, on
   }, [floating, isMobile]);
 
   // A floating panel closes on Escape and on a click outside it; a docked one only with ✕ (closing it resizes
-  // the chat). Escape is left to anything else that wants it: a dialog over the panel (the full-screen table),
-  // a field that used it (search), or focus somewhere else (the composer).
+  // the chat). Escape is left to anything else that wants it: a dialog over the panel (the maximized viewer,
+  // a full-screen table), a field that used it (search), or focus somewhere else (the composer).
   useEffect(() => {
     if (!floating) return;
     const onKey = (e: KeyboardEvent) => {
@@ -604,6 +381,13 @@ export default function ArtifactsPanel({ sessionId, data, view, onViewChange, on
   const loaded = data.sessionId === sessionId;
   const summary = view.kind === "result" ? data.results.find((r) => r.id === view.id) : undefined;
   const back = () => onViewChange({ kind: "list" });
+  // From the chat's lists, which the panel already has, so the title is there on the first frame.
+  const itemTitle =
+    view.kind === "file"
+      ? (data.files.find((f) => f.id === view.id)?.title ?? "File")
+      : view.kind === "result"
+        ? oneLine(summary?.label ?? "") || view.id
+        : "";
 
   return (
     <aside
@@ -616,10 +400,15 @@ export default function ArtifactsPanel({ sessionId, data, view, onViewChange, on
     >
       <header className="artifacts-panel-header">
         {view.kind !== "list" ? (
-          <button ref={navRef} type="button" className="artifacts-back" onClick={back} aria-label="Back to all artifacts">
-            <ChevronLeft size={16} aria-hidden="true" />
-            <span>Artifacts</span>
-          </button>
+          // An item's name is the panel's title: one bar, not a bar for the panel and another for the item.
+          <>
+            <button ref={navRef} type="button" className="artifacts-back artifacts-back--item" onClick={back} aria-label="Back to all artifacts" title="All artifacts">
+              <ChevronLeft size={17} aria-hidden="true" />
+            </button>
+            <h2 className={`artifacts-panel-title artifacts-panel-title--item${view.kind === "result" ? " artifact-view-query" : ""}`} title={itemTitle}>
+              {itemTitle}
+            </h2>
+          </>
         ) : (
           <>
             {isMobile && (
@@ -676,9 +465,16 @@ export default function ArtifactsPanel({ sessionId, data, view, onViewChange, on
           </div>
         )
       ) : !sessionId ? null : view.kind === "file" ? (
-        <ArtifactFileView key={`${view.id}:${view.version ?? ""}`} id={view.id} sessionId={sessionId} version={view.version} />
+        <ArtifactFileView
+          key={`${view.id}:${view.version ?? ""}`}
+          id={view.id}
+          sessionId={sessionId}
+          version={view.version}
+          // A phone's panel is the whole screen already.
+          onMaximize={isMobile ? undefined : (version) => onMaximize({ kind: "file", id: view.id, version })}
+        />
       ) : (
-        <ResultItemView
+        <ArtifactResultView
           key={view.id}
           sessionId={sessionId}
           resultId={view.id}
@@ -687,6 +483,7 @@ export default function ArtifactsPanel({ sessionId, data, view, onViewChange, on
           onSaved={onSaved}
           onError={onSaveError}
           onOpenFile={(file) => open({ kind: "file", id: file.id })}
+          onMaximize={isMobile ? undefined : () => onMaximize({ kind: "result", id: view.id })}
         />
       )}
       {notice && (

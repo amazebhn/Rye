@@ -1,9 +1,10 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, RefreshCw, Server } from "lucide-react";
-import SettingsListHeader, { type SettingsListView } from "./SettingsListHeader";
+import { ChevronRight, Server } from "lucide-react";
+import ListPageHeader, { type ListView } from "../shared/ListPageHeader";
 import { useEnv } from "../../contexts/EnvContext";
 import { openAppPath, settingsPath } from "../../utils/routes";
 import { useIsMobile } from "../../utils/viewport";
+import { useSyncRefresh } from "../../utils/sync";
 import { SheetOptions, SheetSection } from "../shared/MobileListControls";
 
 type AvailabilityState = "ready" | "partial" | "off";
@@ -48,7 +49,7 @@ const STATES: AvailabilityState[] = ["ready", "partial", "off"];
 const STATE_LABEL: Record<AvailabilityState, string> = { ready: "Available", partial: "Needs setup", off: "Off" };
 const DOT: Record<AvailabilityState, string> = { ready: "ok", partial: "warn", off: "off" };
 /** Lines of description shown before "Show more", per view (matches the CSS clamp). */
-const CLAMP_LINES: Record<SettingsListView, number> = { list: 2, card: 3 };
+const CLAMP_LINES: Record<ListView, number> = { list: 2, card: 3 };
 const HIGHLIGHT_MS = 2400;
 
 const groupTitle = (g: ToolGroupReport) => g.title ?? (g.id.startsWith(MCP_PREFIX) ? `MCP · ${g.id.slice(MCP_PREFIX.length)}` : g.id);
@@ -119,7 +120,7 @@ export default function ToolsSection({ focus }: { focus?: ToolFocus | null }) {
   const [reloadToken, setReloadToken] = useState(0);
   const [query, setQuery] = useState("");
   const [stateFilter, setStateFilter] = useState<AvailabilityState | null>(null);
-  const [view, setView] = useState<SettingsListView>("list");
+  const [view, setView] = useState<ListView>("list");
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [foldedCards, setFoldedCards] = useState<Set<string>>(new Set());
   const [openTools, setOpenTools] = useState<Set<string>>(new Set());
@@ -141,6 +142,14 @@ export default function ToolsSection({ focus }: { focus?: ToolFocus | null }) {
       refreshDone.current = resolve;
       setReloadToken((n) => n + 1);
     });
+  // There is no "check again" button: availability comes from configuration, which changes outside the
+  // app (config.toml, mcp.json), so the page checks again, without dimming the list, whenever the window
+  // is focused or shown again, and when another tab changes an environment.
+  const quietCheck = useRef(false);
+  useSyncRefresh("env", () => {
+    quietCheck.current = true;
+    setReloadToken((n) => n + 1);
+  });
 
   useEffect(() => {
     if (envs.length === 0) void refreshEnvs().catch(() => {});
@@ -151,7 +160,8 @@ export default function ToolsSection({ focus }: { focus?: ToolFocus | null }) {
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
+    if (!quietCheck.current) setLoading(true);
+    quietCheck.current = false;
     setError(null);
     fetch(`/chat/tools?env=${encodeURIComponent(envKey)}`)
       .then(async (r) => {
@@ -234,7 +244,7 @@ export default function ToolsSection({ focus }: { focus?: ToolFocus | null }) {
 
   return (
     <section className="settings-section" aria-labelledby="settings-tools-title">
-      <SettingsListHeader
+      <ListPageHeader
         id="settings-tools-title"
         title="Tools"
         description="Everything the agent can use, and whether it works in an environment."
@@ -244,35 +254,24 @@ export default function ToolsSection({ focus }: { focus?: ToolFocus | null }) {
         searchLabel="Search tools"
         view={view}
         onViewChange={setView}
-        actions={
-          <>
-            <button
-              type="button"
-              className="icon-btn faint"
-              disabled={loading}
-              onClick={() => setReloadToken((n) => n + 1)}
-              title="Check again"
-              aria-label="Check tools again"
+        // No primary button here: the environment picker takes its place, at its width.
+        end={
+          <label className="list-head-select list-head-select--end" title="Environment to check the tools in">
+            <Server size={13} aria-hidden="true" />
+            <select
+              className="settings-select"
+              value={envKey}
+              onChange={(e) => {
+                pickedEnv.current = true;
+                setEnvKey(e.target.value);
+              }}
+              aria-label="Environment"
             >
-              <RefreshCw size={13} className={loading ? "spin" : ""} />
-            </button>
-            <label className="settings-tools-env" title="Environment to check the tools in">
-              <Server size={13} aria-hidden="true" />
-              <select
-                className="settings-select"
-                value={envKey}
-                onChange={(e) => {
-                  pickedEnv.current = true;
-                  setEnvKey(e.target.value);
-                }}
-                aria-label="Environment"
-              >
-                {envOptions.map((env) => (
-                  <option key={env.key} value={env.key}>{env.name}</option>
-                ))}
-              </select>
-            </label>
-          </>
+              {envOptions.map((env) => (
+                <option key={env.key} value={env.key}>{env.name}</option>
+              ))}
+            </select>
+          </label>
         }
         onRefresh={checkAgain}
         mobileActiveFilters={stateFilter ? 1 : 0}

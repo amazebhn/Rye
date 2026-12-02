@@ -11,7 +11,7 @@ import { folderApi, readSuggestFolders, writeSuggestFolders, type CategorizeResp
 import { useAgents, type AgentChattiness } from "../../contexts/AgentContext";
 import SkillPanel from "../skills/SkillPanel";
 import McpServersSection from "./McpServersSection";
-import SettingsListHeader, { type SettingsListView } from "./SettingsListHeader";
+import ListPageHeader, { type ListView } from "../shared/ListPageHeader";
 import ThemeSetting from "./ThemeSetting";
 import TableSetting from "./TableSetting";
 import NotificationsSetting from "./NotificationsSetting";
@@ -281,10 +281,10 @@ function SettingsPage({
  * three pages read as one family and the controls don't move when switching between them.
  */
 function IntegrationsSection() {
-  const [view, setView] = useState<SettingsListView>("list");
+  const [view, setView] = useState<ListView>("list");
   return (
     <section className="settings-section" aria-labelledby="settings-integrations-title">
-      <SettingsListHeader
+      <ListPageHeader
         id="settings-integrations-title"
         title="Integrations"
         description="Connections to the apps and services you use, managed in one place."

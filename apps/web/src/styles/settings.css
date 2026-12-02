@@ -340,22 +340,23 @@ label.settings-task-text { cursor: pointer; }
   font-weight: 400;
 }
 /* The scrollbar's width is kept free on every page, so a page long enough to scroll is no narrower than a short one. */
-/* Every page sits in one frame (--settings-frame wide) centred in the space beside the list, and starts at
-   the frame's left edge, so no page's left edge moves when switching. List pages (Skills, MCP servers,
-   Tools, Usage, Integrations: .settings-body--wide) fill the frame; form pages keep a shorter measure. */
-.settings-page { --settings-frame: 1000px; min-width: 0; padding: 24px 32px; scrollbar-gutter: stable; }
+/* Every page sits in one frame (--page-frame wide, list-page.css; the app's list pages use it too) centred
+   in the space beside the list, and starts at the frame's left edge, so no page's left edge moves when
+   switching. List pages (Skills, MCP servers, Tools, Usage, Integrations: .settings-body--wide) fill the
+   frame; form pages keep a shorter measure. */
+.settings-page { min-width: 0; padding: 24px 32px; scrollbar-gutter: stable; }
 .settings-page > .settings-body,
 .settings-page > .settings-error {
   max-width: 840px;
-  margin-left: max(0px, calc((100% - var(--settings-frame)) / 2));
+  margin-left: max(0px, calc((100% - var(--page-frame)) / 2));
   margin-right: 0;
 }
-.settings-page > .settings-body--wide { max-width: var(--settings-frame); }
+.settings-page > .settings-body--wide { max-width: var(--page-frame); }
 /* Stands in for the tier cards while Models loads, at about their height. */
 .settings-loading { min-height: 138px; display: flex; align-items: center; justify-content: center; }
 
 /* Narrow windows (and a tablet, where the sidebar column takes 288px of it): the list becomes a row of
-   pills above the page, and footers and list toolbars wrap instead of running past the edge. */
+   pills above the page, and footers wrap instead of running past the edge (list toolbars too: list-page.css). */
 @media (max-width: 1023px) {
   .settings-layout { flex-direction: column; }
   .settings-nav {
@@ -371,64 +372,18 @@ label.settings-task-text { cursor: pointer; }
   .settings-page { padding: 18px 16px; }
   .settings-foot { flex-direction: column; align-items: flex-start; }
   .settings-foot p { min-width: 0; overflow-wrap: anywhere; }
-  .settings-list-toolbar { flex-wrap: wrap; row-gap: 8px; }
 }
 
-/* Phone width (MOBILE_BREAKPOINT in utils/viewport.ts): the pill row scrolls edge to edge and the
-   list search takes a row of its own. */
+/* Phone width (MOBILE_BREAKPOINT in utils/viewport.ts): the pill row scrolls edge to edge. */
 @media (max-width: 767px) {
   .settings-nav { padding: 8px 16px; scrollbar-width: none; }
   .settings-nav::-webkit-scrollbar { display: none; }
   .settings-nav-item { min-height: 36px; }
   .settings-page { padding: 16px 16px calc(24px + env(safe-area-inset-bottom)); }
-  .settings-list-toolbar > .settings-list-search { flex: 1 1 100%; }
-  .settings-list-toolbar .settings-list-primary { min-width: 0; }
 }
 
-/*
- * A page that lists things (Skills, MCP servers, Integrations) starts with SettingsListHeader: the
- * heading on a row of its own, then the toolbar. Every size here is fixed so that switching between
- * those pages moves nothing: search and view toggle on the left, page actions and the primary button
- * on the right, the primary button the same width whatever its label.
- */
-.settings-list-bar { display: flex; flex-direction: column; gap: 14px; }
-.settings-list-toolbar { display: flex; align-items: center; gap: 8px; min-height: 30px; }
-.settings-list-search { flex: 0 1 260px; min-width: 0; }
-.settings-list-search .sop-search-input {
-  width: 100%;
-  height: 30px;
-  border-color: var(--main-border);
-  border-radius: var(--radius-md);
-  background: var(--main-bg);
-  color: var(--main-fg);
-  font-size: 12.5px;
-}
-.settings-list-search .sop-search-input:focus { border-color: var(--main-accent); }
-.settings-list-search .sop-search-input::placeholder { color: var(--main-fg-faint); }
-.settings-list-views {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  height: 30px;
-  padding: 2px;
-  border: 1px solid var(--main-border);
-  border-radius: var(--radius-md);
-}
-.settings-list-views .sop-view-btn { width: 24px; height: 24px; padding: 0; border-radius: var(--radius-sm); }
-.settings-list-views .sop-view-btn:not(:disabled):hover { color: var(--main-fg); }
-.settings-list-views .sop-view-btn.active { background: var(--main-surface-alt); color: var(--main-accent); }
-.settings-list-views .sop-view-btn:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
-.settings-list-actions { flex-shrink: 0; margin-left: auto; display: flex; align-items: center; gap: 6px; }
-.settings-list-actions > .icon-btn { width: 28px; height: 28px; padding: 0; }
-.settings-list-actions > .icon-btn:not(:disabled):hover { background: var(--main-surface); color: var(--main-fg-muted); }
-.settings-list-actions > .icon-btn:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
-.settings-list-primary { height: 30px; min-width: 128px; justify-content: center; }
-.settings-list-primary:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 2px; }
-.settings-list-search .sop-search-input:disabled,
-.settings-list-views .sop-view-btn:disabled { opacity: 0.55; cursor: not-allowed; }
-.settings-list-primary:disabled { opacity: 0.45; cursor: not-allowed; }
-.settings-list-primary:disabled:hover { background: var(--color-fg); border-color: var(--color-fg); }
+/* A page that lists things (Skills, MCP servers, Tools, Code, Integrations) starts with ListPageHeader,
+   the header the app's list pages use too: its styles are in list-page.css. */
 /* A note under a list, such as the file it is saved in. */
 .settings-list-foot { margin: 0; font-size: 12px; line-height: 1.5; color: var(--main-fg-muted); overflow-wrap: anywhere; }
 .settings-list-foot code { font-size: 12px; }
@@ -471,7 +426,7 @@ label.settings-task-text { cursor: pointer; }
 /* The modal's field padding would put the value under the "$". */
 .usage-pricing-modal .usage-price-input .form-input { padding-left: 22px; padding-right: 8px; }
 .usage-price-row[hidden] { display: none; }
-/* Styled as the list pages' search (.settings-list-search), but not a flex item of a toolbar row. */
+/* Styled as the list pages' search (.list-head-search), but not a flex item of a toolbar row. */
 .usage-pricing-dialog > .usage-price-filter { flex: none; width: 260px; max-width: 100%; }
 .usage-link {
   padding: 0;
@@ -737,9 +692,6 @@ a.settings-reset { text-decoration: none; }
  * Tools: a filter by status, then one row per tool group. In the list the groups share one box (like the
  * MCP servers list) and open to rows of tools; in the grid each group is a heading over cards.
  */
-.settings-tools-env { position: relative; flex-shrink: 0; display: inline-flex; align-items: center; width: 160px; }
-.settings-tools-env > svg { position: absolute; left: 10px; color: var(--main-fg-muted); pointer-events: none; }
-.settings-tools-env .settings-select { height: 30px; padding-left: 29px; }
 
 .settings-tools-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 26px; }
 .settings-tools-filter-env { margin-right: 4px; font-size: 12.5px; color: var(--main-fg-muted); }
@@ -920,5 +872,4 @@ a.settings-reset { text-decoration: none; }
   .settings-task { flex-direction: column; align-items: stretch; }
   .settings-task-control { align-items: flex-start; }
   .settings-decision-control .settings-select { width: 100%; }
-  .settings-list-search { flex: 1 1 160px; }
 }

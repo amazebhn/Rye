@@ -6,6 +6,8 @@ import { formatDuration } from "../components/code/codeFormat";
  * calls are a coding engine's (Read, Edit, Bash…); a plain chat's labels never go through it.
  */
 export function toolLabel(tc: ToolCall, code?: CodeToolContext): string {
+  // A call the model is still writing has no arguments to describe it by: its title, and that it is under way.
+  if (tc.pending) return `${tc.title ?? genericLabel(tc.name)}…`;
   return (code && codeToolSummary(tc, code)?.label) ?? knownToolLabel(tc) ?? genericLabel(tc.name);
 }
 

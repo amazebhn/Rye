@@ -16,6 +16,11 @@ export interface ToolCall {
   name: string;
   args: Record<string, unknown>;
   result?: string;
+  /** The model has begun writing this call (`tool_pending`): no arguments yet. Cleared when the call starts; a call
+   *  still pending when its step or run ends never ran and is dropped (`withoutPendingCalls`). */
+  pending?: boolean;
+  /** A pending call's title ("Run SQL query"), which is all there is to show before its arguments arrive. */
+  title?: string;
   /** Code sessions: the engine reported the call as failed (a command's non-zero exit, a refused call). */
   failed?: boolean;
   /** Code sessions: how long the call took, from the event log's own times. */
@@ -50,6 +55,12 @@ export interface RenderMessage {
 // Run details for an assistant turn, shown in the message info card.
 export interface MessageMeta {
   startedAt: number;
+  /**
+   * Why an agent answered this reply, as the server said (`agent` / `agent_turn_start`'s `routed`): its own chat, the
+   * user's tag, auto-routing, a hand-off from the previous speaker, or an added follow-up. Shown in the reply's details.
+   * A reply that shows an agent with no reason here was not routed by the server.
+   */
+  routed?: "chat" | "tag" | "auto" | "continue" | "handoff" | "follow-up";
   firstTokenAt?: number;
   finishedAt?: number;
   model?: string;

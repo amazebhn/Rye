@@ -22,7 +22,7 @@ import { jiraTools, jiraTicket } from "./jira.js";
 import { gitTools, gitLog, gitBlame } from "./git.js";
 import { memoryTools, rememberFact, forgetFact, listMemories } from "./memory.js";
 import { knowledgeTools, searchKnowledge, getKnowledge, saveKnowledge, deleteKnowledge } from "./knowledge.js";
-import { agentTools, saveAgentTool } from "./agents.js";
+import { agentTools, listAgentsTool, readAgentTool, saveAgentTool } from "./agents.js";
 import { subagentTools, spawnSubagents } from "./subagent.js";
 import { askUserTools, ASK_USER_TOOL_NAME, askUserFallback } from "./ask-user.js";
 import {
@@ -504,6 +504,14 @@ export async function executeTool(
     case "save_agent_tool":
       if (!_agentStore) return "Agent store not initialised.";
       result = saveAgentTool(_agentStore, args as Parameters<typeof saveAgentTool>[1]);
+      break;
+    case "list_agents_tool":
+      if (!_agentStore) return "Agent store not initialised.";
+      result = listAgentsTool(_agentStore);
+      break;
+    case "read_agent_tool":
+      if (!_agentStore) return "Agent store not initialised.";
+      result = readAgentTool(_agentStore, args as { agent?: string });
       break;
 
     // Subagents

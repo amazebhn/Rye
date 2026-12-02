@@ -12,6 +12,9 @@ interface Props {
   turns: AgentTurn[];
   // The current iteration's calls, not yet folded into `turns`.
   toolCalls: ToolCall[];
+  // What the current iteration wrote before its calls, once a call has opened: it belongs to the step, as it will
+  // when the step is folded into `turns`.
+  narration?: string;
   streaming: boolean;
   durationMs?: number;
   sessionId: string;
@@ -29,6 +32,7 @@ function formatElapsed(ms: number): string {
 export default function ActivityTimeline({
   turns,
   toolCalls,
+  narration = "",
   streaming,
   durationMs,
   sessionId,
@@ -45,12 +49,12 @@ export default function ActivityTimeline({
   // A code chat's steps are tidied for reading (reads grouped, plan updates left to the plan's own place).
   const code = useContext(StepContext);
   const { steps, liveIndex } = useMemo(() => {
-    const all: AgentTurn[] = toolCalls.length > 0 ? [...turns, { thinking: "", toolCalls }] : turns;
+    const all: AgentTurn[] = toolCalls.length > 0 ? [...turns, { thinking: narration, toolCalls }] : turns;
     const last = toolCalls.length > 0 ? all.length - 1 : -1;
     if (!code) return { steps: all, liveIndex: last };
     const tidy = codeSteps(all, last);
     return { steps: tidy.steps, liveIndex: tidy.live };
-  }, [turns, toolCalls, code]);
+  }, [turns, toolCalls, narration, code]);
   if (steps.length === 0) return null;
 
   const open = manualOpen ?? (streaming || awaiting || (code?.keepOpenUpTo !== undefined && steps.length <= code.keepOpenUpTo));

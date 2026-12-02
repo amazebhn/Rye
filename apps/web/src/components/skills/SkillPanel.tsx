@@ -2,7 +2,6 @@ import React, { useState, useEffect, useRef } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
-  RefreshCw,
   Search,
   LayoutGrid,
   List,
@@ -26,7 +25,7 @@ import { useSkills, skillApi, jsonInit, type Skill } from "../../contexts/SkillC
 import SkillChatSheet from "./SkillChatSheet";
 import NewSkillModal from "./NewSkillModal";
 import InstallSkillModal from "./InstallSkillModal";
-import SettingsListHeader from "../settings/SettingsListHeader";
+import ListPageHeader from "../shared/ListPageHeader";
 import SidebarButton from "../shell/SidebarButton";
 import MobileListControls, { PullToRefresh, SheetOptions } from "../shared/MobileListControls";
 import { useIsMobile } from "../../utils/viewport";
@@ -568,27 +567,16 @@ export default function SkillPanel({ embedded = false }: { embedded?: boolean } 
 
   const startCreate = () => { setHandoff(false); setCreating(true); };
 
-  // Refresh and import, shared by the panel's toolbar and the Settings page header.
+  // Import is an option in the New Skill dialog; this is the file chooser it opens. (There is no refresh
+  // button: the list refetches when the window is focused again, which picks up a skill edited on disk.)
   const toolbarActions = (
-    <>
-      <button
-        className="icon-btn faint"
-        onClick={() => void refreshSkills()}
-        disabled={skillsLoading}
-        title="Refresh"
-        aria-label="Refresh Skills"
-      >
-        <RefreshCw size={13} className={skillsLoading ? "spin" : ""} />
-      </button>
-      {/* Import is an option in the New Skill dialog; this is the file chooser it opens. */}
-      <input
-        ref={importRef}
-        type="file"
-        accept=".md,.json"
-        style={{ display: "none" }}
-        onChange={handleImport}
-      />
-    </>
+    <input
+      ref={importRef}
+      type="file"
+      accept=".md,.json"
+      style={{ display: "none" }}
+      onChange={handleImport}
+    />
   );
 
   // Phone width: sort and import live in the filter sheet (MobileListControls); the file input stays mounted for it.
@@ -753,7 +741,7 @@ export default function SkillPanel({ embedded = false }: { embedded?: boolean } 
           aria-hidden={activeSkill ? true : undefined}
         >
           {modals}
-          <SettingsListHeader
+          <ListPageHeader
             id="settings-skills-title"
             title="Skills"
             description="Reusable instructions and scripts the agent loads when a task calls for them."

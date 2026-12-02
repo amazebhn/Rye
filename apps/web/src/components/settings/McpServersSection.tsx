@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { ChevronRight, ExternalLink, MoreHorizontal, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import Modal, { ModalCancelButton } from "../shared/Modal";
 import { SheetAction, SheetSection } from "../shared/MobileListControls";
-import SettingsListHeader, { type SettingsListView } from "./SettingsListHeader";
+import ListPageHeader, { type ListView } from "../shared/ListPageHeader";
 
 /** A server definition as it is written in mcp.json. Secrets there are `${ENV}` references. */
 interface McpServerConfig {
@@ -389,7 +389,7 @@ export default function McpServersSection() {
   const [removing, setRemoving] = useState<McpServer | null>(null);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   // A list by default, as on the Skills page.
-  const [view, setView] = useState<SettingsListView>("list");
+  const [view, setView] = useState<ListView>("list");
   // The server whose details are open from a card (grid view). Looked up by name so it follows reloads.
   const [detailsName, setDetailsName] = useState<string | null>(null);
 
@@ -440,7 +440,7 @@ export default function McpServersSection() {
 
   return (
     <section className="settings-section" aria-labelledby="settings-mcp-title">
-      <SettingsListHeader
+      <ListPageHeader
         id="settings-mcp-title"
         title="MCP servers"
         description="External tool servers Rye connects to and offers to the agent."

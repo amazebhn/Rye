@@ -622,7 +622,7 @@ function PricingDialog({
         )}
 
         {priceRows.length > PRICE_FILTER_MIN && (
-          <div className="sop-search-wrap settings-list-search usage-price-filter">
+          <div className="sop-search-wrap list-head-search usage-price-filter">
             <Search size={13} className="sop-search-icon" aria-hidden="true" />
             <input
               className="sop-search-input"

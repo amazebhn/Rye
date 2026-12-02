@@ -1105,12 +1105,33 @@
 .skill-install-details summary { cursor: pointer; font-size: 12px; color: var(--main-fg-muted); }
 .skill-install-details[open] summary { margin-bottom: 6px; }
 
+/* Memory's inline add and edit forms (ListPage's `editor`): a card in the page's frame, and on a phone
+   a strip under the top bar. */
+.memory-form { padding: 12px 16px; border: 1px solid var(--main-border); border-radius: var(--radius-xl); }
+@media (max-width: 767px) {
+  .memory-form { border-width: 0 0 1px; border-radius: 0; }
+}
+/* Memory's rows sit in groups (a category, the search matches) under a heading that looks like the
+   other lists' column headings (.sop-table-th): small, muted, a rule under it, room above the next one. */
+.memory-group + .memory-group { margin-top: 20px; }
+.memory-group-label {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--color-border);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-fg-muted);
+}
+.memory-group-label--category { text-transform: capitalize; }
+/* An entry's tags, under its name. */
+.memory-tags { margin-top: 5px; display: flex; flex-wrap: wrap; gap: 4px; font-weight: 400; }
+@media (max-width: 767px) {
+  .memory-group-label { padding-left: 8px; padding-right: 8px; }
+}
+
 /* Below 1024px the sidebar column can leave a panel too narrow for its header: the toolbar wraps
    under the title instead of running past the edge (as Settings' list does, settings.css). */
 @media (max-width: 1023px) {
   .sop-panel-header:not(.sop-panel-header--detail) { flex-wrap: wrap; row-gap: 8px; }
-  /* Memory: its title and two tabs wrap as separate pieces. */
-  .memory-header-main { display: contents !important; }
 }
 
 /* ── Phone width (MOBILE_BREAKPOINT in utils/viewport.ts) ────────────────────

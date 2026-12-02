@@ -125,15 +125,16 @@ export default function ChatHeader({
     <header className="chat-header">
       <SidebarButton />
       <span className="chat-header-title" style={activeAgent ? { display: "inline-flex", alignItems: "center", gap: 8 } : undefined}>
+        {/* Keyed by what it says, so a new title eases in (chat-header-in) instead of snapping. */}
         {activeAgent ? (
           <AgentHoverCard agent={activeAgent} placement="bottom">
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <span key={activeAgent.id} className="chat-header-title-text" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
               <AgentAvatar agent={activeAgent} size="sm" hideTooltip />
               <span>{activeAgent.name}</span>
             </span>
           </AgentHoverCard>
         ) : (
-          <span>{chatTitle ?? "Rye Agent"}</span>
+          <span key={chatTitle ?? ""} className="chat-header-title-text" style={{ display: "inline-block" }}>{chatTitle ?? "Rye Agent"}</span>
         )}
       </span>
       {/* Its slot is kept while the chat has nothing yet (hidden, not removed), so it appears without moving anything. */}

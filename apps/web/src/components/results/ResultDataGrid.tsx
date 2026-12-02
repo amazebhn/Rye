@@ -159,8 +159,16 @@ function compareValues(
   }
   if (typeof left === "number" && typeof right === "number") return left - right;
   if (typeof left === "boolean" && typeof right === "boolean") return Number(left) - Number(right);
+  // Numbers written as text (every value of a CSV file, decimals from SQL drivers) sort by value: comparing
+  // them as text puts -5 before -10 and 1.5 before 1.25.
+  if (typeof left === "string" && typeof right === "string" && PLAIN_NUMBER.test(left) && PLAIN_NUMBER.test(right)) {
+    const difference = Number(left) - Number(right);
+    if (difference !== 0) return difference;
+  }
   return cellText(left).localeCompare(cellText(right), undefined, { numeric: true, sensitivity: "base" });
 }
+
+const PLAIN_NUMBER = /^-?\d+(?:\.\d+)?$/;
 
 export default function ResultDataGrid({ columns, rows, pageSize = 500 }: ResultDataGridProps) {
   const [sort, setSort] = useState<SortState | null>(null);

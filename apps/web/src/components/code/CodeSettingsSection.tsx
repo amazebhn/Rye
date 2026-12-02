@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { ArchiveRestore, ArrowRight, Plus, RefreshCw, ShieldCheck, ShieldOff, Trash2 } from "lucide-react";
 import type { CodePolicyResponse, CodeReposResponse, CodeSessionDetail, CodeSessionSummary } from "@rye/shared";
 import { codeApi, refreshCodeSessions, useCodeEngines } from "../../utils/codeApi";
-import SettingsListHeader, { type SettingsListView } from "../settings/SettingsListHeader";
+import { useSyncRefresh } from "../../utils/sync";
+import ListPageHeader, { type ListView } from "../shared/ListPageHeader";
 import { SheetAction, SheetSection } from "../shared/MobileListControls";
 import Modal, { ModalCancelButton } from "../shared/Modal";
 import NewCodeSessionDialog from "./NewCodeSessionDialog";
@@ -33,7 +34,7 @@ export default function CodeSettingsSection() {
   const [sample, setSample] = useState<CodeSessionDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const [view, setView] = useState<SettingsListView>("list");
+  const [view, setView] = useState<ListView>("list");
   const [busy, setBusy] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<CodeSessionSummary | null>(null);
@@ -52,6 +53,9 @@ export default function CodeSettingsSection() {
     }
   }, []);
   useEffect(() => { void load(); }, [load]);
+  // There is no reload button: sessions and repos change outside this page (runs finish, config.toml is
+  // edited), so it reads them again when the window is focused or shown again, or another tab changes one.
+  useSyncRefresh("code", () => void load());
 
   const act = async (key: string, fn: () => Promise<unknown>) => {
     setBusy(key);
@@ -81,7 +85,7 @@ export default function CodeSettingsSection() {
 
   return (
     <section className="settings-section code-settings" aria-labelledby="settings-code-title">
-      <SettingsListHeader
+      <ListPageHeader
         id="settings-code-title"
         title="Code"
         description="Coding agents that work on a branch in a sandboxed copy of an allowed repo."
@@ -91,11 +95,6 @@ export default function CodeSettingsSection() {
         searchLabel="Search repos and code sessions"
         view={view}
         onViewChange={setView}
-        actions={
-          <button type="button" className="icon-btn faint" onClick={() => void act("load", async () => {})} disabled={busy !== null} title="Reload" aria-label="Reload code settings">
-            <RefreshCw size={13} className={busy === "load" ? "spin" : ""} />
-          </button>
-        }
         primary={{ label: "New session", icon: Plus, onClick: () => setCreating(true), disabled: !repos?.repos.some((r) => r.available) }}
         onRefresh={load}
         mobileFilters={

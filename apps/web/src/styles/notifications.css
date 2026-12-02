@@ -1,18 +1,34 @@
 /* Notifications: the chat-row "waiting for you" dot, the one-time nudge, and Settings → General → Notifications. */
 
-/* A chat waiting on a question or approval: the unread dot with a halo, so it reads apart from "unread". */
+/* A chat waiting on a question or approval must not be mistaken for an unread one (the user asked): unread is a
+   small filled dot in the accent; waiting is an amber dot inside a ring that pulses slowly. Colour, shape and motion
+   all differ, so it still reads apart for colour-blind users and under reduced motion (the ring stays, still). The
+   ring is an outline with an offset, so the gap shows whatever the row's background is. */
 .sidebar-unread.sidebar-waiting {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 28%, transparent);
+  margin: 0 4px;
+  background: var(--main-warning);
+  outline: 1.5px solid var(--main-warning);
+  outline-offset: 2px;
+  animation: sidebar-waiting-pulse 1.8s ease-in-out infinite;
+}
+@keyframes sidebar-waiting-pulse {
+  0%, 100% { outline-color: var(--main-warning); }
+  50% { outline-color: color-mix(in srgb, var(--main-warning) 20%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-unread.sidebar-waiting { animation: none; }
 }
 
-/* The nudge sits where the folder toast does, and above it when both show. */
+/* The nudge sits in the window's bottom right corner, where the folder toast does, and above it only when both show.
+   The nudge is itself a .folder-toast, so the lift must look for the folder toast's own region: matching any
+   .folder-toast lifted the nudge every time, leaving it floating above the composer. */
 .notify-nudge-region {
   position: fixed;
   right: 20px;
   bottom: 20px;
   z-index: 600;
 }
-body:has(.folder-toast) .notify-nudge-region { bottom: 140px; }
+body:has(.folder-toast-region .folder-toast) .notify-nudge-region { bottom: 140px; }
 
 .notify-nudge .folder-toast-actions { flex-wrap: wrap; }
 

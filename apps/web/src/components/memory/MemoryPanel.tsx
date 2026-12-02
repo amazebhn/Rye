@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from "react";
-import { RefreshCw, Search, Brain, BookMarked, Plus, Trash2, X, Pencil, Sparkles, Database } from "lucide-react";
+import { Brain, BookMarked, Plus, Trash2, X, Pencil, SlidersHorizontal, Sparkles } from "lucide-react";
 import { useMemories } from "../../contexts/MemoryContext";
 import type { KnowledgeDoc, KnowledgeSearchHit, Memory, MemoryKind } from "../../contexts/MemoryContext";
-import SidebarButton from "../shell/SidebarButton";
-import MobileListControls, { PullToRefresh, SheetAction, SheetOptions, SheetSection } from "../shared/MobileListControls";
+import { SheetAction, SheetOptions, SheetSection } from "../shared/MobileListControls";
+import { ListPage } from "../shared/ListPageHeader";
 import { useIsMobile } from "../../utils/viewport";
 
 type MemoryTab = "facts" | "knowledge";
@@ -19,6 +19,8 @@ const KIND_LABELS: Record<MemoryKind, string> = {
   acronym: "Acronym",
   term: "Term",
 };
+
+const KIND_FILTERS = ["all", "fact", "acronym", "term"] as const;
 
 // ── Add-memory inline form ─────────────────────────────────────────────────
 function AddMemoryForm({ onClose }: { onClose: () => void }) {
@@ -48,7 +50,7 @@ function AddMemoryForm({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <div className="modal-form" style={{ padding: "12px 16px", borderBottom: "1px solid var(--main-border)" }}>
+    <div className="modal-form memory-form">
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         <select
           className="form-input"
@@ -124,7 +126,7 @@ function KnowledgeForm({
   }
 
   return (
-    <div className="modal-form" style={{ padding: "12px 16px", borderBottom: "1px solid var(--main-border)" }}>
+    <div className="modal-form memory-form">
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         <input
           className="form-input"
@@ -265,19 +267,18 @@ export default function MemoryPanel() {
       ? `${embeddingStatus.provider === "ollama" ? "Ollama" : "Copilot"} · ${embeddingStatus.model}`
       : "Keyword search (FTS5)";
 
-  const isLoading = tab === "facts" ? memoriesLoading : knowledgeLoading;
-
   const inCategory = (category: string) => categoryFilter === "all" || (category || "general") === categoryFilter;
   const shownDocs = (knowledgeDocs ?? []).filter((d) => inCategory(d.category));
   const shownHits = ragHits?.filter((h) => inCategory(h.category)) ?? null;
 
-  // ── Phone width: filters in a bottom sheet (MobileListControls) ──────────
   function switchTab(next: MemoryTab) {
     setTab(next);
     setAdding(false);
     setEditingDoc(null);
     setCategoryFilter("all");
   }
+
+  // ── Phone width: filters in a bottom sheet (MobileListControls) ──────────
   const categoryCounts = new Map<string, number>();
   for (const item of tab === "facts" ? memories ?? [] : knowledgeDocs ?? []) {
     const cat = item.category || "general";
@@ -297,7 +298,7 @@ export default function MemoryPanel() {
           label="Type"
           value={kindFilter}
           onChange={setKindFilter}
-          options={(["all", "fact", "acronym", "term"] as const).map((k) => ({
+          options={KIND_FILTERS.map((k) => ({
             value: k,
             label: k === "all" ? "All" : `${KIND_LABELS[k]}s`,
           }))}
@@ -327,138 +328,90 @@ export default function MemoryPanel() {
     </>
   );
 
+  // The add and edit forms open under the header (pinned under the top bar on a phone).
+  const editor =
+    tab === "facts" ? (
+      adding && <AddMemoryForm onClose={() => setAdding(false)} />
+    ) : adding ? (
+      <KnowledgeForm onClose={() => setAdding(false)} />
+    ) : (
+      editingDoc && <KnowledgeForm key={editingDoc.id} initial={editingDoc} onClose={() => setEditingDoc(null)} />
+    );
+
+  // One header for both sections. A control that belongs to one section keeps its place in the other
+  // (list-head-reserved), so switching sections moves nothing.
   return (
-    <div className="sop-panel">
-      <div className="sop-panel-header">
-        <SidebarButton />
-        {isMobile && (
-          <>
-            <h2 className="sop-panel-title">Memory</h2>
-            <button
-              type="button"
-              className="sop-new-btn mlc-primary"
-              onClick={() => { setEditingDoc(null); setAdding((v) => !v); }}
-            >
-              {adding ? <X size={15} aria-hidden="true" /> : <Plus size={15} aria-hidden="true" />}
-              {adding ? "Close" : tab === "facts" ? "New Fact" : "New Note"}
-            </button>
-          </>
-        )}
-        {!isMobile && <div className="memory-header-main" style={{ display: "flex", alignItems: "center", gap: 14 }}>
-          <h2 className="sop-panel-title">Memory</h2>
-          <div style={{ display: "inline-flex", gap: 4, background: "var(--main-surface)", padding: 3, borderRadius: 8, border: "1px solid var(--main-border)" }}>
-            <button
-              className={`btn btn--sm ${tab === "facts" ? "btn--primary" : "btn--ghost"}`}
-              onClick={() => { setTab("facts"); setAdding(false); setEditingDoc(null); }}
-              style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
-            >
-              <Brain size={12} />
-              <span>Facts & Glossary</span>
-              {memories !== null && <span style={{ opacity: 0.75, fontSize: 11 }}>({memories.length})</span>}
-            </button>
-            <button
-              className={`btn btn--sm ${tab === "knowledge" ? "btn--primary" : "btn--ghost"}`}
-              onClick={() => { setTab("knowledge"); setAdding(false); setEditingDoc(null); }}
-              style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
-            >
-              <BookMarked size={12} />
-              <span>Knowledge Base</span>
-              {knowledgeDocs !== null && <span style={{ opacity: 0.75, fontSize: 11 }}>({knowledgeDocs.length})</span>}
-            </button>
-          </div>
-        </div>}
-
-        {!isMobile && <div className="sop-panel-toolbar">
-          <div className="sop-search-wrap">
-            <Search size={13} className="sop-search-icon" />
-            <input
-              className="sop-search-input"
-              placeholder={tab === "facts" ? "Filter facts & glossary…" : "Semantic + keyword search…"}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </div>
-          {tab === "knowledge" && (
-            <button
-              className="icon-btn faint"
-              onClick={() => void handleReindex()}
-              disabled={reindexing}
-              title={`Re-index & re-embed all knowledge notes (${embeddingBadge})`}
-            >
-              <Sparkles size={13} className={reindexing ? "spin" : ""} />
-            </button>
-          )}
-          <button
-            className="icon-btn faint"
-            onClick={() => void (tab === "facts" ? refreshMemories() : refreshKnowledge())}
-            disabled={isLoading}
-            title="Refresh"
+    <ListPage
+      id="memory-title"
+      title="Memory"
+      description="Facts the agent always knows, and notes it looks up when relevant."
+      query={query}
+      onQueryChange={setQuery}
+      searchPlaceholder={tab === "facts" ? "Search facts & glossary…" : "Search knowledge…"}
+      searchLabel={tab === "facts" ? "Search facts & glossary" : "Search knowledge"}
+      tabs={{
+        label: "Memory",
+        value: tab,
+        onChange: (next) => switchTab(next as MemoryTab),
+        options: [
+          { value: "facts", label: "Facts & Glossary", shortLabel: "Facts", icon: Brain, count: memories?.length ?? null },
+          {
+            value: "knowledge",
+            label: "Knowledge Base",
+            shortLabel: "Knowledge",
+            phoneLabel: "Knowledge",
+            icon: BookMarked,
+            count: knowledgeDocs?.length ?? null,
+          },
+        ],
+      }}
+      filters={
+        // One place, at the right of the header's second row, for each section's own control: the
+        // entry type (Facts & Glossary) or re-index (Knowledge Base).
+        <div className="list-head-swap">
+          <label
+            className={`list-head-select${tab === "facts" ? "" : " list-head-reserved"}`}
+            title="Show one type of entry"
           >
-            <RefreshCw size={13} className={isLoading ? "spin" : ""} />
-          </button>
-          <div className="sop-toolbar-divider" />
-          <button
-            className="sop-new-btn"
-            onClick={() => { setEditingDoc(null); setAdding((v) => !v); }}
-          >
-            {adding ? <X size={13} /> : <Plus size={13} />}
-            {adding ? "Close" : tab === "facts" ? "New Fact" : "New Note"}
-          </button>
-        </div>}
-      </div>
-
-      {/* Sub-bar: type filter for Facts, embedding status for Knowledge (in the filter sheet on a phone) */}
-      {tab === "facts" && !isMobile && (
-        <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 16px", borderBottom: "1px solid var(--main-border)", fontSize: 12 }}>
-          <span style={{ color: "var(--main-fg-faint)", marginRight: 4 }}>Always in prompt:</span>
-          {(["all", "fact", "acronym", "term"] as const).map((k) => (
-            <button
-              key={k}
-              className={`btn btn--sm ${kindFilter === k ? "btn--primary" : "btn--ghost"}`}
-              style={{ padding: "2px 8px", fontSize: 11 }}
-              onClick={() => setKindFilter(k)}
+            <SlidersHorizontal size={13} aria-hidden="true" />
+            <select
+              className="settings-select"
+              value={kindFilter}
+              onChange={(e) => setKindFilter(e.target.value as MemoryKind | "all")}
+              aria-label="Entry type"
             >
-              {k === "all" ? "All" : `${KIND_LABELS[k]}s`}
-            </button>
-          ))}
+              {KIND_FILTERS.map((k) => (
+                <option key={k} value={k}>{k === "all" ? "All types" : `${KIND_LABELS[k]}s`}</option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="button"
+            className={`icon-btn faint${tab === "knowledge" ? "" : " list-head-reserved"}`}
+            onClick={() => void handleReindex()}
+            disabled={reindexing}
+            title={`Re-index & re-embed all knowledge notes (${embeddingBadge})`}
+            aria-label="Re-index knowledge notes"
+          >
+            <Sparkles size={13} className={reindexing ? "spin" : ""} />
+          </button>
         </div>
-      )}
-
-      {tab === "knowledge" && !isMobile && (
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 16px", borderBottom: "1px solid var(--main-border)", fontSize: 12, color: "var(--main-fg-faint)" }}>
-          <span>Retrieved automatically via hybrid RAG on relevant turns — keeps system prompts lean.</span>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 11 }}>
-            <Database size={12} />
-            {embeddingBadge}
-          </span>
-        </div>
-      )}
-
-      {adding && tab === "facts" && <AddMemoryForm onClose={() => setAdding(false)} />}
-      {adding && tab === "knowledge" && <KnowledgeForm onClose={() => setAdding(false)} />}
-      {editingDoc && tab === "knowledge" && (
-        <KnowledgeForm initial={editingDoc} onClose={() => setEditingDoc(null)} />
-      )}
-
-      <div className="sop-panel-body">
-        <PullToRefresh onRefresh={() => (tab === "facts" ? refreshMemories() : refreshKnowledge())} />
-        {isMobile && (
-          <div className="mlc-segment" role="tablist" aria-label="Memory">
-            <button type="button" role="tab" aria-selected={tab === "facts"} onClick={() => switchTab("facts")}>
-              <Brain size={15} aria-hidden="true" />
-              Facts & Glossary
-              {memories !== null && <span className="mlc-segment-count">{memories.length}</span>}
-            </button>
-            <button type="button" role="tab" aria-selected={tab === "knowledge"} onClick={() => switchTab("knowledge")}>
-              <BookMarked size={15} aria-hidden="true" />
-              Knowledge
-              {knowledgeDocs !== null && <span className="mlc-segment-count">{knowledgeDocs.length}</span>}
-            </button>
-          </div>
-        )}
-        {/* ── TAB 1: FACTS & GLOSSARY ──────────────────────────────────────── */}
+      }
+      primary={{
+        label: adding ? "Close" : tab === "facts" ? "New Fact" : "New Note",
+        icon: adding ? X : Plus,
+        onClick: () => { setEditingDoc(null); setAdding((v) => !v); },
+      }}
+      mobileFilters={mobileFilters}
+      mobileActiveFilters={activeFilters}
+      onResetFilters={() => { setKindFilter("all"); setCategoryFilter("all"); }}
+      onRefresh={() => (tab === "facts" ? refreshMemories() : refreshKnowledge())}
+      mobileHidden={adding || editingDoc !== null}
+      editor={editor}
+    >
+        {/* ── SECTION 1: FACTS & GLOSSARY ──────────────────────────────────── */}
         {tab === "facts" && (
-          <>
+          <div>
             {memoriesLoading && <div className="sop-panel-empty">Loading…</div>}
 
             {!memoriesLoading && (memories?.length ?? 0) === 0 && (
@@ -472,29 +425,29 @@ export default function MemoryPanel() {
             )}
 
             {!memoriesLoading && (memories?.length ?? 0) > 0 && filteredMemories.length === 0 && (
-              <div className="sop-panel-empty">No entries match "{query}".</div>
+              <div className="sop-panel-empty">
+                {query.trim() ? `No entries match "${query}".` : "No entries of this type."}
+              </div>
             )}
 
             {!memoriesLoading && groups.map(([cat, items]) => (
-              <div key={cat} style={{ marginBottom: 18 }}>
-                <div className="sidebar-time-group" style={{ textTransform: "capitalize" }}>{cat}</div>
+              <div key={cat} className="memory-group">
+                <div className="memory-group-label memory-group-label--category">{cat}</div>
                 <table className="sop-table">
                   <tbody>
                     {items.map((m) => {
                       const kind: MemoryKind = m.kind ?? "fact";
                       return (
                         <tr key={m.id} className="sop-table-row">
-                          <td className="sop-table-td" style={{ width: 84, verticalAlign: "top" }}>
-                            <span className="sop-card-tag" style={{ fontSize: 10, textTransform: "capitalize" }}>
-                              {KIND_LABELS[kind]}
-                            </span>
+                          <td className="sop-table-td" style={{ width: 92, verticalAlign: "top" }}>
+                            <span className="skill-badge">{KIND_LABELS[kind]}</span>
                           </td>
                           <td className="sop-table-td" style={{ width: "22%", fontWeight: 600, verticalAlign: "top" }}>
                             {m.key}
                             {m.tags.length > 0 && (
-                              <div style={{ marginTop: 4, display: "flex", gap: 4, flexWrap: "wrap" }}>
+                              <div className="memory-tags">
                                 {m.tags.map((t) => (
-                                  <span key={t} className="sop-card-tag" style={{ fontSize: 10 }}>{t}</span>
+                                  <span key={t} className="skill-badge skill-badge--muted">{t}</span>
                                 ))}
                               </div>
                             )}
@@ -519,15 +472,15 @@ export default function MemoryPanel() {
                 </table>
               </div>
             ))}
-          </>
+          </div>
         )}
 
-        {/* ── TAB 2: KNOWLEDGE BASE (RAG) ──────────────────────────────────── */}
+        {/* ── SECTION 2: KNOWLEDGE BASE (RAG) ──────────────────────────────── */}
         {tab === "knowledge" && (
-          <>
+          <div>
             {query.trim() !== "" && (
-              <div style={{ marginBottom: 20 }}>
-                <div className="sidebar-time-group">
+              <div className="memory-group">
+                <div className="memory-group-label">
                   {ragSearching ? "Searching…" : `RAG matches (${shownHits?.length ?? 0})`}
                 </div>
                 {!ragSearching && shownHits && shownHits.length === 0 && (
@@ -543,9 +496,9 @@ export default function MemoryPanel() {
                             {hit.heading && (
                               <div style={{ fontSize: 11, color: "var(--main-fg-faint)", marginTop: 2 }}>{hit.heading}</div>
                             )}
-                            <div style={{ marginTop: 4, display: "flex", gap: 4, flexWrap: "wrap" }}>
-                              <span className="sop-card-tag" style={{ fontSize: 10 }}>{hit.match_type}</span>
-                              <span className="sop-card-tag" style={{ fontSize: 10 }}>{hit.category}</span>
+                            <div className="memory-tags">
+                              <span className="skill-badge skill-badge--muted">{hit.match_type}</span>
+                              <span className="skill-badge skill-badge--muted">{hit.category}</span>
                             </div>
                           </td>
                           <td className="sop-table-td" style={{ verticalAlign: "top", whiteSpace: "pre-wrap", fontSize: 12.5 }}>
@@ -584,14 +537,14 @@ export default function MemoryPanel() {
                           onClick={() => setExpandedDocId(expanded ? null : doc.id)}
                         >
                           <div>{doc.title}</div>
-                          <div style={{ marginTop: 4, display: "flex", gap: 4, flexWrap: "wrap", fontWeight: 400 }}>
-                            <span className="sop-card-tag" style={{ fontSize: 10 }}>{doc.category}</span>
-                            <span className="sop-card-tag" style={{ fontSize: 10 }}>{doc.source}</span>
-                            <span className="sop-card-tag" style={{ fontSize: 10 }}>
+                          <div className="memory-tags">
+                            <span className="skill-badge skill-badge--muted">{doc.category}</span>
+                            <span className="skill-badge skill-badge--muted">{doc.source}</span>
+                            <span className="skill-badge skill-badge--muted">
                               {doc.chunk_count} chunk{doc.chunk_count === 1 ? "" : "s"}
                             </span>
                             {doc.tags.map((t) => (
-                              <span key={t} className="sop-card-tag" style={{ fontSize: 10 }}>{t}</span>
+                              <span key={t} className="skill-badge skill-badge--muted">{t}</span>
                             ))}
                           </div>
                         </td>
@@ -629,19 +582,15 @@ export default function MemoryPanel() {
                 </tbody>
               </table>
             )}
-          </>
+          </div>
         )}
-        <MobileListControls
-          query={query}
-          onQueryChange={setQuery}
-          searchLabel={tab === "facts" ? "Search facts & glossary" : "Search knowledge"}
-          searchPlaceholder={tab === "facts" ? "Filter facts & glossary…" : "Semantic + keyword search…"}
-          filters={mobileFilters}
-          activeFilters={activeFilters}
-          onResetFilters={() => { setKindFilter("all"); setCategoryFilter("all"); }}
-          hidden={adding || editingDoc !== null}
-        />
-      </div>
-    </div>
+
+        {/* What the old sub-bar said about this section (it is in the filter sheet on a phone). */}
+        {tab === "knowledge" && !isMobile && (
+          <p className="settings-list-foot">
+            Notes are attached automatically to the turns they match. Search: {embeddingBadge}.
+          </p>
+        )}
+    </ListPage>
   );
 }

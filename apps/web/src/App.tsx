@@ -4,6 +4,7 @@ import type { PendingPrompt, SSEEvent } from "@rye/shared";
 import type { AgentRecord, ChatRecord, MessageMeta, RenderMessage } from "./utils/types";
 import { chatSaveBody } from "./utils/types";
 import { isPermissionPrompt } from "./utils/approval";
+import { addPendingCall, startCall, withoutPendingCalls } from "./utils/pendingCalls";
 import { onSyncMessage, publish, useSyncRefresh } from "./utils/sync";
 import { useSops } from "./contexts/SopContext";
 import { useSkills } from "./contexts/SkillContext";
@@ -24,7 +25,8 @@ import AgentPanel from "./components/agents/AgentPanel";
 import SettingsPanel, { type SettingsTab } from "./components/settings/SettingsPanel";
 import { ChatExamples, ChatHero } from "./components/chat/ChatHome";
 import ArtifactsPanel, { readArtifactsPinned, rememberArtifactsPinned, useCanPinArtifacts, type ArtifactsView } from "./components/artifacts/ArtifactsPanel";
-import { ArtifactsPanelContext, type ArtifactsPanelControl } from "./components/artifacts/ArtifactsPanelContext";
+import { ArtifactsPanelContext, opensMaximized, type ArtifactItem, type ArtifactsPanelControl } from "./components/artifacts/ArtifactsPanelContext";
+import ArtifactViewer from "./components/artifacts/ArtifactViewer";
 import { useChatArtifacts } from "./components/artifacts/useChatArtifacts";
 import { useKindView } from "./chat/kinds";
 import FolderSuggestionToast from "./components/shell/FolderSuggestionToast";
@@ -239,7 +241,7 @@ export default function App() {
   const { refreshSops } = useSops();
   const { refreshSkills } = useSkills();
   const { refreshMemories, refreshKnowledge } = useMemories();
-  const { agentById, registerNavHandlers } = useAgents();
+  const { agentById, registerNavHandlers, refreshAgents } = useAgents();
   const { envs, activeEnv: defaultEnv, switchEnv } = useEnv();
   const envsRef = useRef(envs);
   useEffect(() => { envsRef.current = envs; }, [envs]);
@@ -654,14 +656,31 @@ export default function App() {
       setArtifactsPanel((p) => (p?.sessionId === followed ? null : p));
     }
   }, [chatArtifacts.sessionId, chatArtifacts.files, chatArtifacts.results, chatArtifacts.error, artifactsPinned]);
+  // One artifact maximized over the window (ArtifactViewer). It is separate from the panel on purpose: opening
+  // and closing it never opens, closes or moves the panel, so the chat and the panel are as they were after it.
+  const [artifactViewer, setArtifactViewer] = useState<{ sessionId: string; item: ArtifactItem } | null>(null);
+  const chatArtifactsRef = useRef(chatArtifacts);
+  chatArtifactsRef.current = chatArtifacts;
+  // Where an artifact opens, from a message card, a tool row or the panel's list: data (a table result, a CSV
+  // file) and HTML pages straight in the maximized viewer, since the panel is too narrow for a grid or a
+  // report; documents and text in the panel.
+  const openArtifact = useCallback((item: ArtifactItem, hint?: Parameters<typeof opensMaximized>[2]) => {
+    if (!displaySessionId) return;
+    if (opensMaximized(item, chatArtifactsRef.current, hint)) setArtifactViewer({ sessionId: displaySessionId, item });
+    else setArtifactsPanel({ sessionId: displaySessionId, view: item });
+  }, [displaySessionId]);
+  // It belongs to the chat on screen: another chat or page (Back, a notification, a deleted chat) closes it.
+  useEffect(() => {
+    if (artifactViewer && (artifactViewer.sessionId !== displaySessionId || activePanel !== "chat")) setArtifactViewer(null);
+  }, [artifactViewer, displaySessionId, activePanel]);
   const artifactsControl = useMemo<ArtifactsPanelControl | null>(
     () => (displaySessionId
       ? {
-          openFile: (id, version) => setArtifactsPanel({ sessionId: displaySessionId, view: { kind: "file", id, version } }),
-          openResult: (id) => setArtifactsPanel({ sessionId: displaySessionId, view: { kind: "result", id } }),
+          openFile: (id, version, format) => openArtifact({ kind: "file", id, version }, { format }),
+          openResult: (id, kind) => openArtifact({ kind: "result", id }, { resultKind: kind }),
         }
       : null),
-    [displaySessionId],
+    [displaySessionId, openArtifact],
   );
   const visiblePrompt = activeRun ? activeRun.prompt : (activeChat?.pendingPrompt ?? null);
   const contextPct = activeRun?.contextPct;
@@ -1459,7 +1478,10 @@ export default function App() {
         prev.map((m, i, arr) => {
           if (i !== arr.length - 1 || m.role !== "assistant") return m;
           const meta = m.meta ?? { startedAt: Date.now() };
-          return { ...m, meta: { ...meta, ...patch(meta) } };
+          const change = patch(meta);
+          // The run is over (every ending sets `finishedAt`): a call the model began but never made didn't run.
+          const kept = change.finishedAt !== undefined ? withoutPendingCalls(m) : m;
+          return { ...kept, meta: { ...meta, ...change } };
         })
       );
     };
@@ -1566,7 +1588,12 @@ export default function App() {
                 const updated = [...prev];
                 const last = updated[updated.length - 1];
                 if (last && last.role === "assistant") {
-                  updated[updated.length - 1] = { ...last, agentId: respondingAgentId };
+                  // `routed`: why this agent answers (its chat, a tag, auto-routing); the reply's details show it.
+                  updated[updated.length - 1] = {
+                    ...last,
+                    agentId: respondingAgentId,
+                    ...(event.routed && last.meta ? { meta: { ...last.meta, routed: event.routed } } : {}),
+                  };
                 }
                 return updated;
               });
@@ -1581,14 +1608,15 @@ export default function App() {
                   content: "",
                   toolCalls: [],
                   agentId: nextAgentId,
-                  meta: { startedAt: Date.now(), model: runModel, env },
+                  meta: { startedAt: Date.now(), model: runModel, env, ...(event.routed ? { routed: event.routed } : {}) },
                 },
               ]);
             } else if (event.type === "iter_start") {
               voiceListener()?.stepStart();
               updateMessages((prev) => {
                 const updated = [...prev];
-                const last = { ...updated[updated.length - 1] };
+                // A call the model began but never made is not part of the step.
+                const last = { ...withoutPendingCalls(updated[updated.length - 1]) };
                 const hasTurnContent = last.content.trim() || (last.toolCalls ?? []).length > 0;
                 if (hasTurnContent) {
                   last.turns = [...(last.turns ?? []), { thinking: last.content, toolCalls: last.toolCalls ?? [] }];
@@ -1607,6 +1635,20 @@ export default function App() {
                 updated[updated.length - 1] = { ...last, content: last.content + event.content };
                 return updated;
               });
+            } else if (event.type === "tool_pending" && event.name) {
+              // The model has begun writing a call: its step shows now, while the arguments are still streaming,
+              // and what the step wrote so far is narration (MessageList files it under the step).
+              markFirstOutput();
+              voiceListener()?.toolStart();
+              const name = event.name;
+              const title = event.title;
+              updateMessages((prev) => {
+                const updated = [...prev];
+                const last = { ...updated[updated.length - 1] };
+                last.toolCalls = addPendingCall(last.toolCalls ?? [], name, title);
+                updated[updated.length - 1] = last;
+                return updated;
+              });
             } else if (event.type === "tool_start" && event.name) {
               markFirstOutput();
               voiceListener()?.toolStart();
@@ -1615,7 +1657,7 @@ export default function App() {
               updateMessages((prev) => {
                 const updated = [...prev];
                 const last = { ...updated[updated.length - 1] };
-                last.toolCalls = [...(last.toolCalls ?? []), { name, args }];
+                last.toolCalls = startCall(last.toolCalls ?? [], name, args);
                 updated[updated.length - 1] = last;
                 return updated;
               });
@@ -1637,6 +1679,11 @@ export default function App() {
               if (name === "save_knowledge_tool" || name === "delete_knowledge_tool") {
                 void refreshKnowledge();
                 publish({ kind: "changed", topic: "memory" });
+              }
+              // The Agents page has no refresh button, so an agent saved from a chat must show up by itself.
+              if (name === "save_agent_tool") {
+                void refreshAgents();
+                publish({ kind: "changed", topic: "agents" });
               }
               // A file written or a result stored: the Artifacts count and panel pick it up now, not at run end.
               if (/\[rye:(artifact|result):/.test(content)) chatArtifacts.refresh();
@@ -2152,11 +2199,26 @@ export default function App() {
           sessionId={artifactsPanel.sessionId}
           data={chatArtifacts}
           view={artifactsPanel.view}
-          onViewChange={(view) => setArtifactsPanel({ sessionId: artifactsPanel.sessionId, view })}
+          onViewChange={(view) => {
+            if (view.kind === "list") setArtifactsPanel({ sessionId: artifactsPanel.sessionId, view });
+            else openArtifact(view);
+          }}
+          onMaximize={(item) => {
+            if (artifactsPanel.sessionId) setArtifactViewer({ sessionId: artifactsPanel.sessionId, item });
+          }}
           onClose={dismissArtifacts}
           pinned={artifactsPinned}
           onTogglePin={canPinArtifacts && !isMobile ? toggleArtifactsPin : undefined}
           leaving={artifactsLeaving}
+        />
+      )}
+      {artifactViewer && activePanel === "chat" && !KindView && artifactViewer.sessionId === displaySessionId && (
+        <ArtifactViewer
+          sessionId={artifactViewer.sessionId}
+          data={chatArtifacts}
+          item={artifactViewer.item}
+          onItemChange={(item) => setArtifactViewer({ sessionId: artifactViewer.sessionId, item })}
+          onClose={() => setArtifactViewer(null)}
         />
       )}
       <FolderSuggestionToast

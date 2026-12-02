@@ -39,11 +39,7 @@
   }
   .mlc-primary:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 2px; }
 
-  /* Settings list pages: the primary action beside the page's heading (the pill row is the top bar there). */
-  .settings-list-head-row { display: flex; align-items: flex-start; gap: 12px; }
-  .settings-list-head-row > .settings-section-head { flex: 1 1 auto; min-width: 0; }
-  .settings-list-head-row > .settings-list-primary { min-width: 0; }
-  .settings-list-bar > .ptr { margin-bottom: -14px; }
+  /* Settings list pages have the primary action beside the page's heading instead (list-page.css). */
 
   /* ── Floating cluster ── */
   .mlc {

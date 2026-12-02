@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { Check, Copy, Download, ExternalLink, Eye, FileCode, FileJson, FileSpreadsheet, FileText } from "lucide-react";
+import { Check, Copy, Download, ExternalLink, FileCode, FileJson, FileSpreadsheet, FileText, Maximize2, Printer } from "lucide-react";
 import type { Artifact, ToolCall } from "../../utils/types";
+import { useArtifactsPanel } from "./ArtifactsPanelContext";
 
 const MARKER = /\[rye:artifact:(art_[a-f0-9]{8}):v(\d+)\]/;
 export const ARTIFACT_MARKER_ALL = /\n?\[rye:artifact:art_[a-f0-9]{8}:v\d+\]/g;
@@ -51,8 +52,33 @@ export function OpenInBrowserLink({ id, sessionId, version }: { id: string; sess
       aria-label="Open in a new browser tab"
     >
       <ExternalLink size={14} aria-hidden="true" />
-      Open
+      {/* An icon button everywhere (message cards, the panel, the maximized viewer); the word is for screen readers. */}
+      <span className="artifact-btn-label">Open</span>
     </a>
+  );
+}
+
+/**
+ * Prints the HTML page shown beside this button (the panel's or the maximized viewer's preview). The page is
+ * sandboxed, so the app can't print it itself: it asks, and a listener Rye adds to every served page (server.ts
+ * `ARTIFACT_PRINT_LISTENER`) calls the page's own print(). The report kit's print styles then apply.
+ */
+export function PrintArtifactButton() {
+  return (
+    <button
+      type="button"
+      className="btn btn--sm btn--ghost"
+      title="Print or save as PDF"
+      onClick={(e) =>
+        e.currentTarget
+          .closest(".artifact-view, .artifact-viewer")
+          ?.querySelector<HTMLIFrameElement>("iframe.artifact-sheet-frame")
+          ?.contentWindow?.postMessage("rye:print", "*")
+      }
+    >
+      <Printer size={14} aria-hidden="true" />
+      <span className="artifact-btn-label">Print</span>
+    </button>
   );
 }
 
@@ -76,8 +102,18 @@ export function CopyArtifactButton({ id, sessionId, version, format }: { id: str
       }
     >
       {state === "copied" ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-      {/* Shown on message cards; read by screen readers only inside the Artifacts panel (icon buttons there). */}
+      {/* Read by screen readers only: every place this button appears draws it as an icon. */}
       <span className="artifact-btn-label">{label}</span>
+    </button>
+  );
+}
+
+/** The one maximize control of the Artifacts panel's item view, for files and results alike (the last button of its toolbar). */
+export function MaximizeArtifactButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button type="button" className="btn btn--sm btn--ghost artifact-maximize-btn" onClick={onClick} title="Maximize">
+      <Maximize2 size={14} aria-hidden="true" />
+      <span className="artifact-btn-label">Maximize</span>
     </button>
   );
 }
@@ -86,6 +122,7 @@ interface Props {
   id: string;
   version: number;
   sessionId: string;
+  /** Used where there is no Artifacts panel to open the file in (Quick chat downloads it). */
   onOpen: (id: string, version: number) => void;
 }
 
@@ -93,6 +130,8 @@ interface Props {
 export default function ArtifactCard({ id, version, sessionId, onOpen }: Props) {
   const [meta, setMeta] = useState<Artifact | null>(null);
   const [missing, setMissing] = useState(false);
+  // In a chat with an Artifacts panel the card says what format it is, so data opens maximized at once.
+  const panel = useArtifactsPanel();
 
   useEffect(() => {
     if (!sessionId) return;
@@ -118,11 +157,12 @@ export default function ArtifactCard({ id, version, sessionId, onOpen }: Props) 
   // This reply's version may have expired; fall back to the latest.
   const shown = meta.versions.find((v) => v.version === version) ?? latest;
   const newer = latest.version > shown.version ? latest.version : undefined;
+  const open = () => (panel ? panel.openFile(id, shown.version, meta.format) : onOpen(id, shown.version));
 
   return (
     <div className="artifact-card">
-      <button type="button" className="artifact-card-main" onClick={() => onOpen(id, shown.version)} title={`Preview ${meta.title}`}>
-        <span className={`artifact-card-icon artifact-card-icon--${meta.format}`}>
+      <button type="button" className="artifact-card-main" onClick={open} title={`Preview ${meta.title}`}>
+        <span className="artifact-card-icon">
           <ArtifactIcon format={meta.format} />
         </span>
         <span className="artifact-card-text">
@@ -135,19 +175,16 @@ export default function ArtifactCard({ id, version, sessionId, onOpen }: Props) 
           </span>
         </span>
       </button>
+      {/* The card itself opens the file, so there is no Preview button: only what else it can do, as icons. */}
       <div className="artifact-card-actions">
-        <button type="button" className="btn btn--sm btn--ghost" onClick={() => onOpen(id, shown.version)}>
-          <Eye size={14} aria-hidden="true" />
-          Preview
-        </button>
         {meta.format === "html" ? (
           <OpenInBrowserLink id={id} sessionId={sessionId} version={shown.version} />
         ) : (
           <CopyArtifactButton id={id} sessionId={sessionId} version={shown.version} format={meta.format} />
         )}
-        <a className="btn btn--sm btn--ghost" href={artifactUrl(id, sessionId, "/download", shown.version)} download>
+        <a className="btn btn--sm btn--ghost" href={artifactUrl(id, sessionId, "/download", shown.version)} download title="Download">
           <Download size={14} aria-hidden="true" />
-          Download
+          <span className="artifact-btn-label">Download</span>
         </a>
       </div>
     </div>

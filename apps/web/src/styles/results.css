@@ -672,8 +672,12 @@
 }
 
 /*
- * Two rows: the title (often the query behind the table) with the viewer's actions, then the table's
- * own controls. The title never shares a row with the controls, so a long one can't run into them.
+ * The header is the chat header's bar, so the viewer reads as part of the app: 12px round 30px controls and a
+ * 1px rule (55px), the title at the chat title's size in the UI font. Row 1 is one line: the title, then its
+ * details in muted text (they give way first), the viewer's actions and close. Row 2 is the table's own
+ * controls, so a long title (often a query) never runs into them; it collapses when there are none.
+ * (It used to be a two-line title in the page's font beside top-aligned 27px buttons and two divider lines;
+ * the user asked for a refresh.)
  */
 .table-fullscreen-header {
   box-sizing: border-box;
@@ -681,15 +685,38 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 12px 14px 10px 18px;
+  padding: 12px 12px 12px 20px;
   border-bottom: 1px solid var(--main-border);
   background: var(--main-bg);
+  font-family: var(--font-ui);
 }
 .table-fullscreen-top {
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
+  align-items: center;
+  gap: 2px;
   min-width: 0;
+  min-height: 30px;
+}
+/* Nothing to title (a reply's table opened full screen): one row, the table's controls on the left and the
+   viewer's actions on the right, instead of an empty title row above them. */
+.table-fullscreen-header:has(.table-fullscreen-title.is-empty) {
+  flex-direction: row-reverse;
+  align-items: center;
+  gap: 12px;
+  padding-block: 11px;
+}
+.table-fullscreen-header:has(.table-fullscreen-title.is-empty) .table-fullscreen-top { flex: none; }
+.table-fullscreen-header:has(.table-fullscreen-title.is-empty) .table-fullscreen-title { display: none; }
+.table-fullscreen-header:has(.table-fullscreen-title.is-empty) .table-fullscreen-tools { flex: 1 1 0; }
+.table-fullscreen-header:has(.table-fullscreen-title.is-empty) .table-fullscreen-tools:empty { display: block; }
+/* A title opened in full grows downwards: the controls stay on its first line. */
+.table-fullscreen-top:has(.table-fullscreen-title.is-open) { align-items: flex-start; }
+/* The viewer's controls are the chat header's size (.chat-header-db-btn). */
+.table-fullscreen-top .table-frame-action {
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-sm);
 }
 
 .table-fullscreen-title {
@@ -698,12 +725,21 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding-top: 6px;
+  margin-right: 12px;
   color: var(--main-fg);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
 }
-.table-fullscreen-title-line { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.table-fullscreen-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
+  /* A fixed height: two text sizes on one baseline would otherwise make the line 31px and the bar 56. */
+  height: 30px;
+  line-height: 30px;
+}
+.table-fullscreen-title-line { flex: 0 1 auto; display: flex; align-items: baseline; gap: 10px; min-width: 0; }
 .table-fullscreen-title-text {
   min-width: 0;
   overflow: hidden;
@@ -712,7 +748,7 @@
 }
 .table-fullscreen-title.is-query .table-fullscreen-title-text {
   font-family: 'Fira Code', 'Menlo', monospace;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
 }
 .table-fullscreen-title-toggle {
@@ -728,6 +764,18 @@
 }
 .table-fullscreen-title-toggle:hover { text-decoration: underline; }
 .table-fullscreen-title-toggle:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 2px; border-radius: var(--radius-xs); }
+/* One muted line under the title saying what the thing is (the Artifacts viewer: a file's name and size, when a
+   result expires). Its height is kept while the details load, so the content below doesn't move when they arrive. */
+.table-fullscreen-subtitle {
+  /* Beside the title, on its line; it trims before the title does. Kept (empty) while the details load. */
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--main-fg-muted);
+  font-size: 12px;
+  font-weight: 400;
+  white-space: nowrap;
+}
 /* The whole title or query, opened under the line. */
 .table-fullscreen-title-full {
   display: flex;
@@ -796,9 +844,7 @@
 .result-data-toolbar--header .result-data-sort-clear { height: 32px; font-size: 13px; }
 .table-fullscreen-header .table-frame-actions--fullscreen {
   flex-shrink: 0;
-  margin-left: 6px;
-  padding-left: 8px;
-  border-left: 1px solid var(--main-border);
+  gap: 2px;
   border-radius: 0;
 }
 .table-fullscreen-top .table-fullscreen-close { flex-shrink: 0; }
@@ -823,8 +869,9 @@
   padding: 0;
 }
 
+/* Close stands a little apart from the item's actions, at the bar's end. */
 .table-fullscreen-close {
-  margin-left: 2px;
+  margin-left: 8px;
 }
 
 .table-fullscreen-content {

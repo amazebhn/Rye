@@ -33,7 +33,7 @@ import { profileRoutes } from "./profile/routes.js";
 import { LEGACY_MYSQL_NAME, engineName, listConnections } from "./db/connections.js";
 import { driverFor, errorText } from "./db/drivers.js";
 import { readAgentSettings, chattinessPolicy } from "./agents/settings.js";
-import { pickAutoRoutedAgent, pickFollowUpAgent, pickTaggedAgent, type RecentTurn } from "./agents/router.js";
+import { pickAutoRoutedAgent, pickFollowUpAgent, pickTaggedAgent, previousWorker, type RecentTurn } from "./agents/router.js";
 import { chatRequestKind, isVoiceRequest, runTurns, type TurnOutcome } from "./agents/turns.js";
 import { QuickRewindSchema, rewindPlan, StoredRewindSchema } from "./chat/rewind.js";
 import { ChatStore } from "./chat/store.js";
@@ -45,6 +45,7 @@ import { readPricing, upsertPricing, removePricing, estimateCost } from "./usage
 import type { PriceInput } from "./usage/pricing.js";
 import { deleteResultsForSession, getResult, listResults } from "./results/store.js";
 import { ArtifactError, deleteArtifactsForSession, getArtifact, listArtifacts, readArtifactSource, type ArtifactFormat } from "./artifacts/store.js";
+import { expandHtmlKit, themeScript } from "./artifacts/html-kit.js";
 import { ResultExportError, saveResultAsArtifact } from "./tools/artifacts.js";
 import { markdownToDocx } from "./artifacts/docx.js";
 import { getLinkPreview, LinkPreviewError } from "./link-preview/preview.js";
@@ -450,6 +451,10 @@ app.post("/chat/", async (c) => {
             text += ev.content;
             await send({ type: "token", content: ev.content });
             break;
+          case "tool_pending":
+            // With the tool's title, since there are no arguments yet to describe the step by.
+            await send({ type: "tool_pending", name: ev.name, title: toolTitle(ev.name) });
+            break;
           case "tool_start":
             await send({ type: "tool_start", name: ev.name, args: ev.args });
             break;
@@ -500,17 +505,38 @@ app.post("/chat/", async (c) => {
       // Optional decision-model auto-routing for untagged messages in generic chats
       // Not for voice turns: the decision model can take seconds before the reply starts (explicit tags and
       // agent chats still route).
-      if (!isDedicatedAgentChat && requestKind.autoRoute && !voice && !activeAgent && !body.continue && collabSettings.autoRoute && allAgents.length > 0) {
+      // Why this agent answers: told to the client (the reply's details show it) and logged, so an agent turning
+      // up in a plain chat can be traced to its cause.
+      let routed: "chat" | "tag" | "auto" | "continue" = isDedicatedAgentChat ? "chat" : "tag";
+      // The agent whose work this message follows on from. The user saw an agent's unfinished work handed to Rye
+      // (or another agent) by their next message; so:
+      //  - Continue, or a message sent while that agent's turn waits (tool-round pause, a question, an approval),
+      //    always goes back to it: it is the same piece of work, whatever the routing settings.
+      //  - any other untagged message stays with it unless auto-routing is clearly sure it belongs elsewhere
+      //    (`pickAutoRoutedAgent`'s `current`).
+      // An edit or retry has just cut the chat back (rewind), so read it again: the reply being replaced isn't "previous".
+      const chatNow = body.rewind !== undefined ? chatStore.getBySession(sessionId) : existingChat;
+      const worker =
+        isDedicatedAgentChat || !requestKind.autoRoute || activeAgent
+          ? null
+          : previousWorker(chatNow?.messages ?? [], Boolean(chatNow?.pendingPrompt), (id) => agentStore.get(id));
+      if (worker && (body.continue || worker.waiting)) {
+        activeAgent = worker.agent;
+        routed = "continue";
+      } else if (!isDedicatedAgentChat && requestKind.autoRoute && !voice && !activeAgent && !body.continue && collabSettings.autoRoute && allAgents.length > 0) {
         activeAgent = await pickAutoRoutedAgent({
           message,
           recentTurns,
           agents: allAgents,
+          current: worker?.agent,
           signal: abort.signal,
         });
+        routed = activeAgent && activeAgent.id === worker?.agent.id ? "continue" : "auto";
       }
 
       if (activeAgent) {
-        await send({ type: "agent", agent_id: activeAgent.id, slug: activeAgent.slug, name: activeAgent.name });
+        console.log(`[${new Date().toISOString()}] [chat] session=${sessionId} answered by @${activeAgent.slug} (${routed})`);
+        await send({ type: "agent", agent_id: activeAgent.id, slug: activeAgent.slug, name: activeAgent.name, routed });
       }
 
       // Follow-up replies: an agent tagged in the last reply (or a second agent the user tagged) goes next;
@@ -549,11 +575,14 @@ app.post("/chat/", async (c) => {
               : null);
           if (!nextAgent || abort.signal.aborted) break;
 
+          const nextRouted = tagged?.by === "reply" ? "handoff" : tagged ? "tag" : "follow-up";
+          console.log(`[${new Date().toISOString()}] [chat] session=${sessionId} next reply by @${nextAgent.slug} (${nextRouted})`);
           await send({
             type: "agent_turn_start",
             agent_id: nextAgent.id,
             slug: nextAgent.slug,
             name: nextAgent.name,
+            routed: nextRouted,
           });
 
           const handoffPrompt =
@@ -1277,16 +1306,22 @@ const ARTIFACT_FONT_STYLE =
   `<style>@font-face{font-family:"Allo";src:url("${ARTIFACT_FONT_PATH}") format("woff2");font-weight:100 900;font-style:normal;font-display:swap}` +
   `:where(html){font-family:"Allo",system-ui,sans-serif}</style>`;
 
+// The app's Print button can't reach into the sandboxed preview, so it asks and the page prints itself.
+const ARTIFACT_PRINT_LISTENER = `<script data-rye="print">addEventListener("message",function(e){if(e.data==="rye:print")print()})</script>`;
+
 // Insert after <head>, <html> or the doctype; anything before the doctype would put the page in quirks mode.
-function withArtifactFont(html: string): string {
+// `theme` (the in-app preview passes the app's own) is set first, so the report kit's styles and chart defaults
+// (artifacts/html-kit.ts) follow the app rather than the system.
+function withArtifactFont(html: string, theme?: string): string {
+  const head = themeScript(theme) + ARTIFACT_PRINT_LISTENER + ARTIFACT_FONT_STYLE;
   for (const re of [/<head\b[^>]*>/i, /<html\b[^>]*>/i, /<!doctype[^>]*>/i]) {
     const m = re.exec(html);
     if (m) {
       const at = m.index + m[0].length;
-      return html.slice(0, at) + ARTIFACT_FONT_STYLE + html.slice(at);
+      return html.slice(0, at) + head + html.slice(at);
     }
   }
-  return ARTIFACT_FONT_STYLE + html;
+  return head + html;
 }
 
 function artifactRequest(c: { req: { query: (k: string) => string | undefined; param: (k: string) => string } }) {
@@ -1326,7 +1361,7 @@ app.get("/artifact/:id/view", (c) => {
   const r = artifactRequest(c);
   if ("error" in r) return c.json({ error: r.error }, r.status);
   if (r.artifact.format !== "html") return c.json({ error: "Only HTML files can be viewed" }, 400);
-  return c.body(withArtifactFont(r.source.content), 200, {
+  return c.body(withArtifactFont(expandHtmlKit(r.source.content), c.req.query("theme")), 200, {
     "Content-Type": ARTIFACT_MIME.html,
     "Content-Security-Policy": ARTIFACT_HTML_CSP,
     "X-Content-Type-Options": "nosniff",
@@ -1349,7 +1384,13 @@ app.get("/artifact/:id/download", async (c) => {
   const r = artifactRequest(c);
   if ("error" in r) return c.json({ error: r.error }, r.status);
   const { artifact, source } = r;
-  const body = artifact.format === "docx" ? await markdownToDocx(source.content, artifact.title) : source.content;
+  const body =
+    artifact.format === "docx"
+      ? await markdownToDocx(source.content, artifact.title)
+      : // A downloaded page carries the report kit it asked for, so it is one file that works anywhere.
+        artifact.format === "html"
+        ? expandHtmlKit(source.content)
+        : source.content;
   // Filenames are slugs ([a-z0-9._-]), so they are safe in the header as-is.
   const latest = source.version.version === artifact.versions.at(-1)?.version;
   const filename = latest ? artifact.filename : artifact.filename.replace(/(\.[a-z]+)$/, `-v${source.version.version}$1`);

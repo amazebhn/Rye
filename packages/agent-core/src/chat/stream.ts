@@ -1,4 +1,5 @@
 import type { AgentEvent } from "../agent/loop.js";
+import { toolTitle } from "../tools/titles.js";
 
 export type SseSender = (event: Record<string, unknown>) => Promise<void>;
 
@@ -37,6 +38,9 @@ export async function forwardAgentTurn(
       case "token":
         text += ev.content;
         await send({ type: "token", content: ev.content });
+        break;
+      case "tool_pending":
+        await send({ type: "tool_pending", name: ev.name, title: toolTitle(ev.name) });
         break;
       case "tool_start":
         await send({ type: "tool_start", name: ev.name, args: ev.args });

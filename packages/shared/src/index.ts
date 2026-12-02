@@ -35,8 +35,12 @@ export interface PendingPrompt {
   live?: true;
 }
 
+/** Why an agent is answering a turn (SSEEvent `routed`). */
+export type AgentRouting = "chat" | "tag" | "auto" | "continue" | "handoff" | "follow-up";
+
 export type SSEEvent = {
-  type: "session" | "agent" | "agent_turn_start" | "token" | "iter_start" | "tool_start" | "tool_result" | "usage" | "done" | "pause" | "prompt" | "iter_summary" | "error" | "sop_draft" | "env_changed" | "code_status";
+  // `tool_pending` (name only): the model began writing a call; the `tool_start` for it follows with the arguments.
+  type: "session" | "agent" | "agent_turn_start" | "token" | "iter_start" | "tool_pending" | "tool_start" | "tool_result" | "usage" | "done" | "pause" | "prompt" | "iter_summary" | "error" | "sop_draft" | "env_changed" | "code_status";
   session_id?: string;
   /** Code sessions: the event's sequence number in the session's event log (also the SSE frame's `id:`). */
   seq?: number;
@@ -49,6 +53,13 @@ export type SSEEvent = {
   // agent fields
   agent_id?: string;
   slug?: string;
+  /**
+   * On `agent` and `agent_turn_start`: why this agent is answering. `chat`: it is the agent's own chat; `tag`: the
+   * user tagged it; `auto`: auto-routing chose it for an untagged message; `continue`: it answered last and the message
+   * follows on from its work (Continue, an answer to its question, or auto-routing keeping it); `handoff`: the previous speaker tagged it;
+   * `follow-up`: the decision model added its reply (agent replies). Shown in the reply's details.
+   */
+  routed?: AgentRouting;
   // tool_start / tool_result fields
   name?: string;
   args?: Record<string, unknown>;

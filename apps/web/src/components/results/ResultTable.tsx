@@ -173,7 +173,8 @@ export default function ResultTable({ resultId, sessionId, openFullscreen = fals
             <button
               type="button"
               className="result-table-open"
-              onClick={() => panel.openResult(result.id)}
+              // A table opens maximized (the panel is too narrow for a grid); text opens in the panel.
+              onClick={() => panel.openResult(result.id, result.kind)}
               title="Show in Artifacts"
               aria-label="Show in Artifacts"
             >

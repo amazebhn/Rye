@@ -45,6 +45,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { openAppPath, settingsPath } from "../../utils/routes";
 import { openQuickChat } from "../../utils/quickChat";
 
 // Distance from the bottom that still counts as "at the latest message".
@@ -166,6 +167,44 @@ function ErrorCard({ error, onRetry }: { error: string; onRetry?: () => void }) 
   );
 }
 
+/**
+ * The line above a reply from an agent the user didn't ask for by name: auto-routing, a hand-off, or an added
+ * reply. A tag or the agent's own chat needs no explanation, so they have none.
+ */
+const ROUTED_NOTES: Partial<Record<NonNullable<MessageMeta["routed"]>, (name: string) => string>> = {
+  auto: (name) => `Routed to ${name} automatically.`,
+  handoff: (name) => `${name} was tagged in the reply above.`,
+  "follow-up": (name) => `${name} added a reply.`,
+};
+
+/** Tools that end the turn on a question or proposal for the user: what the step wrote before one is its lead-in. */
+const ASKING_TOOLS = new Set(["ask_user_tool", "add_mcp_server_tool", "start_code_session_tool"]);
+
+/**
+ * How much of a step's text is kept off screen while it streams, in case it is only the lead-in to a tool call
+ * ("Let me check the orders table."). A call that opens inside this much text takes it straight under its step, so
+ * the reply never shows a sentence and then swaps it for the step (the user asked for a short delay over that
+ * shift). Longer text is an answer, or a long lead-in, and is shown from here on; a step that ends sooner (a short
+ * answer, a question) shows at once when it does. About one or two sentences: under a second on a fast model.
+ * Display only: voice mode and the stored message get every token as it arrives.
+ */
+const LEAD_IN_HOLD_CHARS = 160;
+
+function isHeldLeadIn(msg: RenderMessage): boolean {
+  return (msg.toolCalls ?? []).length === 0 && msg.content.length < LEAD_IN_HOLD_CHARS;
+}
+
+/** `MessageMeta.routed` in the reply's details. */
+
+const ROUTED_LABELS: Record<NonNullable<MessageMeta["routed"]>, string> = {
+  chat: "This is its chat",
+  tag: "You tagged it",
+  auto: "Auto-routed (Settings → Agents)",
+  continue: "It answered last, so it kept the conversation",
+  handoff: "Tagged by the previous reply",
+  "follow-up": "Added a reply (Settings → Agents)",
+};
+
 function MessageInfo({
   meta,
   toolCallCount,
@@ -211,6 +250,8 @@ function MessageInfo({
   }, [active, place]);
 
   const rows: Array<[string, string]> = [];
+  // Why an agent, not Rye, wrote this reply: so one turning up in a plain chat can be traced to its cause.
+  if (meta.routed) rows.push(["Answered by agent", ROUTED_LABELS[meta.routed]]);
   if (meta.model) {
     const provider = meta.provider
       ? (PROVIDER_NAMES[meta.provider] ?? meta.provider)
@@ -315,6 +356,7 @@ function mergeMeta(segments: RenderMessage[]): MessageMeta | undefined {
       : undefined;
   return {
     startedAt: first.startedAt,
+    routed: first.routed,
     firstTokenAt: first.firstTokenAt,
     finishedAt: last.finishedAt,
     model: last.model,
@@ -1176,11 +1218,18 @@ function AssistantSegment({
   const artifacts = artifactRefs(allCalls);
   // Code sessions started from this reply (`[rye:code-session:<id>]`); the card hides itself until code sessions exist.
   const codeSessions = codeSessionRefs(allCalls);
+  // Once a call has opened in the step being written, what the step said so far is narration: it shows under the
+  // step from then on (where it ends up anyway when the step closes), not as the answer until the call is whole.
+  // A step that only asks the user something keeps its words in view: they are the question's lead-in.
+  const narrating = streaming && (msg.toolCalls ?? []).some((tc) => !ASKING_TOOLS.has(tc.name));
+  // The step's first words wait off screen in case a call follows them (LEAD_IN_HOLD_CHARS); the typing dots show.
+  const held = streaming && isHeldLeadIn(msg);
   return (
     <>
       <ActivityTimeline
         turns={msg.turns ?? []}
         toolCalls={msg.toolCalls ?? []}
+        narration={narrating ? msg.content : ""}
         streaming={streaming}
         durationMs={
           finishedAt !== undefined && msg.meta
@@ -1198,7 +1247,7 @@ function AssistantSegment({
             remarkPlugins={[remarkGfm, remarkTableTitles, remarkAgentMentions]}
             components={ANSWER_COMPONENTS}
           >
-            {answer + (streaming && !showTyping ? "▋" : "")}
+            {narrating || held ? "" : answer + (streaming && !showTyping ? "▋" : "")}
           </ReactMarkdown>
           </ChartSessionContext.Provider>
         )}
@@ -1273,12 +1322,12 @@ export function Message({
   const { agentById } = useAgents();
   const respondingAgent = !isUserMessage && msg.agentId ? agentById.get(msg.agentId) : undefined;
   const streaming = isViewingInflight && loading && isLast && !isUserMessage;
-  // Nothing visibly moving yet: no text, and no timeline step still showing its spinner.
+  // Nothing visibly moving yet: no text (or only a step's first words, still held back), and no timeline step
+  // still showing its spinner.
   const showTyping =
     streaming &&
     !pendingPrompt &&
-    !lastMsg.content.trim() &&
-    (lastMsg.toolCalls ?? []).every((tc) => tc.result !== undefined);
+    (isHeldLeadIn(lastMsg) || (!lastMsg.content.trim() && (lastMsg.toolCalls ?? []).every((tc) => tc.result !== undefined)));
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const editButtonRef = useRef<HTMLButtonElement>(null);
@@ -1334,6 +1383,16 @@ export function Message({
       <div
         className={`message-body${isUserMessage ? " user" : ""}${editing ? " editing" : ""}`}
       >
+        {/* An agent the user didn't ask for by name says why it is answering (ROUTED_NOTES). */}
+        {respondingAgent && meta?.routed && ROUTED_NOTES[meta.routed] && (
+          <div className="message-routed">
+            <CornerDownRight size={12} aria-hidden="true" />
+            <span>{ROUTED_NOTES[meta.routed]!(respondingAgent.name)}</span>
+            <button type="button" className="message-routed-link" onClick={() => openAppPath(settingsPath("agents"))}>
+              Routing settings
+            </button>
+          </div>
+        )}
         {!isUserMessage &&
           msgs.map((m, k) => {
             if (m.role !== "assistant")

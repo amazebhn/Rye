@@ -61,6 +61,8 @@ export const TOOL_TITLES: Record<string, string> = {
   save_sop_tool: "Save an SOP",
   save_skill_tool: "Save a skill",
   save_agent_tool: "Save an agent",
+  list_agents_tool: "List agents",
+  read_agent_tool: "Read an agent",
   write_artifact_tool: "Write a file",
   read_artifact_tool: "Read a file",
   // Custom tools and admin

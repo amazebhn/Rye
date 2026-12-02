@@ -76,7 +76,11 @@ const STATIC_GROUPS: Array<{ id: string; description: string; tools: string[] }>
   { id: "attachments", description: "read files the user attached to messages again (images, PDFs, text files)", tools: ["read_attachment_tool"] },
   { id: "sop_authoring", description: "save or update SOPs", tools: ["save_sop_tool"] },
   { id: "skills", description: "create or update Rye-owned Skills", tools: ["save_skill_tool"] },
-  { id: "agents", description: "create or update custom Agents", tools: ["save_agent_tool"] },
+  {
+    id: "agents",
+    description: "list, read, create or update custom Agents (an agent's own instructions included)",
+    tools: ["list_agents_tool", "read_agent_tool", "save_agent_tool"],
+  },
   {
     id: "artifacts",
     description: "save downloadable files for the user: handoff docs, reports, Markdown, CSV exports, Word, JSON",
@@ -274,6 +278,12 @@ const KEYWORD_RULES: Record<string, RegExp[]> = {
   ],
   sop_authoring: [/\b(sops?|runbooks?|playbooks?|procedures?)\b/i],
   skills: [/\bskills?\b/i],
+  // Agents by name, and an agent asked to change itself ("update your instructions", "improve yourself").
+  agents: [
+    /\bagents?\b/i,
+    /\b(your|your own|its|their) (instructions|system prompt|prompt|persona)\b/i,
+    /\b(improve|update|rewrite|edit|change|fix) (yourself|your ?self)\b/i,
+  ],
   artifacts: [
     /\b(artifacts?|documents?|docx|word docs?|markdown|csv|spreadsheets?|exports?|downloadable|handoffs?|hand[- ]offs?|write[- ]?ups?)\b/i,
     /\b(md|json|text|txt|word)\s+files?\b/i,

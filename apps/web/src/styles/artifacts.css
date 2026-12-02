@@ -1,24 +1,36 @@
 /* ── Artifact cards (under the reply) ────────────────────────────────────── */
 
+/* One fixed width for every card (a long title trims), so cards look the same from reply to reply and their
+   buttons line up. They were sized to their titles for a moment; the user found that odd. */
 .artifact-cards {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
+  width: min(100%, 480px);
   margin-top: 12px;
 }
 
+/* A row in the app's own language (the Artifacts panel's rows, the menus): a plain muted icon, a 13px title
+   over one muted line, and icon buttons for what else it can do. The whole card opens the file. It used to be a
+   filled box with an icon tile coloured by format and three labelled, bordered buttons (Preview / Open /
+   Download) that squeezed the title; the user asked for it to be brought up to the current style. */
 .artifact-card {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 8px 12px;
-  padding: 8px 10px 8px 8px;
+  gap: 4px;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 4px 6px 4px 4px;
   border: 1px solid var(--main-border);
   border-radius: var(--radius-md);
-  background: var(--main-surface);
-  max-width: 560px;
+  background: transparent;
   font-family: var(--font-ui);
   line-height: 1.4;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.artifact-card:has(> .artifact-card-main:hover) {
+  background: var(--main-surface);
+  border-color: color-mix(in srgb, var(--main-fg-faint) 45%, var(--main-border));
 }
 
 .artifact-card--loading,
@@ -27,17 +39,17 @@
   font-size: 13px;
 }
 
-.artifact-card--loading {
-  min-height: 50px;
-}
+/* The card's height from the first frame, so the reply under it doesn't move when the details arrive. */
+.artifact-card--loading { min-height: 56px; }
+.artifact-card--missing { gap: 10px; min-height: 56px; padding: 4px 12px; }
 
 .artifact-card-main {
   display: flex;
   align-items: center;
   gap: 10px;
   min-width: 0;
-  flex: 1 1 220px;
-  padding: 4px;
+  flex: 1 1 auto;
+  padding: 5px 8px;
   border: none;
   border-radius: var(--radius-sm);
   background: none;
@@ -45,11 +57,6 @@
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background 0.15s;
-}
-
-.artifact-card-main:hover {
-  background: var(--main-surface-alt);
 }
 
 .artifact-card-main:focus-visible {
@@ -57,27 +64,14 @@
   outline-offset: 0;
 }
 
+/* Plain and muted, as in the panel's rows: no tile, and the format is said by the shape, not by a colour. */
 .artifact-card-icon {
-  width: 32px;
-  height: 32px;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: var(--radius-sm);
-  background: var(--main-bg);
-  border: 1px solid var(--main-border);
   color: var(--main-fg-muted);
 }
-
-.artifact-card-icon--csv { color: #2f7d4f; }
-.artifact-card-icon--docx { color: #2b5797; }
-.artifact-card-icon--html { color: #b4532a; }
-.artifact-card-icon--json { color: #9a6a12; }
-:root[data-theme="dark"] .artifact-card-icon--csv { color: #6cbf8f; }
-:root[data-theme="dark"] .artifact-card-icon--docx { color: #7fa8e6; }
-:root[data-theme="dark"] .artifact-card-icon--html { color: #e58e66; }
-:root[data-theme="dark"] .artifact-card-icon--json { color: #d6a54a; }
 
 .artifact-card-text {
   display: flex;
@@ -87,7 +81,7 @@
 }
 
 .artifact-card-title {
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--main-fg);
   white-space: nowrap;
@@ -125,26 +119,40 @@
 
 .artifact-card-actions {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   flex-shrink: 0;
   margin-left: auto;
 }
 
+/* Icon buttons, the panel toolbar's (their words stay for screen readers and as tooltips). */
 .artifact-card-actions .btn {
-  background: var(--main-bg);
-  border-color: var(--main-border);
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  gap: 0;
+  justify-content: center;
+  border-color: transparent;
+  background: transparent;
   color: var(--main-fg-muted);
-  font-weight: 500;
+}
+.artifact-btn-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .artifact-card-actions .btn:hover,
 .artifact-card-actions a.btn:hover {
-  border-color: var(--main-fg-faint);
+  border-color: transparent;
+  background: var(--main-surface-alt);
   color: var(--main-fg);
   text-decoration: none;
 }
+.artifact-card-actions .btn:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
 
 .artifact-card-actions .btn,
 .artifact-sheet-toolbar .btn {
@@ -157,7 +165,8 @@
    unpinning change the chat's width. Phone: a full-screen sheet. The width is fixed in every mode. */
 
 .artifact-sheet {
-  /* A side panel, not a second page: narrow enough to leave the chat its room (tables have Full screen). */
+  /* A side panel, not a second page: narrow enough to leave the chat its room (data opens maximized instead,
+     and every item has Maximize). */
   --artifacts-panel-width: clamp(320px, 28vw, 400px);
   position: relative;
   box-sizing: border-box;
@@ -263,8 +272,8 @@
 @media (min-width: 768px) {
   .artifact-sheet--floating .artifacts-list { padding: 8px 8px 24px; }
   .artifact-sheet--floating .artifacts-search { margin: 0 0 4px; }
-  .artifact-sheet--floating .artifact-view-head { padding: 10px 8px 10px 16px; }
-  .artifact-sheet--floating .artifact-sheet-toolbar { padding: 8px 8px 8px 12px; }
+  .artifact-sheet--floating .artifact-sheet-toolbar { padding: 5px 8px 5px 16px; }
+  .artifact-sheet--floating .artifact-sheet-toolbar .btn { border-radius: var(--radius-md); }
   /* Frame and grid bodies stay full bleed. */
   .artifact-sheet--floating .artifact-sheet-body:not(.artifact-sheet-body--frame):not(.artifact-sheet-body--grid) { padding: 16px 16px 24px; }
   .artifact-sheet--floating .artifact-sheet-body--grid > .artifact-sheet-state { padding: 16px; }
@@ -280,6 +289,23 @@
   font-size: 13px;
   font-weight: 600;
   color: var(--main-fg);
+}
+
+/* On an item the bar's title is the item's own (one line, trimmed), after a back arrow. */
+.artifacts-panel-title--item {
+  flex: 1 1 0;
+  min-width: 0;
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.artifacts-panel-header .artifacts-back--item {
+  flex: none;
+  width: 30px;
+  padding: 0;
+  margin-left: -8px;
+  justify-content: center;
 }
 
 .artifacts-panel-actions {
@@ -597,27 +623,6 @@
   flex-direction: column;
 }
 
-.artifact-view-head {
-  /* One height for files and results (their titles differ in size), so the body starts at the same line. */
-  min-height: 58px;
-  box-sizing: border-box;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 16px 10px 20px;
-  border-bottom: 1px solid var(--main-border);
-}
-/* The item's icon, plain like the list's (the message cards keep their tile). */
-.artifact-sheet .artifact-view-head > .artifact-card-icon {
-  width: 16px;
-  height: auto;
-  align-self: flex-start;
-  margin-top: 2px;
-  border: 0;
-  background: transparent;
-  color: var(--main-fg-muted);
-}
-
 .artifact-view-query {
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 13px;
@@ -628,33 +633,31 @@
 .artifact-view-meta-line { min-height: 1.4em; overflow: hidden; }
 .artifact-view-meta > span:last-child { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
-.artifact-sheet-heading {
-  flex: 1;
-  min-width: 0;
-}
-
-.artifact-sheet-title {
-  margin: 0 0 2px;
-  font-size: 14px;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
+/* The one row under the panel's bar on an item: its details on the left (they give way first), its actions on
+   the right as icons of one size. The user found the earlier three stacked bars (panel, item, toolbar) and a
+   labelled, bordered "Open" beside smaller icon buttons a mess: keep it one row and one kind of button. */
 .artifact-sheet-toolbar {
   /* Drawn (empty) while the item loads, at the height of a row of buttons. */
-  min-height: 45px;
+  min-height: 40px;
   box-sizing: border-box;
   display: flex;
-  flex-wrap: wrap;
+  /* Always one row, so the body under it never moves. */
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 6px;
-  padding: 8px 16px 8px 20px;
+  gap: 2px;
+  padding: 5px 12px 5px 20px;
   border-bottom: 1px solid var(--main-border);
 }
+.artifact-sheet-toolbar .btn { flex-shrink: 0; white-space: nowrap; }
+.artifact-sheet-toolbar > .artifact-view-meta-line {
+  flex: 1 1 0;
+  align-items: center;
+  margin-right: 8px;
+}
+.artifact-sheet-toolbar > .artifact-view-meta-line > svg { flex: none; color: var(--main-fg-faint); }
 
 .artifact-sheet-version {
+  flex: 0 1 auto;
   max-width: 100%;
   min-width: 0;
   text-overflow: ellipsis;
@@ -669,7 +672,7 @@
 
 .artifact-sheet-spacer { flex: 1; }
 
-/* Inside the panel, Copy / Download / Full screen are icon buttons (like the full-screen table's header), so
+/* Inside the panel, Copy / Download / Maximize are icon buttons (like the full-screen viewer's header), so
    the toolbar stays one row at the panel's width; their labels stay for screen readers and as tooltips. */
 .artifact-sheet .artifact-btn-label {
   position: absolute;
@@ -679,11 +682,27 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
-.artifact-sheet .artifact-sheet-toolbar .btn:has(> .artifact-btn-label) {
+/* Every action in the panel's row is the same plain icon button as the bar's pin and close, whatever text it
+   carries elsewhere ("Save as file" in the maximized viewer): the text stays for screen readers and the tooltip. */
+.artifact-sheet .artifact-sheet-toolbar .btn {
   width: 28px;
+  height: 28px;
   padding: 0;
+  gap: 0;
   justify-content: center;
+  font-size: 0;
+  border-color: transparent;
+  color: var(--main-fg-muted);
 }
+.artifact-sheet .artifact-sheet-toolbar .btn:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--main-surface);
+  color: var(--main-fg);
+}
+.artifact-sheet .artifact-sheet-toolbar .btn:disabled { opacity: 0.5; cursor: default; }
+.artifact-sheet .artifact-sheet-toolbar .btn:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+.artifact-sheet .artifact-sheet-toolbar .artifact-sheet-spacer { display: none; }
+.artifact-sheet .artifact-sheet-toolbar .artifact-sheet-version { flex: 0 1 104px; margin-right: 4px; height: 26px; padding-block: 0; }
 
 .artifact-sheet-body {
   flex: 1;
@@ -752,6 +771,116 @@
   background: var(--main-surface);
 }
 
+/* ── Maximized (ArtifactViewer) ────────────────────────────────────────────────
+   One artifact over the whole window, in the app's full-screen viewer (.table-fullscreen in results.css,
+   layer 700). Its bar is the chat header's (55px, 30px controls, no divider lines): a pager, the title with
+   its details beside it on one line, the item's actions and close; under it, the data grid's own controls
+   when the item is a table. */
+
+/* Previous / next through the chat's artifacts. First in the row and of fixed size, so the two buttons stay
+   under the pointer while the title and actions beside them change from item to item. */
+.artifact-viewer-nav {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  /* The first arrow's glyph starts where the bar's text would (20px in). */
+  margin: 0 12px 0 -7px;
+}
+/* Between the arrows, centred at a fixed width, so "9 of 12" moves neither of them. */
+.artifact-viewer-count {
+  min-width: 46px;
+  text-align: center;
+  color: var(--main-fg-muted);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* The same buttons the item has in the panel (FileToolbar / ResultToolbar), set like the viewer's own icon
+   buttons (.table-frame-action): labelled ones keep their outline, icon ones lose it. */
+.artifact-viewer-actions {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 30px;
+  font-family: var(--font-ui);
+}
+.artifact-viewer-actions:empty { display: none; }
+.artifact-viewer-actions .artifact-sheet-spacer { display: none; }
+.artifact-viewer-actions .btn {
+  height: 30px;
+  box-sizing: border-box;
+  padding-block: 0;
+  white-space: nowrap;
+  text-decoration: none;
+}
+/* A labelled action ("Save as file") and the version picker stand a little apart from the icons after them. */
+.artifact-viewer-actions .btn:not(:has(> .artifact-btn-label)) { margin-right: 6px; }
+.artifact-viewer-actions .artifact-btn-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.artifact-viewer-actions .btn:has(> .artifact-btn-label) {
+  width: 30px;
+  padding: 0;
+  justify-content: center;
+  border-color: transparent;
+  border-radius: var(--radius-sm);
+  color: var(--main-fg-muted);
+}
+.artifact-viewer-actions .btn:has(> .artifact-btn-label):hover {
+  background: var(--main-surface);
+  color: var(--main-fg);
+}
+.artifact-viewer-actions .btn:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+.artifact-viewer-actions .artifact-sheet-version {
+  height: 30px;
+  max-width: 220px;
+  margin-right: 6px;
+  padding-block: 0;
+  color: var(--main-fg-muted);
+  cursor: pointer;
+}
+.artifact-viewer-actions .artifact-sheet-version:hover { border-color: var(--main-fg-faint); color: var(--main-fg); }
+
+/* The meta line: the cards' dotted spans; the last one gives way when the window is narrow. */
+.table-fullscreen-subtitle .artifact-card-meta > span:last-child {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* A document keeps a readable measure in the middle of the window; text and JSON take its width. */
+.artifact-viewer-doc {
+  box-sizing: border-box;
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 32px 32px 72px;
+  font-family: var(--font-ui);
+}
+.artifact-viewer-doc--wide {
+  max-width: none;
+  padding: 24px 24px 64px;
+}
+/* An HTML page fills the viewer; it scrolls inside its own frame. */
+.table-fullscreen-content:has(> .artifact-sheet-frame) { overflow: hidden; }
+
+/* "Saved as …" sits at the foot of the window, clear of the grid's edge. */
+.table-fullscreen .artifacts-notice {
+  left: auto;
+  right: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom));
+  box-sizing: border-box;
+  width: min(400px, calc(100vw - 32px));
+}
+
 /* A tablet: over the chat on the right. Below modals (200) such as chat search. */
 /* Phone width: a full-screen sheet, like the AI Editor (no pin); ‹ goes back to the list, then closes. */
 @media (max-width: 767px) {
@@ -786,11 +915,34 @@
   .artifacts-search { margin: 0 8px 6px; min-height: 40px; }
   .artifacts-row-main { min-height: 52px; padding: 8px; }
   .artifacts-row-action { width: 36px; height: 36px; }
-  .artifact-view-head { padding: 12px 16px; }
-  .artifact-sheet-toolbar { padding: 8px 16px; }
+  .artifact-sheet-toolbar { min-height: 48px; padding: 6px 10px 6px 16px; }
+  .artifact-sheet .artifact-sheet-toolbar .btn { width: 36px; height: 36px; }
+  .artifacts-panel-header .artifacts-back--item { width: 36px; margin-left: -8px; }
   .artifact-sheet-body { padding: 16px 16px 24px; }
   .artifact-sheet-body--frame,
   .artifact-sheet-body--grid { padding: 0; }
   .artifact-sheet-body--grid > .artifact-sheet-pre { padding: 16px; }
   .artifact-sheet-md table { display: block; overflow-x: auto; }
+
+  /* The maximized viewer: previous/next, the title and close on one line, the item's actions on the next
+     (Save as file and versions on the left, copy and download on the right), then the grid's controls. */
+  .artifact-viewer .table-fullscreen-header { padding: calc(10px + env(safe-area-inset-top)) 10px 10px 14px; }
+  .artifact-viewer .table-fullscreen-top { flex-wrap: wrap; row-gap: 8px; }
+  .artifact-viewer .table-fullscreen-title { flex: 1 1 0; }
+  /* No room for the details beside the title: the title has the line. */
+  .artifact-viewer .table-fullscreen-subtitle { display: none; }
+  .artifact-viewer .table-frame-action { width: 32px; height: 32px; }
+  .artifact-viewer .artifact-viewer-actions {
+    order: 5;
+    flex: 1 1 100%;
+    margin-left: 0;
+    padding-left: 0;
+    border-left: 0;
+  }
+  .artifact-viewer .artifact-viewer-actions .artifact-sheet-spacer { display: block; }
+  .artifact-viewer .artifact-viewer-actions .btn,
+  .artifact-viewer .artifact-viewer-actions .artifact-sheet-version { height: 32px; }
+  .artifact-viewer .artifact-viewer-actions .btn:has(> .artifact-btn-label) { width: 32px; }
+  .artifact-viewer-doc,
+  .artifact-viewer-doc--wide { padding: 16px 16px calc(48px + env(safe-area-inset-bottom)); }
 }

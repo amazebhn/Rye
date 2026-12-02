@@ -1,0 +1,175 @@
+/* ── List pages (components/shared/ListPageHeader.tsx) ───────────────────────
+   Every page that lists things gets its header from one component, in two layouts. Settings' Skills,
+   MCP servers, Tools, Code and Integrations (ListPageHeader inside a Settings page, first below): a
+   heading that is Settings' section heading (.settings-section-*), so a list page and a form page
+   start alike, then one toolbar. Agents, SOPs and Memory (ListPage, the whole page, further down):
+   a row with the title, search and the primary button, then a row of sections, filter and view
+   toggle, both in the content's frame. The controls themselves (search, toggle, sections, select,
+   primary button) are the same in both. */
+
+/* The width of the frame a page's header and content share: Settings' pages (settings.css) and the
+   app's list pages below. One value, so a list is as wide wherever it is shown. */
+:root { --page-frame: 1000px; }
+
+/*
+ * In a Settings page: the heading on a row of its own, then the toolbar. Every size here is fixed so that switching
+ * between list pages moves nothing: search on the left (a page's sections beside it); on the right,
+ * placed from the right edge, a page's actions, its filter, the view toggle and the primary button,
+ * the button the same width whatever its label.
+ */
+.list-head { display: flex; flex-direction: column; gap: 14px; }
+.list-head-toolbar { display: flex; align-items: center; gap: 8px; min-height: 30px; }
+.list-head-search { flex: 0 1 260px; min-width: 0; }
+.list-head-search .sop-search-input {
+  width: 100%;
+  height: 30px;
+  border-color: var(--main-border);
+  border-radius: var(--radius-md);
+  background: var(--main-bg);
+  color: var(--main-fg);
+  font-size: 12.5px;
+}
+.list-head-search .sop-search-input:focus { border-color: var(--main-accent); }
+.list-head-search .sop-search-input::placeholder { color: var(--main-fg-faint); }
+.list-head-views {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 30px;
+  padding: 2px;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-md);
+}
+.list-head-views .sop-view-btn { width: 24px; height: 24px; padding: 0; border-radius: var(--radius-sm); }
+.list-head-views .sop-view-btn:not(:disabled):hover { color: var(--main-fg); }
+.list-head-views .sop-view-btn.active { background: var(--main-surface-alt); color: var(--main-accent); }
+.list-head-views .sop-view-btn:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+.list-head-actions { flex-shrink: 0; margin-left: auto; display: flex; align-items: center; gap: 6px; }
+.list-head-actions > .icon-btn,
+.list-head-swap > .icon-btn { width: 28px; height: 28px; padding: 0; }
+.list-head-actions > .icon-btn:not(:disabled):hover,
+.list-head-swap > .icon-btn:not(:disabled):hover { background: var(--main-surface); color: var(--main-fg-muted); }
+.list-head-actions > .icon-btn:focus-visible,
+.list-head-swap > .icon-btn:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+.list-head-primary { height: 30px; min-width: 128px; justify-content: center; }
+.list-head-primary:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 2px; }
+.list-head-search .sop-search-input:disabled,
+.list-head-views .sop-view-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.list-head-primary:disabled { opacity: 0.45; cursor: not-allowed; }
+.list-head-primary:disabled:hover { background: var(--color-fg); border-color: var(--color-fg); }
+
+/* A page with sections (Memory): the app's segmented control (.sop-diff-tabs) beside the search
+   field, sized to the toolbar's 30px controls. A count keeps its place while it loads. */
+.list-head-tabs { flex-shrink: 0; padding: 2px; }
+.list-head-tabs .sop-diff-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  white-space: nowrap;
+}
+.list-head-tab-count {
+  min-width: 2ch;
+  color: var(--main-fg-faint);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.list-head-tabs .sop-diff-tab.active .list-head-tab-count { color: var(--main-fg-muted); }
+.list-head-tab-short { display: none; }
+
+/* A compact choice in the toolbar (Memory's entry type, Tools' environment): Settings' select at the
+   toolbar's height, with an icon inside it. */
+.list-head-select { position: relative; flex-shrink: 0; display: inline-flex; align-items: center; width: 132px; }
+.list-head-select > svg { position: absolute; left: 10px; color: var(--main-fg-muted); pointer-events: none; }
+.list-head-select .settings-select { height: 30px; padding-left: 29px; }
+/* In the primary button's place (ListPageHeader's `end`), at its width. */
+.list-head-select--end { width: 128px; }
+/* A control that belongs to another section of the page keeps its place, so nothing beside it moves. */
+.list-head-reserved { visibility: hidden; }
+/* Two sections' controls in one place (Memory: the type filter, or re-index): as wide as the wider
+   one, each at the right of it (the row's end); the other section's is `list-head-reserved`. */
+.list-head-swap { flex-shrink: 0; display: inline-grid; align-items: center; justify-items: end; }
+.list-head-swap > * { grid-area: 1 / 1; }
+
+/* A narrow frame (a small window, or a tablet, where the sidebar column takes 288px of it): the
+   right-hand controls keep their sizes and the search field gives up width, down to nothing. A page
+   with sections also moves them to a second row (below). */
+
+/* ── App list pages (ListPage: Agents, SOPs, Memory) ─────────────────────────
+   No top bar: in the content's centred frame, a row with the title on the left and search and the
+   primary button on the right, a row of the page's sections, filter and view toggle, then the list. */
+.list-page { position: relative; }
+
+@media (min-width: 768px) {
+  /* The header starts where a Settings page's heading does (its 46px top bar + 20px). */
+  .sop-panel-body.list-page-body { padding-top: 66px; scrollbar-gutter: stable; }
+  .list-page-frame {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    max-width: var(--page-frame);
+    margin: 0 auto;
+    padding-bottom: 40px;
+  }
+
+  /* The toolbar answers to the width it has, not the window's (the sidebar may be open or shut). */
+  .list-head { container: list-head / inline-size; }
+
+  /* The page's second row: what filters the list and how it is drawn. A page's sections on the
+     left; its filter and the list/grid toggle at the right. Always 30px tall. */
+  .list-page-row { display: flex; align-items: center; gap: 8px; height: 30px; }
+
+  /* The page's first row, in the content's frame: the title as the app's top bars set one
+     (.sop-panel-title, Settings' 18px/600), with search and then the primary button at the right,
+     all in a row as tall as the header bars' 30px controls. The search field gives up width first. */
+  .list-page-title-row { display: flex; align-items: center; gap: 10px; height: 30px; }
+  .list-page-title-row > .sop-panel-title { flex-shrink: 0; }
+  .list-page-tools { flex: 0 1 auto; min-width: 0; margin-left: auto; display: flex; align-items: center; gap: 8px; }
+  .list-page-tools > .list-head-search { width: 260px; }
+  /* The sidebar button, shown only while the sidebar is collapsed: where Settings' top bar has it,
+     over the page's left margin. It has the page's background, since on a window too narrow for a
+     margin the list scrolls under it. */
+  .list-page-menu {
+    position: absolute;
+    top: 0;
+    left: 20px;
+    z-index: 5;
+    height: 45px;
+    display: flex;
+    align-items: center;
+  }
+  .list-page-menu .sidebar-toggle-btn { background: var(--main-bg); box-shadow: 0 0 0 6px var(--main-bg); }
+  .list-page-menu .sidebar-toggle-btn:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 2px; }
+}
+@container list-head (max-width: 460px) {
+  .list-page-row .list-head-tab-long { display: none; }
+  .list-page-row .list-head-tab-short { display: inline; }
+}
+/* Search, sections and the right-hand controls don't fit one row of a narrow frame: the section names
+   shorten first, then the sections take a second row under search and the controls. */
+@container list-head (max-width: 800px) {
+  .list-head-toolbar .list-head-tab-long { display: none; }
+  .list-head-toolbar .list-head-tab-short { display: inline; }
+}
+@container list-head (max-width: 620px) {
+  .list-head-toolbar.has-tabs { flex-wrap: wrap; row-gap: 0; }
+  .list-head-toolbar.has-tabs > .list-head-search { flex: 1 1 100px; }
+  .list-head-toolbar.has-tabs > .list-head-actions { order: 1; }
+  /* Ends the first row after the controls, whatever would still fit on it. */
+  .list-head-toolbar.has-tabs::after { content: ""; order: 1; flex: 0 0 100%; height: 0; }
+  .list-head-toolbar.has-tabs > .list-head-tabs { order: 2; margin-top: 8px; }
+}
+
+/* ── Phone width (MOBILE_BREAKPOINT in utils/viewport.ts) ──
+   The toolbar gives way to MobileListControls. An app page keeps its top bar (menu, title, primary
+   action); a Settings page has its pill row there, so the primary action sits beside the heading. */
+@media (max-width: 767px) {
+  .list-head-row { display: flex; align-items: flex-start; gap: 12px; }
+  .list-head-row > .settings-section-head { flex: 1 1 auto; min-width: 0; }
+  .list-head-primary.mlc-primary { min-width: 0; }
+  .list-head > .ptr { margin-bottom: -14px; }
+}

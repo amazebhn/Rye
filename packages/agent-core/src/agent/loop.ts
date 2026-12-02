@@ -516,6 +516,9 @@ export type AgentEvent =
   | { type: "session"; session_id: string }
   | { type: "iter_start" }
   | { type: "token"; content: string }
+  // The model has begun writing a call to this tool (its arguments are still streaming). The `tool_start` that
+  // follows, once the call is whole and about to run, carries the arguments.
+  | { type: "tool_pending"; name: string }
   | { type: "tool_start"; name: string; args: Record<string, unknown> }
   | { type: "tool_result"; name: string; content: string }
   | { type: "usage"; input_tokens: number; output_tokens: number; context_pct: number; model: string; provider: string; cost_usd: number | null }
@@ -823,8 +826,9 @@ export async function* runAgent(
   if (agent) {
     const desc = agent.description ? `\n_${agent.description}_\n` : "\n";
     systemPrompt += skipBase
-      ? `You are ${agent.name} (@${agent.slug}).${desc}\n${agent.instructions}`
-      : `\n\n---\n## Active Agent Persona: ${agent.name} (@${agent.slug})${desc}\nFor this reply you are ${agent.name}, one of the agents in Rye, not Rye itself: answer as ${agent.name}, in its voice, and if asked who you are, say you are ${agent.name}. Rye's evidence and tool-use discipline above still applies. ${agent.name}'s instructions:\n\n${agent.instructions}`;
+      ? `You are ${agent.name} (@${agent.slug}, agent id ${agent.id}).${desc}\n${agent.instructions}`
+      : // The id is here so an agent can read and improve its own instructions: the agent tools take an id, a tag or a name.
+        `\n\n---\n## Active Agent Persona: ${agent.name} (@${agent.slug})${desc}\nFor this reply you are ${agent.name}, one of the agents in Rye, not Rye itself: answer as ${agent.name}, in its voice, and if asked who you are, say you are ${agent.name}. Your agent id is ${agent.id}: to read or change your own instructions, or another agent's, use the tools in the \`agents\` group (list_agents_tool, read_agent_tool, save_agent_tool), which take an id, an @tag or a name. Rye's evidence and tool-use discipline above still applies. ${agent.name}'s instructions:\n\n${agent.instructions}`;
 
     // Resolve explicit [[sop:id|title]], [[skill:name]], and [[knowledge:id|title]] tags pinned in instructions
     const pinnedNotes: string[] = [];
@@ -1116,6 +1120,21 @@ export async function* runAgent(
               continue;
             }
             yield { type: "token", content: ev.delta };
+          } else if (ev.type === "toolcall_start") {
+            // The call's opening: say so now, so the step shows while its arguments are still being written
+            // (a long file or query takes a while) instead of only once the call is whole.
+            const opening = ev.partial.content[ev.contentIndex];
+            const name = opening?.type === "toolCall" ? opening.name : "";
+            if (name) {
+              emittedTokens = true;
+              // A real call follows, so whatever was held back was prose.
+              if (holding) {
+                holding = false;
+                if (heldText) yield { type: "token", content: heldText };
+                heldText = "";
+              }
+              yield { type: "tool_pending", name };
+            }
           } else if (ev.type === "error") {
             if (cancelled()) {
               finishCancelled();

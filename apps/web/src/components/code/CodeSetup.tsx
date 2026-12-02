@@ -4,7 +4,7 @@ import { probeCodeSessions, useCodeSetup } from "../../utils/codeApi";
 import { settingsPath } from "../../utils/routes";
 import CodeBlock from "../chat/CodeBlock";
 import Modal, { ModalCancelButton } from "../shared/Modal";
-import SettingsListHeader from "../settings/SettingsListHeader";
+import ListPageHeader from "../shared/ListPageHeader";
 
 /**
  * Code sessions are known to the server but not set up (`useCodeSetup() === "setup"`): how to turn them
@@ -117,7 +117,7 @@ export function CodeSetupSection() {
   const { check, checking, stillOff } = useCheckAgain();
   return (
     <section className="settings-section code-settings" aria-labelledby="settings-code-title">
-      <SettingsListHeader
+      <ListPageHeader
         id="settings-code-title"
         title="Code"
         description="Coding agents that work on a branch in a sandboxed copy of an allowed repo."

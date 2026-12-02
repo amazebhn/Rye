@@ -4,14 +4,10 @@ import remarkGfm from "remark-gfm";
 import {
   ArrowLeft,
   Bot,
-  LayoutGrid,
-  List,
   MessageSquare,
   MoreHorizontal,
   Pencil,
   Plus,
-  RefreshCw,
-  Search,
   Trash2,
 } from "lucide-react";
 import { useAgents } from "../../contexts/AgentContext";
@@ -24,10 +20,8 @@ import AiMark from "../shared/AiMark";
 import { formatReferencesForMarkdown } from "../shared/MarkdownEditor";
 import { formatModelName } from "../../utils/modelNames";
 import SidebarButton from "../shell/SidebarButton";
-import MobileListControls, { PullToRefresh, SheetOptions } from "../shared/MobileListControls";
-import { useIsMobile } from "../../utils/viewport";
-
-type ViewMode = "card" | "list";
+import { ListPage, type ListView } from "../shared/ListPageHeader";
+import { isMobileViewport } from "../../utils/viewport";
 
 function formatDate(iso?: string) {
   if (!iso) return "—";
@@ -92,12 +86,12 @@ interface Props {
 export default function AgentPanel({ onOpenAgentChat }: Props) {
   const { agents, agentsLoading, refreshAgents, deleteAgent, pendingProfileId, clearPendingProfileId } = useAgents();
   const [query, setQuery] = useState("");
-  const [viewMode, setViewMode] = useState<ViewMode>("card");
+  // A list, as on every list page; a phone starts with cards, which have room for the whole name.
+  const [viewMode, setViewMode] = useState<ListView>(() => (isMobileViewport() ? "card" : "list"));
   const [activeAgent, setActiveAgent] = useState<AgentRecord | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<AgentRecord | null>(null);
-  const isMobile = useIsMobile();
 
   useEffect(() => {
     if (!pendingProfileId || !agents) return;
@@ -300,7 +294,19 @@ export default function AgentPanel({ onOpenAgentChat }: Props) {
 
   // ── List / Card view ───────────────────────────────────────────────────
   return (
-    <div className="sop-panel">
+    <ListPage
+      id="agents-title"
+      title="Agents"
+      description="Agents with their own instructions and tools. Tag one with @handle."
+      query={query}
+      onQueryChange={setQuery}
+      searchPlaceholder="Search agents…"
+      searchLabel="Search agents"
+      view={viewMode}
+      onViewChange={setViewMode}
+      primary={{ label: "New Agent", icon: Plus, onClick: () => setCreating(true) }}
+      onRefresh={refreshAgents}
+    >
       {creating && (
         <NewAgentModal
           onSaved={handleCreated}
@@ -316,56 +322,6 @@ export default function AgentPanel({ onOpenAgentChat }: Props) {
         />
       )}
 
-      <div className="sop-panel-header">
-        <SidebarButton />
-        <h2 className="sop-panel-title">Agents</h2>
-        {isMobile ? (
-          <button type="button" className="sop-new-btn mlc-primary" onClick={() => setCreating(true)}>
-            <Plus size={15} aria-hidden="true" />
-            New Agent
-          </button>
-        ) : <div className="sop-panel-toolbar">
-          <div className="sop-search-wrap">
-            <Search size={13} className="sop-search-icon" />
-            <input
-              className="sop-search-input"
-              placeholder="Search agents…"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </div>
-          <button
-            className={`icon-btn sop-view-btn${viewMode === "card" ? " active" : " faint"}`}
-            onClick={() => setViewMode("card")}
-            title="Card view"
-          >
-            <LayoutGrid size={14} />
-          </button>
-          <button
-            className={`icon-btn sop-view-btn${viewMode === "list" ? " active" : " faint"}`}
-            onClick={() => setViewMode("list")}
-            title="List view"
-          >
-            <List size={14} />
-          </button>
-          <button
-            className="icon-btn faint"
-            onClick={() => void refreshAgents()}
-            disabled={agentsLoading}
-            title="Refresh"
-          >
-            <RefreshCw size={13} className={agentsLoading ? "spin" : ""} />
-          </button>
-          <div className="sop-toolbar-divider" />
-          <button className="sop-new-btn" onClick={() => setCreating(true)}>
-            <Plus size={13} />
-            New Agent
-          </button>
-        </div>}
-      </div>
-
-      <div className="sop-panel-body">
-        <PullToRefresh onRefresh={refreshAgents} />
         {agentsLoading && agents === null && <div className="sop-panel-empty">Loading…</div>}
 
         {!agentsLoading && (agents?.length ?? 0) === 0 && (
@@ -469,24 +425,6 @@ export default function AgentPanel({ onOpenAgentChat }: Props) {
               </tbody>
             </table>
           ))}
-        <MobileListControls
-          query={query}
-          onQueryChange={setQuery}
-          searchLabel="Search agents"
-          searchPlaceholder="Search agents…"
-          filters={
-            <SheetOptions
-              label="View"
-              value={viewMode}
-              onChange={setViewMode}
-              options={[
-                { value: "card", label: "Cards", icon: LayoutGrid },
-                { value: "list", label: "List", icon: List },
-              ]}
-            />
-          }
-        />
-      </div>
-    </div>
+    </ListPage>
   );
 }
