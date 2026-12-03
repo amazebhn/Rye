@@ -172,7 +172,7 @@ describe("SQL tool registration", () => {
     expect(names).toEqual(expect.arrayContaining(["sql_query_tool", "sql_schema_tool", "sql_list_databases_tool"]));
     expect(names.some((n) => n.startsWith("mysql_"))).toBe(false);
     const groups = buildToolGroups(TOOLS);
-    expect(groups.find((g) => g.id === SQL_GROUP)?.tools.map((t) => t.name)).toEqual(["sql_query_tool", "sql_schema_tool", "sql_list_databases_tool"]);
+    expect(groups.find((g) => g.id === SQL_GROUP)?.tools.map((t) => t.name)).toEqual(["sql_query_tool", "sql_schema_tool", "find_tables_tool", "sql_list_databases_tool"]);
     // An agent saved with the old group name, or naming an old tool, still gets the group.
     expect(GROUP_ALIASES.mysql).toBe(SQL_GROUP);
     expect(resolveGroupNames(groups, ["mysql"])).toEqual({ enabled: [SQL_GROUP], unknown: [] });

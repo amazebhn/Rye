@@ -11,14 +11,44 @@ import { basename } from "node:path";
 // Tool implementations
 // ---------------------------------------------------------------------------
 
+/**
+ * git matches -G with POSIX extended regular expressions, which have no \d, \w or \s: a pattern written the
+ * usual way ("RYE-\d+") would silently match nothing. The common shorthands are spelled out for it.
+ */
+export function posixRegex(pattern: string): string {
+  return pattern
+    .replace(/\\d/g, "[0-9]")
+    .replace(/\\D/g, "[^0-9]")
+    .replace(/\\w/g, "[A-Za-z0-9_]")
+    .replace(/\\W/g, "[^A-Za-z0-9_]")
+    .replace(/\\s/g, "[[:space:]]")
+    .replace(/\\S/g, "[^[:space:]]");
+}
+
+/**
+ * One line per commit, and ways to ask for fewer of them (a date range, an author, words in the message,
+ * a path) rather than a long history to read through: the narrower the question, the less there is to cut.
+ * `show_files` adds the files each commit touched, which usually answers "what changed" without a diff.
+ */
 export async function gitLog(args: {
   repo_path: string;
   file_path?: string;
   max_commits?: number;
   branch?: string;
+  since?: string;
+  until?: string;
+  author?: string;
+  grep?: string;
+  diff_grep?: string;
+  skip?: number;
+  show_files?: boolean;
 }): Promise<string> {
-  const { repo_path, file_path, max_commits = 20, branch = "HEAD" } = args;
-  const limit = Math.min(max_commits, 100);
+  const { repo_path, file_path, max_commits = 20, branch = "HEAD", since, until, author, grep, diff_grep, show_files = false } = args;
+  const limit = Math.max(1, Math.min(Math.floor(Number(max_commits)) || 20, 100));
+  const skip = Math.max(0, Math.floor(Number(args.skip)) || 0);
+  // Everything goes to git as separate arguments, never through a shell; a ref that looks like an option
+  // ("--output=…") would still be read as one, so it is refused.
+  if (branch.startsWith("-")) return `Git error: '${branch}' is not a branch or ref.`;
 
   try {
     const git = simpleGit(repo_path);
@@ -27,23 +57,47 @@ export async function gitLog(args: {
     const isRepo = await git.checkIsRepo();
     if (!isRepo) return `'${repo_path}' is not a git repository.`;
 
-    const logOptions: string[] = [`-${limit}`, branch];
-    if (file_path) logOptions.push("--", file_path);
+    const options = [
+      "log",
+      // One more than asked for, to know whether there are more.
+      `--max-count=${limit + 1}`,
+      `--skip=${skip}`,
+      "--date=format:%Y-%m-%d %H:%M",
+      "--pretty=format:%x1e%h %ad %an: %s",
+      ...(since ? [`--since=${since}`] : []),
+      ...(until ? [`--until=${until}`] : []),
+      ...(author ? [`--author=${author}`] : []),
+      ...(grep ? [`--grep=${grep}`, "--regexp-ignore-case"] : []),
+      // Search the changes themselves, like a code search over history: only commits whose diff adds or
+      // removes a line matching the regular expression (git's -G).
+      ...(diff_grep ? [`-G${posixRegex(diff_grep)}`] : []),
+      ...(show_files ? ["--name-status"] : []),
+      branch,
+      ...(file_path ? ["--", file_path] : []),
+    ];
+    const raw = await git.raw(options);
+    const commits = raw.split("\x1e").map((c) => c.trim()).filter(Boolean);
 
-    const log = await git.log(logOptions);
+    const asked = [
+      file_path,
+      since && `since ${since}`,
+      until && `until ${until}`,
+      author && `by ${author}`,
+      grep && `mentioning "${grep}"`,
+      diff_grep && `changing lines matching /${diff_grep}/`,
+    ].filter(Boolean);
+    const header = `Git log for ${basename(repo_path)}${asked.length > 0 ? ` — ${asked.join(", ")}` : ""}`;
+    if (commits.length === 0) return skip > 0 ? `${header}\nNo more commits after the first ${skip}.` : `${header}\nNo commits found.`;
 
-    if (log.all.length === 0) return "No commits found.";
-
-    const header =
-      `Git log for ${basename(repo_path)}` + (file_path ? ` — ${file_path}` : "");
-
-    const lines = log.all.map((c) => {
-      const date = c.date.slice(0, 16).replace("T", " ");
-      const msg = c.message.split("\n")[0].slice(0, 80);
-      return `${c.hash.slice(0, 8)} ${date} ${c.author_name}: ${msg}`;
+    const page = commits.slice(0, limit).map((commit) => {
+      const [first, ...files] = commit.split("\n");
+      // A long subject is trimmed; the changed files (status, tab, path) follow indented.
+      const line = first.length > 160 ? `${first.slice(0, 160)}…` : first;
+      return [line, ...files.filter(Boolean).map((f) => `    ${f}`)].join("\n");
     });
+    const more = commits.length > limit ? `\n(more commits exist — call again with skip=${skip + limit}, or narrow with since, until, author, grep, diff_grep or file_path)` : "";
 
-    return header + "\n" + lines.join("\n");
+    return `${header}\n${page.join("\n")}${more}`;
   } catch (err) {
     return `Git error: ${err instanceof Error ? err.message : String(err)}`;
   }
@@ -133,22 +187,38 @@ export const gitTools: Tool[] = [
   {
     name: "git_log_tool",
     description:
-      "Show git commit history for a repository or specific file. Useful for finding when a change was introduced and who made it.",
+      "Show git commit history for a repository or a file: one line per commit (hash, date, author, subject), newest first. " +
+      "Useful for finding when a change was introduced and who made it. Ask for what you need rather than a long history: " +
+      "narrow with file_path, since/until, author, grep (the message) or diff_grep (the code that changed), and page with skip.",
     parameters: Type.Object({
       repo_path: Type.String({ description: "Absolute path to the local git repository." }),
       file_path: Type.Optional(
-        Type.String({ description: "File path relative to repo root (optional)." })
+        Type.String({ description: "File or directory path relative to repo root: only commits that touched it." })
       ),
       max_commits: Type.Optional(
-        Type.Integer({ description: "Maximum commits to return (max 100).", maximum: 100 })
+        Type.Integer({ description: "Maximum commits to return (default 20, max 100).", maximum: 100 })
       ),
-      branch: Type.Optional(Type.String({ description: "Branch or ref to start from." })),
+      branch: Type.Optional(Type.String({ description: "Branch or ref to start from (default HEAD)." })),
+      since: Type.Optional(Type.String({ description: "Only commits after this: a date ('2026-11-01') or a span ('2 weeks ago')." })),
+      until: Type.Optional(Type.String({ description: "Only commits before this: a date or a span." })),
+      author: Type.Optional(Type.String({ description: "Only commits whose author name or email matches this." })),
+      grep: Type.Optional(Type.String({ description: "Only commits whose message matches this (case-insensitive), e.g. a ticket id or a word." })),
+      diff_grep: Type.Optional(
+        Type.String({
+          description:
+            "Only commits whose changes add or remove a line matching this regular expression (case-sensitive): a code search over history, " +
+            "e.g. a function name or a config key, to find when it was introduced, changed or removed. Slow on a long history: combine it with file_path or since.",
+        }),
+      ),
+      skip: Type.Optional(Type.Integer({ description: "Commits to skip, to page through a longer history.", minimum: 0 })),
+      show_files: Type.Optional(Type.Boolean({ description: "Also list the files each commit added (A), modified (M) or deleted (D)." })),
     }),
   },
   {
     name: "git_blame_tool",
     description:
-      "Show git blame for a file, showing which commit last modified each line. Useful for identifying who introduced specific code.",
+      "Show git blame for a file, showing which commit last modified each line. Useful for identifying who introduced specific code. " +
+      "Give start_line and end_line for the part you care about: a whole large file is long, and only its beginning and end come back.",
     parameters: Type.Object({
       repo_path: Type.String({ description: "Absolute path to the local git repository." }),
       file_path: Type.String({ description: "File path relative to the repo root." }),

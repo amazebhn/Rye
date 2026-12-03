@@ -154,6 +154,12 @@ const ContextSchema = z.object({
   auto_knowledge: z.boolean().default(true),
   // Embedding similarity (0-1) that is enough on its own for a note to be shown. Depends on the embedding model.
   knowledge_min_similarity: z.number().min(0).max(1).default(0.5),
+  // The investigation log's tools (history_search/read/query), loaded with SQL, code and AWS work. Off to
+  // compare investigations without it (docs/design/investigations.md, phase 0).
+  investigation_log: z.boolean().default(true),
+  // The knowledge map's SQL half (relations.db): tables, keys and joins learned from the SQL tools, attached to
+  // their results, and find_tables_tool. Off to compare without it (investigations.md, phase 1).
+  knowledge_map: z.boolean().default(true),
 });
 
 const AttachmentsSchema = z.object({
@@ -490,6 +496,8 @@ function applyEnvOverrides(raw: Record<string, unknown>): Record<string, unknown
   // Context
   maybe(num("RYE_CONTEXT_MEMORY_BUDGET_TOKENS"), ["context", "memory_budget_tokens"]);
   maybe(bool("RYE_CONTEXT_AUTO_KNOWLEDGE"), ["context", "auto_knowledge"]);
+  maybe(bool("RYE_CONTEXT_INVESTIGATION_LOG"), ["context", "investigation_log"]);
+  maybe(bool("RYE_CONTEXT_KNOWLEDGE_MAP"), ["context", "knowledge_map"]);
   maybe(num("RYE_CONTEXT_KNOWLEDGE_MIN_SIMILARITY"), ["context", "knowledge_min_similarity"]);
 
   // Speech

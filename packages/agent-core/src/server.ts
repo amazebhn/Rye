@@ -83,7 +83,8 @@ import { CORE_GROUP, getToolGroups, LOAD_TOOLS_TOOL_NAME } from "./tools/groups.
 import { groupTitle, toolTitle } from "./tools/titles.js";
 import { toolGroupReport } from "./tools/availability.js";
 import { discoverRepos } from "./tools/code-search.js";
-import { getSettings, settingsForEnv, settings, CONFIG_FILE, getEffectiveSettings, getActiveEnv, setActiveEnv, setRuntimeModel, MODEL_TIERS, MODEL_SETTINGS_FILE, ModelOverridesSchema, readModelOverrides, writeModelOverrides } from "./config.js";
+import { enableKnowledgeMap } from "./relations/attach.js";
+import { DATA_DIR, getSettings, settingsForEnv, settings, CONFIG_FILE, getEffectiveSettings, getActiveEnv, setActiveEnv, setRuntimeModel, MODEL_TIERS, MODEL_SETTINGS_FILE, ModelOverridesSchema, readModelOverrides, writeModelOverrides } from "./config.js";
 import type { LlmProvider, ModelOverrides } from "./config.js";
 import { CLEF_MODELS, clefTarget, ollamaDecisionModelsOrEmpty, resolveDecisionModelId, warmOllamaDecisionModel } from "./decision/index.js";
 import { listOllamaModels, probeEmbeddingModel, sameModel } from "./embeddings/models.js";
@@ -122,6 +123,10 @@ setAgentStore(agentStore);
 // Shared chat history store instance
 const chatStore = new ChatStore();
 setChatStore(chatStore);
+
+// The knowledge map (relations.db): tables, keys and joins learned from the SQL tools. Only the server turns it
+// on, so tests and scripts calling the SQL tools never write to the data directory.
+enableKnowledgeMap(DATA_DIR);
 const chatFolderStore = new ChatFolderStore();
 
 // Files attached to messages. Images are described by a local vision model in the background, and those

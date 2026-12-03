@@ -26,6 +26,7 @@ export const TOOL_TITLES: Record<string, string> = {
   sql_query_tool: "Run SQL query",
   sql_schema_tool: "Inspect database schema",
   sql_list_databases_tool: "List databases",
+  find_tables_tool: "Find tables",
   // AWS
   cloudwatch_list_log_groups_tool: "List CloudWatch log groups",
   cloudwatch_search_tool: "Search CloudWatch logs",
@@ -50,12 +51,16 @@ export const TOOL_TITLES: Record<string, string> = {
   symbol_search_tool: "Find a symbol",
   stack_trace_tool: "Trace a stack trace",
   file_search_tool: "Find a file",
+  read_code_tool: "Read code",
   log_to_source_tool: "Find a log line's source",
   // Stored results, chats, attachments
   result_query_tool: "Query a stored result",
   result_aggregate_tool: "Summarise a stored result",
   search_chats_tool: "Search past chats",
   read_chat_tool: "Read a past chat",
+  history_search_tool: "Search earlier tool calls",
+  history_read_tool: "Read an earlier tool call",
+  history_query_tool: "Query earlier tool calls",
   read_attachment_tool: "Read an attachment",
   // Authoring
   save_sop_tool: "Save an SOP",
@@ -65,6 +70,7 @@ export const TOOL_TITLES: Record<string, string> = {
   read_agent_tool: "Read an agent",
   write_artifact_tool: "Write a file",
   read_artifact_tool: "Read a file",
+  guide_tool: "Read a guide",
   // Custom tools and admin
   propose_tool_tool: "Propose a custom tool",
   install_tool_tool: "Install a custom tool",
@@ -115,6 +121,7 @@ export const GROUP_TITLES: Record<string, string> = {
   code_search: "Code search",
   results: "Stored results",
   chats: "Past chats",
+  history: "Investigation history",
   attachments: "Attachments",
   sop_authoring: "SOP authoring",
   skills: "Skills",

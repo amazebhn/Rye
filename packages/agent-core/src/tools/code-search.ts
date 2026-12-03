@@ -8,6 +8,7 @@ import { Type } from "typebox";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, basename, extname } from "node:path";
 import { settings } from "../config.js";
+import { readTextFile, resolveInside } from "../skill/fs-safe.js";
 
 // ---------------------------------------------------------------------------
 // Repo discovery
@@ -638,4 +639,109 @@ export const codeSearchTools: Tool[] = [
       file_glob: Type.Optional(Type.String()),
     }),
   },
+  {
+    name: "read_code_tool",
+    description:
+      "Read a file, or a range of its lines, from a local repository, with line numbers. A search hit shows only a few lines round the match: " +
+      "read the function, class or config block it sits in before reasoning about what the code does. Use the repo name and path exactly as search results print them " +
+      "('[repo] path/to/file.ts:120'). Without a range you get the first 400 lines and the file's length; ask for the lines you need rather than whole large files.",
+    parameters: Type.Object({
+      path: Type.String({ description: "File path relative to the repo root, as search results print it, e.g. 'src/orders/refund.ts'. A trailing ':120' is read as around_line." }),
+      repo_name: Type.Optional(Type.String({ description: "The repo the file is in (the name in brackets in search results). Needed when several repos have that path." })),
+      start_line: Type.Optional(Type.Integer({ minimum: 1, description: "First line to return." })),
+      end_line: Type.Optional(Type.Integer({ minimum: 1, description: "Last line to return (at most 800 lines per call)." })),
+      around_line: Type.Optional(Type.Integer({ minimum: 1, description: "Instead of a range: return about 120 lines centred on this one." })),
+    }),
+  },
 ];
+
+// ---------------------------------------------------------------------------
+// Reading a file
+// ---------------------------------------------------------------------------
+
+const READ_DEFAULT_LINES = 400;
+const READ_MAX_LINES = 800;
+const READ_AROUND = 60;
+const READ_MAX_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Files that are secrets rather than code. A search could already surface a line of one; reading one whole is
+ * refused, since the model (and a hosted provider behind it) never needs it to explain the code.
+ */
+const SECRET_FILE_RE = /(^|\/)(\.env(\..*)?|\.npmrc|\.netrc|\.pgpass|id_(rsa|dsa|ecdsa|ed25519)[^/]*|[^/]*\.(pem|key|p12|pfx|keystore|jks)|credentials(\.[^/]*)?|secrets?\.[^/]*)$/i;
+
+/**
+ * A file or a range of its lines from one of the configured repos, numbered like search context. The chat
+ * agent had no way to read code beyond the ten lines round a search hit, so it reasoned about functions it
+ * had seen a corner of. The path can't leave the repo (resolveInside: no absolute paths, no "..", no symlink
+ * out), binary files and files that hold secrets are refused.
+ */
+export function readCode(args: { path: string; repo_name?: string; start_line?: number; end_line?: number; around_line?: number }): string {
+  let rel = String(args.path ?? "").trim().replace(/^\[[^\]]+\]\s*/, "");
+  const bracketed = /^\[([^\]]+)\]/.exec(String(args.path ?? "").trim())?.[1];
+  // "src/a.ts:120", as a search result prints it.
+  const suffix = /:(\d+)(?::\d+)?$/.exec(rel);
+  if (suffix) rel = rel.slice(0, suffix.index);
+  const around = args.around_line ?? (suffix && args.start_line === undefined ? Number(suffix[1]) : undefined);
+  if (!rel) return "Say which file: its path relative to the repo root.";
+
+  const repoName = args.repo_name ?? bracketed;
+  const repos = resolveRepos(repoName);
+  if (repos.length === 0) return `No repositories found${repoName ? ` matching '${repoName}'` : ""}. Run list_repos_tool to see available repos.`;
+  if (SECRET_FILE_RE.test(rel)) return `'${rel}' looks like a credentials or secrets file, which this tool does not read. Its contents aren't needed to explain the code; ask the user if a value matters.`;
+
+  const found: Array<{ repo: RepoInfo; real: string; rel: string }> = [];
+  let refusal = "";
+  for (const repo of repos) {
+    try {
+      found.push({ repo, ...resolveInside(repo.path, rel) });
+    } catch (err) {
+      // "Not found" in one repo is expected when several are searched; anything else is about the path itself.
+      const message = err instanceof Error ? err.message.replace(/skill folder/g, "repository") : String(err);
+      if (!/not found/i.test(message)) refusal = message;
+    }
+  }
+  if (found.length === 0) {
+    return refusal
+      ? `Can't read '${rel}': ${refusal}`
+      : `No file '${rel}' in ${repoName ? `repo '${repoName}'` : `${repos.length} repo(s)`}. Paths are relative to the repo root; use file_search_tool to find it.`;
+  }
+  if (found.length > 1) {
+    return `'${rel}' exists in several repos: ${found.map((f) => f.repo.name).join(", ")}. Call again with repo_name.`;
+  }
+
+  const { repo, real } = found[0];
+  let text: string;
+  try {
+    const read = readTextFile(real, READ_MAX_BYTES);
+    if (read.truncated) return `'${rel}' is ${read.size.toLocaleString("en-US")} bytes, too large to read here. Search inside it with code_search_tool (file_glob) instead.`;
+    text = read.content;
+  } catch (err) {
+    return `Can't read '${rel}': ${err instanceof Error ? err.message : String(err)}`;
+  }
+
+  const lines = text.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  const total = lines.length;
+  if (total === 0) return `[${repo.name}] ${found[0].rel} is empty.`;
+
+  let start: number;
+  let end: number;
+  if (around !== undefined) {
+    start = Math.max(1, around - READ_AROUND);
+    end = Math.min(total, around + READ_AROUND);
+  } else {
+    start = Math.max(1, Math.floor(args.start_line ?? 1));
+    end = Math.min(total, Math.floor(args.end_line ?? start + READ_DEFAULT_LINES - 1));
+  }
+  if (start > total) return `[${repo.name}] ${found[0].rel} has ${total.toLocaleString("en-US")} lines; there is no line ${start}.`;
+  if (end < start) end = start;
+  const clipped = end - start + 1 > READ_MAX_LINES;
+  if (clipped) end = start + READ_MAX_LINES - 1;
+
+  const body = lines.slice(start - 1, end).map((line, i) => `  ${start + i}: ${line}`).join("\n");
+  const whole = start === 1 && end === total;
+  const header = `[${repo.name}] ${found[0].rel} — ${whole ? `all ${total.toLocaleString("en-US")} lines` : `lines ${start}–${end} of ${total.toLocaleString("en-US")}`}`;
+  const more = end < total ? `\n(${(total - end).toLocaleString("en-US")} more lines — call again with start_line=${end + 1}${clipped ? `; a call returns at most ${READ_MAX_LINES} lines` : ""})` : "";
+  return `${header}\n${body}${more}`;
+}

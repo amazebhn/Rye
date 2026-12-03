@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { expandHtmlKit, REPORT_CSS, themeScript, usesHtmlKit } from "../src/artifacts/html-kit.js";
 import { artifactTools, WRITE_ARTIFACT_TOOL_NAME } from "../src/tools/artifacts.js";
+import { guideTools, readGuide } from "../src/tools/guides.js";
 
 // A stand-in for the library, with the "$&" a string replacement would mangle.
 const lib = () => `window.Chart=function(){/* "$&" $1 */};`;
@@ -88,8 +89,20 @@ describe("the report kit for HTML files", () => {
     expect(themeScript(`dark");alert(1);//`)).toBe("");
   });
 
-  test("the tool's description names the tags and classes the kit actually has", () => {
-    const description = artifactTools.find((t) => t.name === WRITE_ARTIFACT_TOOL_NAME)!.description;
+  test("the file tool's description is short and points at the guide; a page without the kit gets a nudge", () => {
+    // The guide was a thousand tokens in this description, paid on every call with the file tools loaded.
+    const tool = artifactTools.find((t) => t.name === WRITE_ARTIFACT_TOOL_NAME)!;
+    expect(tool.description).toContain(`guide_tool("html-report")`);
+    expect(tool.description).not.toContain(".kpi-label");
+    expect(JSON.stringify(tool).length).toBeLessThan(2_000);
+    expect(readGuide({ name: "nope" })).toContain("Guides: html-report");
+    expect(guideTools[0].description).toContain("html-report");
+  });
+
+  test("the guide names the tags and classes the kit actually has", () => {
+    const description = readGuide({ name: "html-report" });
+    // Its own skeleton page is built on the kit.
+    expect(usesHtmlKit(description)).toBe(true);
     expect(description).toContain(`href="rye:report.css"`);
     expect(description).toContain(`src="rye:chart.js"`);
     expect(description).toContain(`<i data-icon="trending-up"></i>`);

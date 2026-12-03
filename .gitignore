@@ -61,3 +61,6 @@ sessions/
 apps/web/assets/fonts/
 
 TODO.md
+# Investigation benchmark reports and code snapshots (packages/agent-core/bench/investigation)
+packages/agent-core/bench/results/
+packages/agent-core/bench/.snapshots/

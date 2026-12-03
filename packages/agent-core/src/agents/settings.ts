@@ -17,6 +17,18 @@ export const AgentCollaborationSettingsSchema = z.object({
   allowAgentReplies: z.boolean().default(false),
   /** Controls max agent-to-agent hops and relevance sensitivity. */
   chattiness: z.enum(AGENT_CHATTINESS_LEVELS).default("low"),
+  /**
+   * Subagents: separate model calls the agent can hand a bounded job to, which return only their findings.
+   * Off removes the tools (the agent can't delegate at all).
+   */
+  subagents: z.boolean().default(true),
+  /**
+   * Adds one line to the system prompt telling the agent to prefer subagents for work with independent
+   * parts (`subagentReminder`). Without it they are still offered; the model just isn't nudged. On by
+   * default because the base prompt always carried such a line before these settings existed. (The user
+   * named it "prefer"; it was briefly "encourage".)
+   */
+  preferSubagents: z.boolean().default(true),
 });
 
 export type AgentCollaborationSettings = z.infer<typeof AgentCollaborationSettingsSchema>;
@@ -25,7 +37,22 @@ export const DEFAULT_AGENT_SETTINGS: AgentCollaborationSettings = {
   autoRoute: false,
   allowAgentReplies: false,
   chattiness: "low",
+  subagents: true,
+  preferSubagents: true,
 };
+
+/**
+ * The one line about subagents in the system prompt: only while they are on and the user wants them
+ * preferred. Everything else about a subagent (its instructions, its tools) lives in the subagent's own
+ * prompt, so adding kinds of subagent adds nothing here.
+ */
+export function subagentReminder(settings: Pick<AgentCollaborationSettings, "subagents" | "preferSubagents">): string {
+  if (!settings.subagents || !settings.preferSubagents) return "";
+  return (
+    "**Subagents:** when a task has several independent angles (e.g. logs AND service health AND the database), prefer spawn_subagents_tool: " +
+    "it runs up to 3 investigations in parallel, and each returns only its findings, which keeps their raw output out of your context."
+  );
+}
 
 const SETTINGS_FILE = join(DATA_DIR, "agent-settings.json");
 

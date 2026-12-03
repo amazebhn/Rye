@@ -20,34 +20,20 @@ import {
   type ArtifactVersion,
 } from "../artifacts/store.js";
 import { getResult, type StoredResult } from "../results/store.js";
+import { usesHtmlKit } from "../artifacts/html-kit.js";
 
 export const WRITE_ARTIFACT_TOOL_NAME = "write_artifact_tool";
 export const READ_ARTIFACT_TOOL_NAME = "read_artifact_tool";
 const READ_MAX_CHARS = 100_000;
 
 /**
- * How to make an HTML file look good: the report kit (artifacts/html-kit.ts) and the few layout and chart rules
- * that matter. Kept to what changes the result; change it together with the kit.
+ * Said after an HTML page is saved that doesn't use the report kit: the model didn't read the guide first
+ * (tools/guides.ts, "html-report"), where the kit and the layout rules live so they aren't in this tool's
+ * description on every call. Short, since the page is already written; it matters for the next version.
  */
-const HTML_KIT_GUIDE =
-  "HTML pages: build on Rye's report kit instead of styling from nothing. " +
-  'Put <link rel="stylesheet" href="rye:report.css"> in <head> (Rye inlines it). It styles plain h1–h3, p, lists, tables and code ' +
-  "in the app's light and dark themes, as a document built from rules and space rather than boxes, and gives these classes: " +
-  ".lede (one-line summary under the h1); .kpis (one ruled strip of 3–5 .kpi, each holding .kpi-label, .kpi-value and an optional .kpi-delta); " +
-  ".chart (holds only one <canvas>, no frame); .grid (side-by-side columns, e.g. two charts each under its own h3); .badge; " +
-  ".callout (a ruled note: start it with <strong>a few words.</strong>); .card (a plain bordered box, only when something must be set apart); " +
-  "th.num / td.num (right-aligned numbers); .muted; <footer> for sources and caveats. " +
-  "Add good, warn or bad to .kpi-delta, .badge or .callout when the value means that. " +
-  "Colours are variables (--bg --surface --border --fg --muted --accent --good --warn --bad, series --c1 to --c8): use them, never hard-coded " +
-  "colours, so the page also works in dark mode. " +
-  'Icons: <i data-icon="trending-up"></i> draws that Lucide icon at the text\'s size and colour (class good, warn or bad colours it); ' +
-  "use one where it helps reading, e.g. in a .kpi-label or opening a .callout, never as decoration or bullets, and no emoji. " +
-  'For charts add <script src="rye:chart.js"></script> (Chart.js 4, inlined by Rye and already themed: font, grid, tooltips and series colours), ' +
-  'then new Chart(canvas, {type, data, options}); leave dataset colours unset unless a colour carries meaning (then use rye.palette.good / .warn / .bad). ' +
-  "Shape a report as: h1 and .lede stating the conclusion, the .kpis strip, then sections that each open with what the chart or table shows. " +
-  "One idea per chart; bars for comparing categories, lines for change over time; at most 8 series; no pie beyond 5 slices; never two y-axes; " +
-  "name units in titles or axis labels. Keep tables to about 30 rows and export the rest as csv. " +
-  "Add no styling of your own for looks: no rounded cards, coloured side stripes, gradients, shadows or entrance animations. ";
+const HTML_KIT_TIP =
+  ' Note: this page doesn\'t use Rye\'s report kit, so it won\'t match the app\'s theme, and charts or icons loaded from a CDN are blocked. ' +
+  'Before the next version, call guide_tool("html-report").';
 
 export const artifactTools: Tool[] = [
   {
@@ -57,10 +43,9 @@ export const artifactTools: Tool[] = [
       "Use it when the user asks for a document/file/export, or when the output is long enough that they will want to keep or share it. " +
       "Write the complete file in one call. Calling again with the same name and format saves a new version (older versions are kept for 7 days). " +
       "Formats: md (Markdown), csv, txt, json, docx (Word — write Markdown in content; it is converted on download), " +
-      "html (a single self-contained page the user can preview and open in the browser, e.g. a visual report or dashboard; " +
-      "inline all CSS, JS and data; images may be https URLs or data: URLs, but other external URLs, CDNs and network requests are blocked; " +
-      'the page font defaults to the variable sans "Allo" (weights 100–900), so leave font-family unset unless you need monospace). ' +
-      HTML_KIT_GUIDE +
+      "html (a single self-contained page the user can preview and open in the browser, e.g. a visual report or dashboard: " +
+      'before writing your first one in a conversation, call guide_tool("html-report") for the styles, charts and icons a page must build on; ' +
+      "CDNs and other network requests are blocked). " +
       "For a CSV of a stored result (res_…), pass result_id instead of content so the rows don't pass through the conversation. " +
       "The user sees a card for the file under your reply, so don't paste the content again — summarise it in a sentence or two.",
     parameters: Type.Object({
@@ -175,7 +160,9 @@ export function writeArtifact(args: Record<string, unknown>, sessionId: string |
     const revised = version.version > 1 ? ` (version ${version.version}; previous versions kept for 7 days)` : "";
     return (
       `Saved ${filename}${revised}, ${formatSize(version.size)}. ` +
-      `The user has a preview/download card for it under your reply.\n[rye:artifact:${artifact.id}:v${version.version}]`
+      `The user has a preview/download card for it under your reply.` +
+      (format === "html" && !usesHtmlKit(body) ? HTML_KIT_TIP : "") +
+      `\n[rye:artifact:${artifact.id}:v${version.version}]`
     );
   } catch (err) {
     if (err instanceof ArtifactError) return `Error: ${err.message}`;

@@ -6,24 +6,33 @@
 import type { Tool } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 
-import { codeSearchTools, listRepos, codeSearch, symbolSearch, stackTraceTool, logToSource, fileSearch } from "./code-search.js";
+import { codeSearchTools, listRepos, codeSearch, symbolSearch, stackTraceTool, logToSource, fileSearch, readCode } from "./code-search.js";
 import { awsTools, cloudwatchSearch, cloudwatchListLogGroups, rdsListInstances, ecsListClusters, ecsListServices, ecsDescribeService, ecsListTasks, ec2ListInstances, albListLoadBalancers, albTargetHealth, s3ListBuckets, s3ListObjects, s3ReadObject } from "./aws.js";
 import {
+  FIND_TABLES_TOOL,
   SQL_LIST_DATABASES_TOOL,
   SQL_QUERY_TOOL,
   SQL_SCHEMA_TOOL,
+  findTables,
   legacyMysqlConnection,
   sqlListDatabases,
   sqlQuery,
   sqlSchema,
   sqlTools,
 } from "./sql.js";
+import { knowledgeMap } from "../relations/attach.js";
+
+/** What the knowledge map keeps with a recorded query: whose call it was and what the user had asked. */
+const callInfo = (context: ToolExecutionContext) => ({ sessionId: context.sessionId, callId: context.callId, asked: context.asked });
 import { jiraTools, jiraTicket } from "./jira.js";
 import { gitTools, gitLog, gitBlame } from "./git.js";
 import { memoryTools, rememberFact, forgetFact, listMemories } from "./memory.js";
 import { knowledgeTools, searchKnowledge, getKnowledge, saveKnowledge, deleteKnowledge } from "./knowledge.js";
 import { agentTools, listAgentsTool, readAgentTool, saveAgentTool } from "./agents.js";
 import { subagentTools, spawnSubagents } from "./subagent.js";
+import { readAgentSettings } from "../agents/settings.js";
+
+const SUBAGENT_TOOL_NAMES = new Set(subagentTools.map((t) => t.name));
 import { askUserTools, ASK_USER_TOOL_NAME, askUserFallback } from "./ask-user.js";
 import {
   customToolManagerTools,
@@ -41,7 +50,9 @@ import type { AgentStore } from "../agents/store.js";
 import type { SOPStore } from "../sop/store.js";
 import type { SkillStore } from "../skill/store.js";
 import { upsertPricing, readPricing } from "../usage/pricing.js";
-import { queryResult, aggregateResult, storeOrInlineText } from "../results/query.js";
+import { queryResult, aggregateResult } from "../results/query.js";
+import { saveTextResult } from "../results/store.js";
+import { capToolResult, DEFAULT_RESULT_CHARS } from "../agent/tool-output.js";
 import type { Filter, Sort, AggregateOp } from "../results/query.js";
 import { getMcpToolDefs, isMcpTool, callMcpTool } from "../mcp/client.js";
 import { ADD_MCP_SERVER_TOOL_NAME, mcpManagerTools } from "./mcp-manager.js";
@@ -49,9 +60,14 @@ import { getSettings, getActiveEnv } from "../config.js";
 import { getRunContext } from "../run-context.js";
 import { skillTools, loadSkill, saveSkill, readSkillFile } from "./skills.js";
 import { artifactTools, writeArtifact, readArtifact, WRITE_ARTIFACT_TOOL_NAME, READ_ARTIFACT_TOOL_NAME } from "./artifacts.js";
+import { guideTools, readGuide, GUIDE_TOOL_NAME } from "./guides.js";
 import { RUN_SKILL_SCRIPT_TOOL_NAME, runSkillScriptTool } from "../skill/runner.js";
 import type { ScriptApprovalToken } from "../skill/script-approval.js";
 import { chatTools, readChatForAgent, searchChatsForAgent } from "./chats.js";
+import { historyTools, historySearch, historyRead, historyQuery, HISTORY_TOOL_NAMES } from "./history.js";
+
+const HISTORY_TOOL_SET: ReadonlySet<string> = new Set(HISTORY_TOOL_NAMES);
+import { setHistoryChatInfo } from "../history/log.js";
 import type { ChatStore } from "../chat/store.js";
 import { attachmentTools, readAttachmentForAgent } from "./attachments.js";
 import { CODE_TOOL_NAMES, START_CODE_SESSION_TOOL_NAME, codeSessionStatusForAgent, codeTools, codeToolsEnabled } from "./code.js";
@@ -65,6 +81,11 @@ export function setAttachmentStore(store: AttachmentStore) {
 let _chatStore: ChatStore | undefined;
 export function setChatStore(store: ChatStore) {
   _chatStore = store;
+  // The investigation log names each session by its chat's title.
+  setHistoryChatInfo((sessionId) => {
+    const chat = store.getBySession(sessionId);
+    return chat ? { chatId: chat.id, title: chat.title } : null;
+  });
 }
 
 let _memoryStore: MemoryStore | undefined;
@@ -114,13 +135,6 @@ const CACHE_TTL: Record<string, number> = {
   list_repos_tool:    7 * 24 * 60 * 60 * 1000,  // 7 days — static config
 };
 
-// Tools whose output is bulk text worth storing by reference when it gets big.
-const STORE_LARGE_TEXT = new Set([
-  "cloudwatch_search_tool",
-  "code_search_tool",
-  "file_search_tool",
-]);
-
 function cacheKey(name: string, args: Record<string, unknown>): string {
   // Cached results (e.g. MySQL schema) differ per environment.
   return `${getActiveEnv() ?? "default"}:${name}:${JSON.stringify(args)}`;
@@ -157,7 +171,9 @@ const STATIC_TOOLS: Tool[] = [
   ...mcpManagerTools,
   ...skillTools,
   ...artifactTools,
+  ...guideTools,
   ...chatTools,
+  ...historyTools,
   ...attachmentTools,
   ...codeTools,
   {
@@ -290,7 +306,23 @@ const STATIC_TOOLS: Tool[] = [
 // Called by the agent loop on each run so newly-installed tools are visible.
 export function getTools(): Tool[] {
   // The code-session tools exist only while [code] allows a repo, so nothing changes for anyone else.
-  const builtIn = codeToolsEnabled() ? STATIC_TOOLS : STATIC_TOOLS.filter((t) => !CODE_TOOL_NAMES.has(t.name));
+  const code = codeToolsEnabled();
+  // Subagents are a setting (Settings → Agents): off, the tools aren't offered at all.
+  const subagents = readAgentSettings().subagents;
+  // The investigation log can be switched off ([context] investigation_log), e.g. to compare without it.
+  const history = getSettings().context.investigation_log;
+  // find_tables_tool searches the knowledge map's catalog: only offered while the map is on.
+  const map = knowledgeMap() !== null;
+  const builtIn =
+    code && subagents && history && map
+      ? STATIC_TOOLS
+      : STATIC_TOOLS.filter(
+          (t) =>
+            (code || !CODE_TOOL_NAMES.has(t.name)) &&
+            (subagents || !SUBAGENT_TOOL_NAMES.has(t.name)) &&
+            (history || !HISTORY_TOOL_SET.has(t.name)) &&
+            (map || t.name !== FIND_TABLES_TOOL),
+        );
   return [...builtIn, ...getCustomToolDefs(), ...getMcpToolDefs()];
 }
 
@@ -315,6 +347,44 @@ export interface ToolExecutionContext {
   sessionId?: string;
   /** Minted by the agent loop from a user approval; run_skill_script_tool refuses without it. */
   scriptApproval?: ScriptApprovalToken;
+  /** How many characters one result may take (agent/tool-output.ts `resultCharLimit` for the model in use). */
+  maxResultChars?: number;
+  /** The tool call's id, so what is learned from it can point back to it in the investigation log. */
+  callId?: string;
+  /** The user's message this turn, kept with the tables a query read (the knowledge map). */
+  asked?: string;
+}
+
+/**
+ * Tools whose output is never shortened here: they already return one requested part of something stored
+ * (a page of a result, a file read back to revise, an attachment's range, a skill's instructions), so cutting
+ * that and storing it again would only add a step.
+ */
+const NEVER_SHORTENED = new Set([
+  "result_query_tool",
+  "result_aggregate_tool",
+  READ_ARTIFACT_TOOL_NAME,
+  "read_attachment_tool",
+  "load_skill_tool",
+  "read_skill_file_tool",
+  // A guide is instructions: half of one is worse than none.
+  GUIDE_TOOL_NAME,
+]);
+
+/**
+ * A tool's output as the model gets it: whole when it fits the model's room for one result, else its beginning
+ * and end around a note naming the missing lines, with the whole output kept as a stored text result the result
+ * tools can page and search (agent/tool-output.ts). Any tool, MCP and custom ones included. Kept only for a
+ * real chat (a session id), so nothing is written for a tool run outside one.
+ */
+function fitResult(name: string, args: Record<string, unknown>, result: string, context: ToolExecutionContext): string {
+  if (NEVER_SHORTENED.has(name)) return result;
+  const sessionId = context.sessionId;
+  return capToolResult(
+    result,
+    context.maxResultChars ?? DEFAULT_RESULT_CHARS,
+    sessionId ? (text) => saveTextResult(name, JSON.stringify(args), text, sessionId).id : undefined,
+  );
 }
 
 /** Drain and return all pending draft events (called by agent loop after each tool call). */
@@ -345,7 +415,7 @@ export async function executeTool(
   const ttl = CACHE_TTL[name];
   if (ttl !== undefined) {
     const cached = cacheGet(name, args);
-    if (cached !== undefined) return cached;
+    if (cached !== undefined) return fitResult(name, args, cached, context);
   }
 
   let result: string;
@@ -365,8 +435,12 @@ export async function executeTool(
       break;
     case "log_to_source_tool":
       result = await logToSource(args as Parameters<typeof logToSource>[0]);
-      break;    case "file_search_tool":
+      break;
+    case "file_search_tool":
       result = fileSearch(args as Parameters<typeof fileSearch>[0]);
+      break;
+    case "read_code_tool":
+      result = readCode(args as Parameters<typeof readCode>[0]);
       break;
     // AWS
     case "cloudwatch_list_log_groups_tool":
@@ -411,10 +485,13 @@ export async function executeTool(
 
     // SQL databases (MySQL and PostgreSQL)
     case SQL_QUERY_TOOL:
-      result = await sqlQuery(args as Parameters<typeof sqlQuery>[0], context.sessionId);
+      result = await sqlQuery(args as Parameters<typeof sqlQuery>[0], context.sessionId, undefined, undefined, callInfo(context));
       break;
     case SQL_SCHEMA_TOOL:
-      result = await sqlSchema(args as Parameters<typeof sqlSchema>[0]);
+      result = await sqlSchema(args as Parameters<typeof sqlSchema>[0], undefined, callInfo(context));
+      break;
+    case FIND_TABLES_TOOL:
+      result = await findTables(args as Parameters<typeof findTables>[0], undefined, callInfo(context));
       break;
     case SQL_LIST_DATABASES_TOOL:
       result = await sqlListDatabases(args as Parameters<typeof sqlListDatabases>[0]);
@@ -459,6 +536,15 @@ export async function executeTool(
       break;
 
     // Earlier conversations
+    case "history_search_tool":
+      result = historySearch(args as Parameters<typeof historySearch>[0], context.sessionId);
+      break;
+    case "history_read_tool":
+      result = historyRead(args as Parameters<typeof historyRead>[0], context.sessionId);
+      break;
+    case "history_query_tool":
+      result = historyQuery(args as Parameters<typeof historyQuery>[0]);
+      break;
     case "search_chats_tool":
       if (!_chatStore) return "Conversation history is not available.";
       result = await searchChatsForAgent(_chatStore, args as { query: string; limit?: number }, context.sessionId);
@@ -649,6 +735,9 @@ export async function executeTool(
     case READ_ARTIFACT_TOOL_NAME:
       result = readArtifact(args, context.sessionId);
       break;
+    case GUIDE_TOOL_NAME:
+      result = readGuide(args as { name?: string });
+      break;
 
     // Environment switcher — scoped to the current run, never the global default.
     case "switch_env_tool": {
@@ -709,13 +798,8 @@ export async function executeTool(
       return `Unknown tool: ${name}`;
   }
 
-  // Bulk text output is kept server-side so it costs context once, not on
-  // every subsequent LLM call in the session.
-  if (STORE_LARGE_TEXT.has(name)) {
-    result = storeOrInlineText(name, JSON.stringify(args), result, context.sessionId);
-  }
-
   // A failure is never cached: a wrong password fixed in config must not keep "failing" for a day.
+  // What is cached is the tool's whole output; fitting it to the model happens per call (below).
   if (ttl !== undefined && !/^(Error:|[^\n]{0,120}\berror:)/i.test(result)) cacheSet(name, args, result, ttl);
-  return result;
+  return fitResult(name, args, result, context);
 }

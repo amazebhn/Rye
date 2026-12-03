@@ -20,6 +20,8 @@ const UpdateSettingsSchema = z.object({
   autoRoute: z.boolean().optional(),
   allowAgentReplies: z.boolean().optional(),
   chattiness: z.enum(AGENT_CHATTINESS_LEVELS).optional(),
+  subagents: z.boolean().optional(),
+  preferSubagents: z.boolean().optional(),
 });
 
 const AvatarSchema = z.object({

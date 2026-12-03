@@ -43,6 +43,7 @@ import {
   resolveGroupNames,
   toolsForExactGroups,
   toolsForGroups,
+  withCompanions,
 } from "../tools/groups.js";
 import { LEGACY_MYSQL_NAME, describeConnections, listConnections } from "../db/connections.js";
 import { ASK_USER_TOOL_NAME, normalizeAskUserArgs } from "../tools/ask-user.js";
@@ -50,6 +51,7 @@ import { installDecisionToolGroupSelector } from "../decision/tool-groups.js";
 import { runSubagents } from "./subagent.js";
 import { toolLimitMessage } from "./continue.js";
 import { OLD_TOOL_RESULT_MAX_CHARS, shrinkOldToolResults } from "./trim.js";
+import { historyResultBudget, resultCharLimit } from "./tool-output.js";
 import type { SOPStore } from "../sop/store.js";
 import type { SkillStore } from "../skill/store.js";
 import { MemoryStore } from "../memory/store.js";
@@ -65,6 +67,7 @@ import {
   stripTurnContext,
 } from "./turn-context.js";
 import type { AgentDefinition } from "../agents/store.js";
+import { readAgentSettings, subagentReminder } from "../agents/settings.js";
 import { readUserProfile, userPromptLine } from "../profile/store.js";
 import { UsageStore } from "../usage/store.js";
 import { estimateCost } from "../usage/pricing.js";
@@ -172,13 +175,12 @@ You have access to tools — use them to gather evidence before answering. When 
    - Use **prompt_type='text'** for open-ended clarification
    - Ask ONE question. Put what you found so far in your message text before the call; the \`question\` field holds only the question.
    - After calling ask_user_tool, stop — you will receive the answer as a follow-up message. Do not call any other tools in the same turn.
-2. **For complex incidents with multiple independent angles** (e.g. check logs AND check ECS AND check DB), use **spawn_subagents_tool** to run up to 3 parallel investigations simultaneously. Each subagent is self-contained and has all tools.
-3. Use tools sequentially when tasks depend on each other's results.
-4. When given a stack trace, use stack_trace_tool immediately to locate the relevant source (code_search group)
-5. When given a log line, use log_to_source_tool to find its origin (code_search group)
-6. State your hypotheses and reasoning as you go — but clearly label them as hypotheses, not conclusions
-7. Summarize your findings and recommend next steps — only after tool results support them
-8. **Build durable memory**: when you discover stable system knowledge (service architectures, table relationships, deployment topologies, recurring quirks), save it with **save_knowledge_tool** so future chats don't have to re-investigate from scratch. For short always-on facts, acronyms, or custom domain terms, use **remember_tool**.
+2. Use tools sequentially when tasks depend on each other's results.
+3. When given a stack trace, use stack_trace_tool immediately to locate the relevant source (code_search group)
+4. When given a log line, use log_to_source_tool to find its origin (code_search group)
+5. State your hypotheses and reasoning as you go — but clearly label them as hypotheses, not conclusions
+6. Summarize your findings and recommend next steps — only after tool results support them
+7. **Build durable memory**: when you discover stable system knowledge (service architectures, table relationships, deployment topologies, recurring quirks), save it with **save_knowledge_tool** so future chats don't have to re-investigate from scratch. For short always-on facts, acronyms, or custom domain terms, use **remember_tool**.
 
 **IMPORTANT — reasoning discipline:**
 Before EVERY tool call you MUST write at least one sentence explaining:
@@ -187,8 +189,9 @@ Before EVERY tool call you MUST write at least one sentence explaining:
 This reasoning must appear as plain text BEFORE the tool call, not after. Do not call tools silently.
 
 **IMPORTANT — stored results:**
-Large tool output (big SQL results, log dumps, search hits) is stored server-side and returned to you as a reference: a row count, the column list, a short preview, and an id like \`res_a1b2c3d4\`. The user already sees the full table in the UI — you do not need to reprint it.
+A big SQL result is stored server-side and returned to you as a reference: a row count, the column list, its first rows, and an id like \`res_a1b2c3d4\`. The user already sees the full table in the UI — you do not need to reprint it. Any other tool output too long for one result (search hits, a log, a file, a history) comes back with its beginning and its end, and a note in the gap naming the lines left out and the id the whole output is stored under.
 - Do NOT ask the user to re-run the query to see more, and do not assume the preview is all the data.
+- A note like "[… lines 181–1,420 of 1,455 left out here …]" means exactly that: you have not seen those lines. If the answer could depend on them, read them (result_query_tool with the offset the note gives, or a \`contains\` filter on the \`line\` column) or narrow the original call. Never describe or count output you did not see.
 - The result tools (results group) load automatically once a stored result appears.
 - **Match the tool to what was actually asked.** If the user wants to SEE records — "show me", "what are they", "list them", "which ones" — call **result_query_tool** and show the rows. Do NOT answer a request for records with a count.
 - Use **result_aggregate_tool** only when the question is genuinely quantitative: "how many", "what's the total", "what's the average", "what's the breakdown by X".
@@ -817,12 +820,18 @@ export async function* runAgent(
   // SOPs and tools the user picked for this message. A low-context agent's tool set stays fixed.
   const referenced = referencesForModel(refs ?? [], { sops: sopStore, toolGroups });
   if (!leanAgent) for (const g of referenced.groups) if (g !== CORE_GROUP) enabledGroups.add(g);
+  // An investigation group brings the investigation log's tools with it (GROUP_COMPANIONS).
+  if (!leanAgent) for (const g of withCompanions([...enabledGroups], toolGroups)) enabledGroups.add(g);
   if (refs?.length) log("info", `user referenced ${refs.map(refLogName).join(", ")}`);
   if (!leanAgent) rememberToolGroups(sessionId, enabledGroups);
   log("info", `tool groups: ${[...(leanAgent ? [] : [CORE_GROUP]), ...enabledGroups].join(", ") || "none"}${leanAgent ? " (low-context agent)" : ""}`);
 
   const skipBase = leanAgent;
   let systemPrompt = skipBase ? "" : BASE_SYSTEM_PROMPT;
+  // One line about subagents, while they are on and preferred (Settings → Agents). It changes only when the
+  // user changes those settings, so the prompt stays stable.
+  const subagentLine = skipBase ? "" : subagentReminder(readAgentSettings());
+  if (subagentLine) systemPrompt += `\n\n${subagentLine}`;
   if (agent) {
     const desc = agent.description ? `\n_${agent.description}_\n` : "\n";
     systemPrompt += skipBase
@@ -986,7 +995,7 @@ export async function* runAgent(
   const enableGroups = (ids: string[]) => {
     // A low-context agent's tool set is fixed.
     if (leanAgent) return;
-    const added = ids.filter((id) => id !== CORE_GROUP && !enabledGroups.has(id));
+    const added = withCompanions(ids, toolGroups).filter((id) => id !== CORE_GROUP && !enabledGroups.has(id));
     if (added.length === 0) return;
     added.forEach((id) => enabledGroups.add(id));
     context.tools = toolsForGroups(toolGroups, enabledGroups);
@@ -1063,8 +1072,9 @@ export async function* runAgent(
     let assistantMessage: AssistantMessage | undefined;
     let authRetried = false;
     let heldTextThisRound: string | null = null;
-    // Old tool output is cut in the copy sent to the model; context.messages (persisted) keeps it whole.
-    const requestContext: Context = { ...context, messages: shrinkOldToolResults(context.messages) };
+    // Earlier tool output stays whole while it fits the model's room for it; past that the oldest results are
+    // reduced in the copy sent to the model (context.messages, persisted, keeps them whole).
+    const requestContext: Context = { ...context, messages: shrinkOldToolResults(context.messages, historyResultBudget(model.contextWindow)) };
 
     streamAttempt: while (true) {
       try {
@@ -1658,7 +1668,13 @@ export async function* runAgent(
           delete toolArgs.id;
         }
         resultText = await untilCancelled(Promise.race([
-          executeTool(block.name, toolArgs, { sessionId, scriptApproval }),
+          executeTool(block.name, toolArgs, {
+            sessionId,
+            scriptApproval,
+            maxResultChars: resultCharLimit(model.contextWindow),
+            callId: block.id,
+            asked: userMessage.slice(0, 500),
+          }),
           timeout,
         ]));
         log("info", `tool ${block.name} returned ${resultText.length} chars`);
@@ -1729,11 +1745,16 @@ export async function* runAgent(
 
     // After each round of tool results, inject a synthesis check so the model
     // re-evaluates what it has before deciding whether to call more tools.
-    context.messages.push({
-      role: "user",
-      content: `[System] You have completed iteration ${iteration} of tool use. Review ALL results above carefully.\n- If you have enough information to answer the user's question, do so now — do NOT call more tools.\n- If you genuinely need more information, state in one sentence exactly what is missing and why the above results don't cover it, then make at most ONE targeted follow-up tool call with a query you have NOT already tried.`,
-      timestamp: Date.now(),
-    });
+    // Not under the Claude harness: Claude runs its own tool loop, and a user message after tool results
+    // travels inside the last tool result there ("The user replied: [System] …", harness/claude-sdk.ts), where
+    // the model rightly reads it as a prompt injection. The benchmark caught Opus stopping on exactly that.
+    if (model.provider !== "claude") {
+      context.messages.push({
+        role: "user",
+        content: `[System] You have completed iteration ${iteration} of tool use. Review ALL results above carefully.\n- If you have enough information to answer the user's question, do so now — do NOT call more tools.\n- If you genuinely need more information, state in one sentence exactly what is missing and why the above results don't cover it, then make at most ONE targeted follow-up tool call with a query you have NOT already tried.`,
+        timestamp: Date.now(),
+      });
+    }
   }
 
   // Persist updated message history (include the original user message + all turns)

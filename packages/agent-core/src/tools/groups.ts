@@ -11,6 +11,27 @@ import { parseToolName } from "../mcp/client.js";
 
 export const CORE_GROUP = "core";
 export const SQL_GROUP = "sql";
+
+/**
+ * Groups that come along with another: an investigation (SQL, code, AWS) gets the investigation log's tools,
+ * so what was looked up before is at hand whenever something is being looked up (docs/design/investigations.md).
+ */
+export const GROUP_COMPANIONS: Readonly<Record<string, readonly string[]>> = {
+  [SQL_GROUP]: ["history"],
+  code_search: ["history"],
+  aws: ["history"],
+};
+
+/** `ids` plus the companions of each, among the groups that exist. Order kept, no duplicates. */
+export function withCompanions(ids: Iterable<string>, available: readonly ToolGroup[]): string[] {
+  const exists = new Set(available.map((g) => g.id));
+  const out: string[] = [];
+  for (const id of ids) {
+    if (!out.includes(id)) out.push(id);
+    for (const c of GROUP_COMPANIONS[id] ?? []) if (exists.has(c) && !out.includes(c)) out.push(c);
+  }
+  return out;
+}
 /** Former group ids → current ones. The SQL group was "mysql" when MySQL was the only engine. */
 export const GROUP_ALIASES: Record<string, string> = { mysql: SQL_GROUP };
 export const LOAD_TOOLS_TOOL_NAME = "load_tools_tool";
@@ -44,7 +65,7 @@ const STATIC_GROUPS: Array<{ id: string; description: string; tools: string[] }>
       "spawn_subagents_tool",
     ],
   },
-  { id: SQL_GROUP, description: "SQL databases (MySQL, PostgreSQL): queries, schema, connections", tools: ["sql_query_tool", "sql_schema_tool", "sql_list_databases_tool"] },
+  { id: SQL_GROUP, description: "SQL databases (MySQL, PostgreSQL): queries, schema, connections, finding tables", tools: ["sql_query_tool", "sql_schema_tool", "sql_list_databases_tool", "find_tables_tool"] },
   {
     id: "aws",
     description: "CloudWatch logs, RDS, ECS, EC2, ALB, S3",
@@ -69,10 +90,15 @@ const STATIC_GROUPS: Array<{ id: string; description: string; tools: string[] }>
   {
     id: "code_search",
     description: "repo/code/symbol/file search, stack trace and log line to source",
-    tools: ["list_repos_tool", "code_search_tool", "symbol_search_tool", "stack_trace_tool", "file_search_tool", "log_to_source_tool"],
+    tools: ["list_repos_tool", "code_search_tool", "symbol_search_tool", "stack_trace_tool", "file_search_tool", "log_to_source_tool", "read_code_tool"],
   },
   { id: "results", description: "query/aggregate stored results (res_…)", tools: ["result_query_tool", "result_aggregate_tool"] },
   { id: "chats", description: "search and read the user's earlier conversations with Rye", tools: ["search_chats_tool", "read_chat_tool"] },
+  {
+    id: "history",
+    description: "search, read and query every earlier tool call: SQL run, schemas, code searched, logs, and their outputs",
+    tools: ["history_search_tool", "history_read_tool", "history_query_tool"],
+  },
   { id: "attachments", description: "read files the user attached to messages again (images, PDFs, text files)", tools: ["read_attachment_tool"] },
   { id: "sop_authoring", description: "save or update SOPs", tools: ["save_sop_tool"] },
   { id: "skills", description: "create or update Rye-owned Skills", tools: ["save_skill_tool"] },
@@ -84,7 +110,8 @@ const STATIC_GROUPS: Array<{ id: string; description: string; tools: string[] }>
   {
     id: "artifacts",
     description: "save downloadable files for the user: handoff docs, reports, Markdown, CSV exports, Word, JSON",
-    tools: ["write_artifact_tool", "read_artifact_tool"],
+    // guide_tool rides with the files it has a guide for; move it to `core` when a guide covers something else.
+    tools: ["write_artifact_tool", "read_artifact_tool", "guide_tool"],
   },
   {
     id: "custom_tools",
@@ -275,6 +302,11 @@ const KEYWORD_RULES: Record<string, RegExp[]> = {
     /\b(last time|the other day|a while (ago|back))\b/i,
     /\b(we|you|i)\s+(already\s+|previously\s+)?(discussed|talked about|spoke about|went over|looked (at|into)|decided|figured out|investigated)\b/i,
     /\b(chat|conversation) (history|search)\b|\bsearch (my|our|the) (chats?|conversations?|history)\b|\bremember when\b/i,
+  ],
+  // Earlier work: what was run or found before. Also loaded with the investigation groups (GROUP_COMPANIONS).
+  history: [
+    /\b(last time|before|previously|earlier|again|already|used to|we (found|ran|used|looked|checked))\b/i,
+    /\bhow did (we|you|i)\b/i,
   ],
   sop_authoring: [/\b(sops?|runbooks?|playbooks?|procedures?)\b/i],
   skills: [/\bskills?\b/i],

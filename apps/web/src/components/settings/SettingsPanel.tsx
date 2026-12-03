@@ -670,6 +670,51 @@ function AgentsSection() {
           </div>
         )}
       </div>
+
+      {/* Subagents are Rye's own, not custom agents: separate model calls the agent in a chat can hand a job to. */}
+      <div className="settings-section-head">
+        <h3 className="settings-section-title" id="settings-subagents-title">Subagents</h3>
+        <p className="settings-section-desc">
+          Separate model calls the agent can hand a job to, such as checking logs, a service and the database at once.
+          They return only what they found, so their raw output stays out of the chat's context. Which model they use is
+          under Models → Task routing.
+        </p>
+      </div>
+      <div className="settings-task-list" role="group" aria-labelledby="settings-subagents-title">
+        <div className="settings-task">
+          <label className="settings-task-text" htmlFor="settings-subagents-on">
+            <span className="settings-task-name">Let the agent use subagents</span>
+            <span className="settings-task-desc">Off, the agent does everything in the one conversation.</span>
+          </label>
+          <input
+            id="settings-subagents-on"
+            type="checkbox"
+            role="switch"
+            className="settings-switch"
+            checked={settings.subagents}
+            onChange={(e) => void updateSettings({ subagents: e.target.checked })}
+          />
+        </div>
+
+        <div className="settings-task" aria-disabled={!settings.subagents}>
+          <label className="settings-task-text" htmlFor="settings-subagents-prefer">
+            <span className="settings-task-name">Prefer subagents</span>
+            <span className="settings-task-desc">
+              Adds one line to the agent's instructions telling it to prefer subagents for work with independent parts.
+              Off, they are still offered, without the nudge.
+            </span>
+          </label>
+          <input
+            id="settings-subagents-prefer"
+            type="checkbox"
+            role="switch"
+            className="settings-switch"
+            checked={settings.subagents && settings.preferSubagents}
+            disabled={!settings.subagents}
+            onChange={(e) => void updateSettings({ preferSubagents: e.target.checked })}
+          />
+        </div>
+      </div>
     </section>
   );
 }

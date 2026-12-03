@@ -20,12 +20,18 @@ export interface AgentCollaborationSettings {
   autoRoute: boolean;
   allowAgentReplies: boolean;
   chattiness: AgentChattiness;
+  /** The agent may hand bounded jobs to subagents (separate model calls that return only their findings). */
+  subagents: boolean;
+  /** One line in the system prompt telling the agent to prefer subagents for work with independent parts. */
+  preferSubagents: boolean;
 }
 
 const DEFAULT_SETTINGS: AgentCollaborationSettings = {
   autoRoute: false,
   allowAgentReplies: false,
   chattiness: "low",
+  subagents: true,
+  preferSubagents: true,
 };
 
 interface AgentNavHandlers {

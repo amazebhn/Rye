@@ -1,0 +1,606 @@
+/**
+ * Investigation benchmark: asks Rye's real agent ten questions about a fixture shop database, each in a
+ * fresh chat, and measures whether it answered right, how many tokens and model calls it used, how many
+ * tool calls it made and how long it took. Runs once per mode, so a change can be judged by numbers rather
+ * than impressions. Modes: `off` (neither), `log` (the investigation log; "on" also means this), `map` (the
+ * log and the knowledge map, with how many map items the agent was shown).
+ *
+ *   bun bench/investigation/run.ts                      # all three modes, all questions, your configured model
+ *   bun bench/investigation/run.ts --modes log,map --questions 1-3 --model sonnet
+ *   bun bench/investigation/run.ts --runs 2 --no-decision --label baseline
+ *   bun bench/investigation/run.ts --snapshot --label before-phase-1   # runs a copy of today's code
+ *   bun bench/investigation/run.ts --tier all --runs 3 --model sonnet  # every tier, averaged over 3 runs
+ *
+ * Tiers (--tier basic,memory,hard or all; basic by default):
+ *   basic   ten questions on the shop, each stating what it means (the original set; a regression check)
+ *   memory  definitions given once (one as a correction mid-chat), then only named in later fresh chats
+ *   hard    ~100 tables over six databases, decoys and traps a strong model can fall into (cents, soft
+ *           deletes, unix times, repeated shipments, a stale summary table, a filtered reporting copy)
+ * --questions picks by number within each tier.
+ *
+ * --snapshot copies src/ before starting, so edits made while a long run is going
+ * don't change the code it measures.
+ *
+ * Every run gets its own throwaway data and config directories and its own Rye server on a free port, with
+ * the SQL tools served from the fixture (db/fixture-driver.ts). Your real data, chats and databases are never
+ * touched: only your model settings are copied in (config.toml without databases, environments, code or AWS;
+ * .env; model-settings.json), and the copies are deleted at the end unless --keep. It uses your models, so a
+ * full run costs real tokens (roughly 20 agent turns per mode).
+ *
+ * Results: bench/results/<time>-<label>.json and .md.
+ */
+
+import { spawn, type Subprocess } from "bun";
+import { Database } from "bun:sqlite";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { buildHard, buildShop, expectedAnswers, isCorrect, TIERS, type Expected, type Question, type Tier } from "./fixture.js";
+
+const AGENT_CORE = resolve(import.meta.dir, "../..");
+const REAL_CONFIG_DIR = process.env.RYE_CONFIG_DIR ?? join(homedir(), ".config", "rye");
+const REAL_DATA_DIR = process.env.RYE_DATA_DIR ?? join(homedir(), ".local", "share", "rye");
+const QUESTION_TIMEOUT_MS = 8 * 60_000;
+const MAX_CONTINUES = 2;
+
+// ── Options ──────────────────────────────────────────────────────────────────
+
+function parseArgs(argv: string[]) {
+  const opt = {
+    modes: ["off", "log", "map"],
+    tiers: ["basic"] as Tier[],
+    runs: 1,
+    /** 1-based question numbers within each tier; null = all. */
+    questions: null as Set<number> | null,
+    model: "",
+    decision: true,
+    keep: false,
+    label: "",
+    snapshot: false,
+    /** An earlier report (.json) or a stopped run's console output to continue from. */
+    resume: "",
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const next = () => argv[++i] ?? "";
+    // off: neither; log: the investigation log only ("on" is its old name); map: the log and the knowledge map.
+    if (a === "--modes") opt.modes = next().split(",").map((s) => (s.trim() === "on" ? "log" : s.trim())).filter((m) => m === "off" || m === "log" || m === "map");
+    else if (a === "--runs") opt.runs = Math.max(1, Number(next()) || 1);
+    else if (a === "--tier" || a === "--tiers") {
+      const spec = next();
+      opt.tiers = (spec === "all" ? Object.keys(TIERS) : spec.split(",").map((s) => s.trim())).filter((t): t is Tier => t in TIERS);
+    } else if (a === "--questions") {
+      const picked = new Set<number>();
+      for (const part of next().split(",")) {
+        const [from, to] = part.split("-").map((x) => Number(x));
+        for (let q = from; q <= (to || from); q++) if (q >= 1) picked.add(q);
+      }
+      opt.questions = picked;
+    } else if (a === "--model") opt.model = next();
+    else if (a === "--no-decision") opt.decision = false;
+    else if (a === "--keep") opt.keep = true;
+    else if (a === "--label") opt.label = next().replace(/[^\w.-]+/g, "-");
+    else if (a === "--snapshot") opt.snapshot = true;
+    else if (a === "--resume") opt.resume = next();
+    else if (a === "--help" || a === "-h") {
+      console.log(readFileSync(import.meta.path, "utf8").split("*/")[0]);
+      process.exit(0);
+    } else throw new Error(`Unknown option ${a}`);
+  }
+  if (opt.modes.length === 0) throw new Error("--modes takes off, log and/or map");
+  if (opt.tiers.length === 0) throw new Error("--tier takes basic, memory, hard or all");
+  return opt;
+}
+
+// ── Config for a throwaway server ────────────────────────────────────────────
+
+type Toml = Record<string, unknown>;
+
+/** A small TOML writer: tables, arrays of tables, strings, numbers, booleans, arrays of those. */
+function toToml(obj: Toml, prefix = ""): string {
+  const scalar = (v: unknown): string => (typeof v === "string" ? JSON.stringify(v) : Array.isArray(v) ? `[${v.map(scalar).join(", ")}]` : String(v));
+  const isTable = (v: unknown) => v !== null && typeof v === "object" && !Array.isArray(v);
+  const isTableArray = (v: unknown) => Array.isArray(v) && v.length > 0 && v.every(isTable);
+  const lines: string[] = [];
+  for (const [k, v] of Object.entries(obj)) if (!isTable(v) && !isTableArray(v) && v !== undefined && v !== null) lines.push(`${k} = ${scalar(v)}`);
+  let out = lines.join("\n");
+  for (const [k, v] of Object.entries(obj)) {
+    const key = /^[A-Za-z0-9_-]+$/.test(k) ? k : JSON.stringify(k);
+    const path = prefix ? `${prefix}.${key}` : key;
+    if (isTable(v)) out += `\n\n[${path}]\n${toToml(v as Toml, path)}`;
+    else if (isTableArray(v)) for (const item of v as Toml[]) out += `\n\n[[${path}]]\n${toToml(item, path)}`;
+  }
+  return out.trim();
+}
+
+/** Your model settings, without anything that reaches real systems, plus the fixture's one connection. */
+const DESCRIPTIONS: Record<Tier, string> = {
+  basic: "The shop's orders, items, customers and returns. Engine: SQLite (write SQLite SQL: no ::casts, dates are 'YYYY-MM-DD HH:MM:SS' text).",
+  memory: "The shop's orders, items, customers and returns. Engine: SQLite (write SQLite SQL: no ::casts, dates are 'YYYY-MM-DD HH:MM:SS' text).",
+  hard:
+    "The company's data: the shop (orders, items, customers, returns) and the billing, warehouse, reporting and ops databases next to it. " +
+    "Engine: SQLite (write SQLite SQL: no ::casts; other databases are reached as <database>.<table>).",
+};
+
+function benchConfig(mode: string, decision: boolean, tier: Tier): string {
+  const logOn = mode === "log" || mode === "map";
+  const mapOn = mode === "map";
+  let base: Toml = {};
+  const file = join(REAL_CONFIG_DIR, "config.toml");
+  if (existsSync(file)) base = Bun.TOML.parse(readFileSync(file, "utf8")) as Toml;
+  for (const k of ["databases", "mysql", "environments", "code", "code_search", "aws", "jira", "git", "skills", "data_dir", "db_path", "host", "port"]) delete base[k];
+  const context = { ...((base.context as Toml) ?? {}), investigation_log: logOn, knowledge_map: mapOn };
+  return toToml({
+    ...base,
+    context,
+    ...(decision ? {} : { decision: { ...((base.decision as Toml) ?? {}), provider: "off" } }),
+    databases: {
+      shop: {
+        type: "postgres",
+        url: "postgres://bench@127.0.0.1:1/shop_v2",
+        database: "shop_v2",
+        description: DESCRIPTIONS[tier],
+      },
+    },
+  });
+}
+
+// ── One server ───────────────────────────────────────────────────────────────
+
+/**
+ * Ports nothing is listening on, all different: each is held open until every one is picked. (Picking one,
+ * freeing it and picking the next could give the same port twice; the server's two listeners then collided
+ * and a 3-run benchmark died at chat 104.)
+ */
+function freePorts(n: number): number[] {
+  const held = Array.from({ length: n }, () => Bun.serve({ port: 0, fetch: () => new Response() }));
+  const ports = held.map((s) => s.port as number);
+  for (const s of held) s.stop(true);
+  return ports;
+}
+
+/** Results from an earlier report (.json), or from the console output of a run that stopped before writing one. */
+function loadRuns(file: string): ModeRun[] {
+  const text = readFileSync(file, "utf8");
+  if (file.endsWith(".json")) return (JSON.parse(text) as { runs: ModeRun[] }).runs.map(({ tier, mode, run, outcomes, mapShown }) => ({ tier, mode, run, outcomes, mapShown }));
+  return runsFromLog(text);
+}
+
+/**
+ * Rebuilds finished groups from progress lines ("  [hard map#2] ✓ h1-invoiced-march  11.7s  43k in 991 out
+ * 3 calls  find_tables×1 …"). Lossy: tokens over 10k are rounded to the thousand, answers aren't kept, and
+ * "map shown" is known only from lines that print it. A group counts only if every one of its questions is there.
+ */
+export function runsFromLog(text: string): ModeRun[] {
+  const groups = new Map<string, ModeRun>();
+  const num = (s: string) => (s.endsWith("k") ? Number(s.slice(0, -1)) * 1000 : Number(s.replace(/,/g, "")));
+  for (const line of text.split("\n")) {
+    const shown = line.match(/^\s*\[(\w+) (\w+)#(\d+)\] map shown (\d+)/);
+    if (shown) {
+      const g = groups.get(`${shown[1]}|${shown[2]}|${shown[3]}`);
+      if (g) g.mapShown = Number(shown[4]);
+      continue;
+    }
+    const m = line.match(/^\s*\[(\w+) (\w+)#(\d+)\] ([✓✗]) (\S+)\s+([\d.]+)s\s+([\d.,k]+) in\s+([\d.,k]+) out\s+(\d+) calls\s*(.*)$/);
+    if (!m || !(m[1] in TIERS)) continue;
+    const [, tier, mode, run, mark, id, sec, inTok, outTok, calls, rest] = m;
+    const key = `${tier}|${mode}|${run}`;
+    const g = groups.get(key) ?? { tier: tier as Tier, mode, run: Number(run), outcomes: [], mapShown: null };
+    groups.set(key, g);
+    const toolPart = rest.split("  (")[0];
+    const ended = (rest.match(/ {2}\((\w+)/)?.[1] ?? "done") as Outcome["ended"];
+    const tools: Record<string, number> = {};
+    for (const [, t, c] of toolPart.matchAll(/(\w+)×(\d+)/g)) tools[`${t}_tool`] = Number(c);
+    const q = TIERS[tier as Tier].find((x) => x.id === id);
+    g.outcomes.push({
+      question: id, correct: mark === "✓", answer: "", expected: { value: Number.NaN }, ms: Math.round(Number(sec) * 1000), firstTokenMs: null,
+      inputTokens: num(inTok), outputTokens: num(outTok), llmCalls: Number(calls), costUsd: null,
+      toolCalls: Object.values(tools).reduce((a, b) => a + b, 0), tools, failedTools: 0, ended,
+    });
+    if (!q) g.outcomes.pop();
+  }
+  return [...groups.values()].filter((g) => g.outcomes.length === TIERS[g.tier].length);
+}
+
+interface Server {
+  url: string;
+  proc: Subprocess;
+  dirs: string[];
+  logFile: string;
+}
+
+/**
+ * A copy of agent-core's src, so the run measures this moment's code. It lives inside the package
+ * (bench/.snapshots/, ignored by git) so module resolution walks up to the same node_modules as the real
+ * code, the package's and the workspace's.
+ */
+function snapshotAgentCore(): string {
+  const parent = join(AGENT_CORE, "bench", ".snapshots");
+  mkdirSync(parent, { recursive: true });
+  const dir = mkdtempSync(join(parent, "code-"));
+  cpSync(join(AGENT_CORE, "src"), join(dir, "src"), { recursive: true });
+  for (const f of ["package.json", "tsconfig.json"]) if (existsSync(join(AGENT_CORE, f))) copyFileSync(join(AGENT_CORE, f), join(dir, f));
+  return dir;
+}
+
+let serverCwd = AGENT_CORE;
+
+async function startServer(fixtureDir: string, mode: string, decision: boolean, tier: Tier): Promise<Server> {
+  const root = mkdtempSync(join(tmpdir(), "rye-bench-"));
+  const configDir = join(root, "config");
+  const dataDir = join(root, "data");
+  mkdirSync(configDir, { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+  writeFileSync(join(configDir, "config.toml"), benchConfig(mode, decision, tier));
+  if (existsSync(join(REAL_CONFIG_DIR, ".env"))) copyFileSync(join(REAL_CONFIG_DIR, ".env"), join(configDir, ".env"));
+  if (existsSync(join(REAL_DATA_DIR, "model-settings.json"))) copyFileSync(join(REAL_DATA_DIR, "model-settings.json"), join(dataDir, "model-settings.json"));
+  const logFile = join(root, "server.log");
+  // A few tries, each on new ports: another program can still take a port between picking it and binding it.
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const [port, other] = freePorts(2);
+    const proc = spawn(["bun", "src/server.ts"], {
+      cwd: serverCwd,
+      env: { ...process.env, RYE_CONFIG_DIR: configDir, RYE_DATA_DIR: dataDir, RYE_PORT: String(port), PORT: String(other), RYE_BENCH_SQL_FIXTURE: fixtureDir },
+      stdout: Bun.file(logFile),
+      stderr: Bun.file(join(root, "server.err.log")),
+    });
+    const url = `http://127.0.0.1:${port}`;
+    for (let i = 0; i < 120 && proc.exitCode === null; i++) {
+      try {
+        if ((await fetch(`${url}/health`)).ok) {
+          await Bun.sleep(300);
+          if (proc.exitCode === null) return { url, proc, dirs: [root], logFile };
+          break;
+        }
+      } catch {
+        /* not up yet */
+      }
+      await Bun.sleep(250);
+    }
+    proc.kill();
+    await proc.exited;
+  }
+  throw new Error(`Rye didn't start after 3 tries; see ${logFile} and server.err.log`);
+}
+
+// ── One question ─────────────────────────────────────────────────────────────
+
+interface Outcome {
+  question: string;
+  correct: boolean;
+  answer: string;
+  expected: Expected;
+  ms: number;
+  firstTokenMs: number | null;
+  inputTokens: number;
+  outputTokens: number;
+  llmCalls: number;
+  costUsd: number | null;
+  toolCalls: number;
+  tools: Record<string, number>;
+  failedTools: number;
+  /** closed: the stream ended without `done` or `error`, which Rye should never do (a bug worth chasing). */
+  ended: "done" | "error" | "prompt" | "timeout" | "paused" | "closed";
+  error?: string;
+}
+
+async function ask(server: Server, q: Question, expected: Expected, model: string): Promise<Outcome> {
+  const sessionId = crypto.randomUUID();
+  const o: Outcome = {
+    question: q.id, correct: false, answer: "", expected, ms: 0, firstTokenMs: null, inputTokens: 0, outputTokens: 0,
+    llmCalls: 0, costUsd: null, toolCalls: 0, tools: {}, failedTools: 0, ended: "closed",
+  };
+  const started = performance.now();
+  let step = "";
+  const stream = async (body: Record<string, unknown>) => {
+    // Until the stream says how it ended, it just closed.
+    o.ended = "closed";
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), Math.max(1_000, QUESTION_TIMEOUT_MS - (performance.now() - started)));
+    try {
+      const res = await fetch(`${server.url}/chat/`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sessionId, ...(model ? { model } : {}), ...body }),
+        signal: ctrl.signal,
+      });
+      if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let cut: number;
+        while ((cut = buffer.indexOf("\n\n")) >= 0) {
+          const frame = buffer.slice(0, cut);
+          buffer = buffer.slice(cut + 2);
+          const line = frame.split("\n").find((l) => l.startsWith("data: "));
+          if (!line) continue;
+          let ev: Record<string, unknown>;
+          try {
+            ev = JSON.parse(line.slice(6));
+          } catch {
+            continue;
+          }
+          switch (ev.type) {
+            case "iter_start":
+              step = "";
+              break;
+            case "token":
+              o.firstTokenMs ??= Math.round(performance.now() - started);
+              step += String(ev.content ?? "");
+              break;
+            case "tool_start": {
+              const name = String(ev.name ?? "?");
+              o.toolCalls++;
+              o.tools[name] = (o.tools[name] ?? 0) + 1;
+              break;
+            }
+            case "tool_result":
+              if (/^\s*(error\b|tool execution error|tool timed out)/i.test(String(ev.content ?? ""))) o.failedTools++;
+              break;
+            case "usage":
+              o.llmCalls++;
+              o.inputTokens += Number(ev.input_tokens ?? 0);
+              o.outputTokens += Number(ev.output_tokens ?? 0);
+              if (typeof ev.cost_usd === "number") o.costUsd = (o.costUsd ?? 0) + ev.cost_usd;
+              break;
+            case "done":
+              o.ended = "done";
+              break;
+            case "pause":
+              o.ended = "paused";
+              break;
+            case "prompt":
+              o.ended = "prompt";
+              step += `\n[asked: ${String(ev.question ?? "")}]`;
+              break;
+            case "error":
+              o.ended = "error";
+              o.error = String(ev.error ?? "");
+              break;
+          }
+        }
+      }
+    } catch (err) {
+      if ((err as Error).name === "AbortError") o.ended = "timeout";
+      else {
+        o.ended = "error";
+        o.error = err instanceof Error ? err.message : String(err);
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const send = async (message: string) => {
+    await stream({ message });
+    // The tool-round limit pauses a run; carry on as a user pressing Continue would.
+    for (let i = 0; i < MAX_CONTINUES && o.ended === "paused"; i++) await stream({ continue: true });
+  };
+  await send(q.ask);
+  // A follow-up (the user correcting or defining something) goes into the same chat; its answer is scored.
+  // (After a question back from the agent too: the user answers it by typing, as in the app.)
+  if (q.followUp && (o.ended === "done" || o.ended === "prompt")) {
+    step = "";
+    await send(q.followUp);
+  }
+  o.ms = Math.round(performance.now() - started);
+  o.answer = step.trim();
+  o.correct = isCorrect(q, expected, o.answer);
+  return o;
+}
+
+// ── Report ───────────────────────────────────────────────────────────────────
+
+interface ModeRun {
+  tier: Tier;
+  mode: string;
+  run: number;
+  outcomes: Outcome[];
+  /** Items the knowledge map put in front of the agent (its exposure log), when the map was on. */
+  mapShown: number | null;
+}
+
+/** How many knowledge-map items the run showed the agent, read from its relations.db. */
+function mapExposures(server: Server): number | null {
+  const file = join(server.dirs[0], "data", "relations.db");
+  if (!existsSync(file)) return null;
+  const db = new Database(file, { readonly: true });
+  try {
+    return (db.query("SELECT count(*) AS n FROM exposures").get() as { n: number }).n;
+  } catch {
+    return null;
+  } finally {
+    db.close();
+  }
+}
+
+const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
+const median = (xs: number[]) => {
+  const s = [...xs].sort((a, b) => a - b);
+  return s.length === 0 ? 0 : s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
+};
+const k = (n: number) => (n >= 10_000 ? `${Math.round(n / 1000)}k` : n.toLocaleString("en-US"));
+const secs = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
+
+function summarise(outcomes: Outcome[]) {
+  return {
+    correct: outcomes.filter((o) => o.correct).length,
+    questions: outcomes.length,
+    inputTokens: sum(outcomes.map((o) => o.inputTokens)),
+    outputTokens: sum(outcomes.map((o) => o.outputTokens)),
+    llmCalls: sum(outcomes.map((o) => o.llmCalls)),
+    toolCalls: sum(outcomes.map((o) => o.toolCalls)),
+    historyCalls: sum(outcomes.map((o) => sum(Object.entries(o.tools).filter(([t]) => t.startsWith("history_")).map(([, c]) => c)))),
+    sqlCalls: sum(outcomes.map((o) => sum(Object.entries(o.tools).filter(([t]) => t.startsWith("sql_")).map(([, c]) => c)))),
+    totalMs: sum(outcomes.map((o) => o.ms)),
+    medianMs: median(outcomes.map((o) => o.ms)),
+    costUsd: outcomes.some((o) => o.costUsd !== null) ? sum(outcomes.map((o) => o.costUsd ?? 0)) : null,
+  };
+}
+
+const mean = (xs: number[]) => (xs.length === 0 ? 0 : sum(xs) / xs.length);
+
+/** One row per tier and mode, averaged over its runs (with the spread of "correct" when there are several). */
+function meansTable(runs: ModeRun[]): string[] {
+  const rows: string[] = [
+    "| Tier | Mode | Runs | Correct (mean) | Correct (range) | Input tokens | Output tokens | Model calls | Tool calls | SQL | History | Map shown | Time (total) |",
+    "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+  ];
+  const keys = [...new Set(runs.map((r) => `${r.tier}|${r.mode}`))];
+  for (const key of keys) {
+    const group = runs.filter((r) => `${r.tier}|${r.mode}` === key);
+    const s = group.map((r) => summarise(r.outcomes));
+    const correct = s.map((x) => x.correct);
+    const shown = group.map((r) => r.mapShown).filter((n): n is number => n !== null);
+    rows.push(
+      `| ${group[0].tier} | ${group[0].mode} | ${group.length} | ${mean(correct).toFixed(1)}/${s[0].questions} | ${Math.min(...correct)}–${Math.max(...correct)} | ${k(Math.round(mean(s.map((x) => x.inputTokens))))} | ${k(Math.round(mean(s.map((x) => x.outputTokens))))} | ${mean(s.map((x) => x.llmCalls)).toFixed(1)} | ${mean(s.map((x) => x.toolCalls)).toFixed(1)} | ${mean(s.map((x) => x.sqlCalls)).toFixed(1)} | ${mean(s.map((x) => x.historyCalls)).toFixed(1)} | ${shown.length ? mean(shown).toFixed(0) : "—"} | ${secs(mean(s.map((x) => x.totalMs)))} |`,
+    );
+  }
+  return rows;
+}
+
+function markdown(runs: ModeRun[], meta: Record<string, unknown>): string {
+  const lines = [
+    `# Investigation benchmark ${meta.label ? `(${meta.label}) ` : ""}— ${meta.started}`,
+    "",
+    `Model: ${meta.model || "configured default"} · decision model ${meta.decision ? "as configured" : "off"} · tiers ${(meta.tiers as string[]).join(", ")} · questions ${meta.questions} · runs ${meta.runs}`,
+    "",
+    "## Summary (mean over runs)",
+    "",
+    ...meansTable(runs),
+    "",
+    "## Every run",
+    "",
+    "| Tier | Mode | Run | Correct | Input tokens | Output tokens | Model calls | Tool calls | SQL | History | Map shown | Time (total) | Time (median) | Cost |",
+    "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ...runs.map((r) => {
+      const s = summarise(r.outcomes);
+      return `| ${r.tier} | ${r.mode} | ${r.run} | ${s.correct}/${s.questions} | ${k(s.inputTokens)} | ${k(s.outputTokens)} | ${s.llmCalls} | ${s.toolCalls} | ${s.sqlCalls} | ${s.historyCalls} | ${r.mapShown ?? "—"} | ${secs(s.totalMs)} | ${secs(s.medianMs)} | ${s.costUsd === null ? "—" : `$${s.costUsd.toFixed(2)}`} |`;
+    }),
+  ];
+  for (const tier of [...new Set(runs.map((r) => r.tier))]) {
+    const tr = runs.filter((r) => r.tier === tier);
+    lines.push(
+      "",
+      `## Per question: ${tier}`,
+      "",
+      "| Question | Expected | " + tr.map((r) => `${r.mode}#${r.run}`).join(" | ") + " |",
+      "|---|---|" + tr.map(() => "---").join("|") + "|",
+    );
+    const ids = [...new Set(tr.flatMap((r) => r.outcomes.map((o) => o.question)))];
+    for (const id of ids) {
+      const cells = tr.map((r) => {
+        const o = r.outcomes.find((x) => x.question === id);
+        if (!o) return "";
+        return `${o.correct ? "✓" : "✗"} ${secs(o.ms)} · ${k(o.inputTokens)} in · ${o.toolCalls} tools${o.ended === "done" ? "" : ` · ${o.ended}`}`;
+      });
+      // Groups rebuilt from a console log don't carry the expected answer; take it from one that does.
+      const exp = tr.flatMap((r) => r.outcomes).find((x) => x.question === id && Number.isFinite(x.expected.value))?.expected;
+      lines.push(`| ${id} | ${exp ? `${exp.text ? `${exp.text} ` : ""}${exp.value}` : ""} | ${cells.join(" | ")} |`);
+    }
+  }
+  lines.push("", "## Answers that were marked wrong", "");
+  for (const r of runs) {
+    for (const o of r.outcomes.filter((x) => !x.correct)) {
+      lines.push(`- **${r.tier} ${r.mode}#${r.run} ${o.question}** (expected ${o.expected.text ?? ""} ${o.expected.value}; ${o.ended}${o.error ? `: ${o.error}` : ""}): ${o.answer.replace(/\s+/g, " ").slice(0, 400) || "(no answer)"}`);
+    }
+  }
+  return lines.join("\n") + "\n";
+}
+
+// ── Main ─────────────────────────────────────────────────────────────────────
+
+async function main() {
+  const opt = parseArgs(process.argv.slice(2));
+  const snapshot = opt.snapshot ? snapshotAgentCore() : null;
+  if (snapshot) serverCwd = snapshot;
+  const fixtureRoot = mkdtempSync(join(tmpdir(), "rye-bench-shop-"));
+  // The basic and memory tiers see only the shop; the hard tier gets its own copy with the other databases.
+  const fixtureDirs = {} as Record<Tier, string>;
+  for (const tier of opt.tiers) {
+    const dir = join(fixtureRoot, tier === "hard" ? "hard" : "shop");
+    if (!existsSync(dir)) {
+      buildShop(dir);
+      if (tier === "hard") buildHard(dir);
+    }
+    fixtureDirs[tier] = dir;
+  }
+  const expected = new Map(opt.tiers.map((t) => [t, expectedAnswers(fixtureDirs[t], TIERS[t])] as const));
+  const picked = (t: Tier) => TIERS[t].filter((_, i) => !opt.questions || opt.questions.has(i + 1));
+  const started = new Date().toISOString().replace(/\.\d+Z$/, "Z");
+  const meta = { started, label: opt.label, model: opt.model, decision: opt.decision, runs: opt.runs, tiers: opt.tiers, questions: opt.questions ? [...opt.questions].join(",") : "all", modes: opt.modes, snapshot: Boolean(snapshot) };
+  console.log(`Investigation benchmark: tiers ${opt.tiers.join(", ")}, modes ${opt.modes.join(", ")}, ${opt.runs} run(s)${opt.model ? `, model ${opt.model}` : ""}.`);
+
+  // Picking up a run that stopped: its finished groups are kept and not asked again.
+  const runs: ModeRun[] = opt.resume ? loadRuns(opt.resume) : [];
+  if (opt.resume) console.log(`Resuming: ${runs.length} finished group(s) from ${opt.resume}.`);
+  const done = new Set(runs.map((r) => `${r.tier}|${r.mode}|${r.run}`));
+
+  // The report is written after every group, so a run that stops part-way keeps what it measured.
+  const outDir = join(import.meta.dir, "..", "results");
+  mkdirSync(outDir, { recursive: true });
+  const base = join(outDir, `${started.replace(/[:]/g, "-")}${opt.label ? `-${opt.label}` : ""}`);
+  const save = () => {
+    writeFileSync(`${base}.json`, JSON.stringify({ meta, runs: runs.map((r) => ({ ...r, summary: summarise(r.outcomes) })) }, null, 2));
+    writeFileSync(`${base}.md`, markdown(runs, meta));
+  };
+
+  const servers: Server[] = [];
+  const cleanup = () => {
+    for (const s of servers) {
+      s.proc.kill();
+      if (!opt.keep) for (const d of s.dirs) rmSync(d, { recursive: true, force: true });
+    }
+    if (!opt.keep) rmSync(fixtureRoot, { recursive: true, force: true });
+    if (snapshot) rmSync(snapshot, { recursive: true, force: true });
+  };
+  process.on("SIGINT", () => {
+    cleanup();
+    process.exit(130);
+  });
+
+  try {
+    for (let run = 1; run <= opt.runs; run++) {
+      for (const tier of opt.tiers) {
+        for (const mode of opt.modes) {
+          if (done.has(`${tier}|${mode}|${run}`)) continue;
+          // A fresh server and data directory per tier, mode and run: nothing learned in one carries into another.
+          let server: Server;
+          try {
+            server = await startServer(fixtureDirs[tier], mode, opt.decision, tier);
+          } catch (err) {
+            // One server that won't start loses its group, not the whole run (--resume can fill it in later).
+            console.log(`  [${tier} ${mode}#${run}] skipped: ${err instanceof Error ? err.message : String(err)}`);
+            continue;
+          }
+          servers.push(server);
+          const outcomes: Outcome[] = [];
+          for (const q of picked(tier)) {
+            const o = await ask(server, q, expected.get(tier)!.get(q.id)!, opt.model);
+            outcomes.push(o);
+            const used = Object.entries(o.tools).map(([t, c]) => `${t.replace(/_tool$/, "")}×${c}`).join(" ");
+            console.log(`  [${tier} ${mode}#${run}] ${o.correct ? "✓" : "✗"} ${q.id.padEnd(28)} ${secs(o.ms).padStart(7)}  ${k(o.inputTokens).padStart(6)} in ${k(o.outputTokens).padStart(5)} out  ${o.llmCalls} calls  ${used}${o.ended === "done" ? "" : `  (${o.ended}${o.error ? `: ${o.error.slice(0, 120)}` : ""})`}`);
+          }
+          server.proc.kill();
+          await server.proc.exited;
+          const mapShown = mapExposures(server);
+          runs.push({ tier, mode, run, outcomes, mapShown });
+          if (mapShown !== null) console.log(`  [${tier} ${mode}#${run}] map shown ${mapShown}`);
+          if (opt.keep) console.log(`  kept: ${server.dirs.join(", ")}`);
+          save();
+        }
+      }
+    }
+  } finally {
+    cleanup();
+  }
+
+  save();
+  console.log(`\n${markdown(runs, meta).split("## Every run")[0].trim()}\n\nFull report: ${base}.md`);
+}
+
+if (import.meta.main) await main();

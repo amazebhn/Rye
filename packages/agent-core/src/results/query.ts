@@ -19,7 +19,15 @@ export interface Sort {
   direction?: "asc" | "desc";
 }
 
-const PREVIEW_ROWS = 5;
+/**
+ * A stored table's reference shows its first rows: as many as fit this much text, between these counts. It
+ * used to be five whatever their size, so a 30-row answer needed a second call to be seen at all.
+ */
+const PREVIEW_ROWS_MIN = 5;
+const PREVIEW_ROWS_MAX = 50;
+const PREVIEW_CHARS = 6_000;
+/** The most lines of a stored text result (a tool's long output) one read returns. */
+const TEXT_PAGE_LIMIT = 400;
 const MAX_CELL = 120;
 
 function cell(value: unknown): string {
@@ -55,12 +63,19 @@ export function shouldStore(rowCount: number, rendered: string): boolean {
 /** Compact summary the agent sees instead of the full data. */
 export function formatReference(result: StoredResult): string {
   const total = result.rows.length;
-  const preview = result.rows.slice(0, PREVIEW_ROWS);
   const unit = result.kind === "text" ? "line" : "row";
+
+  // As many leading rows as fit the preview's room.
+  let shown = Math.min(PREVIEW_ROWS_MIN, total);
+  while (shown < Math.min(PREVIEW_ROWS_MAX, total) && renderRows(result, result.rows.slice(0, shown + 1), result.columns).length <= PREVIEW_CHARS) shown++;
+  const preview = result.rows.slice(0, shown);
+  const all = shown === total;
 
   const lines = [
     `${total.toLocaleString()} ${unit}${total === 1 ? "" : "s"} returned — stored as result \`${result.id}\`.`,
-    `The full data is held server-side and shown to the user as a table; it is deliberately NOT in your context.`,
+    all
+      ? `The user sees it as a table. All of it is below.`
+      : `The full data is held server-side and shown to the user as a table; only its first ${unit}s are in your context.`,
     "",
   ];
 
@@ -69,12 +84,14 @@ export function formatReference(result: StoredResult): string {
   }
 
   lines.push(
-    `First ${Math.min(PREVIEW_ROWS, total)} of ${total.toLocaleString()}:`,
+    all ? `All ${total.toLocaleString()} ${unit}s:` : `First ${shown} of ${total.toLocaleString()}:`,
     renderRows(result, preview, result.columns),
     "",
-    `To work with the rest WITHOUT loading it all: call result_query_tool (filter/sort/select/page) or ` +
-      `result_aggregate_tool (count/sum/avg/min/max, optionally grouped) with result_id="${result.id}". ` +
-      `Only request the rows you actually need.`,
+    all
+      ? `To filter, sort or total it, call result_query_tool or result_aggregate_tool with result_id="${result.id}".`
+      : `To work with the rest WITHOUT loading it all: call result_query_tool (filter/sort/select/page) or ` +
+        `result_aggregate_tool (count/sum/avg/min/max, optionally grouped) with result_id="${result.id}". ` +
+        `Only request the rows you actually need.`,
     `[rye:result:${result.id}]`
   );
 
@@ -140,12 +157,15 @@ export function queryResult(args: {
   const result = getResult(args.result_id, sessionId);
   if (!result) return `No stored result with id "${args.result_id}". It may have expired.`;
 
-  let rows = result.rows;
+  // Each row with its place in the stored output: a text result's lines are found (a filter) and then read
+  // around (an offset), which needs the line's number.
+  let rows = result.rows.map((row, i) => ({ row, n: i + 1 }));
+  const filtered = (args.filters ?? []).length > 0;
   for (const filter of args.filters ?? []) {
     if (!result.columns.includes(filter.column)) {
       return `Unknown column "${filter.column}". Available: ${result.columns.join(", ")}.`;
     }
-    rows = rows.filter((r) => matches(r, filter));
+    rows = rows.filter((r) => matches(r.row, filter));
   }
 
   if (args.sort) {
@@ -153,24 +173,34 @@ export function queryResult(args: {
       return `Unknown sort column "${args.sort.column}". Available: ${result.columns.join(", ")}.`;
     }
     const dir = args.sort.direction === "desc" ? -1 : 1;
-    rows = [...rows].sort((a, b) => dir * compare(a[args.sort!.column], b[args.sort!.column]));
+    rows = [...rows].sort((a, b) => dir * compare(a.row[args.sort!.column], b.row[args.sort!.column]));
   }
 
+  const text = result.kind === "text";
   const matched = rows.length;
   const offset = Math.max(args.offset ?? 0, 0);
-  const limit = Math.min(Math.max(args.limit ?? 20, 1), 200);
+  // Lines are short next to table rows: a text result (a tool's long output) reads in bigger pages.
+  const limit = Math.min(Math.max(args.limit ?? (text ? 100 : 20), 1), text ? TEXT_PAGE_LIMIT : 200);
   const page = rows.slice(offset, offset + limit);
+  const end = offset + page.length;
+  const more = end < matched ? ` (call again with offset=${end} for more)` : "";
+
+  if (text) {
+    // Found lines carry their number in the stored output ("532: …"); a plain read is the output as it was.
+    const body = page.map((r) => (filtered ? `${r.n}: ` : "") + String(r.row[TEXT_COLUMN] ?? "")).join("\n");
+    const header = filtered
+      ? `${matched.toLocaleString()} line(s) matched; showing ${offset + 1}–${end}${more}. Each starts with its line number: to read around one, call again without filters and offset = that number minus a few.`
+      : `Lines ${offset + 1}–${end} of ${matched.toLocaleString()}${more}`;
+    return `${header}\n\n${body}`;
+  }
 
   const columns = args.columns?.length
     ? args.columns.filter((c) => result.columns.includes(c))
     : result.columns;
   if (columns.length === 0) return `None of the requested columns exist. Available: ${result.columns.join(", ")}.`;
 
-  const shown = page.map((r) => Object.fromEntries(columns.map((c) => [c, r[c]])));
-  const end = offset + page.length;
-  const header =
-    `${matched.toLocaleString()} row(s) matched; showing ${offset + 1}–${end}` +
-    (end < matched ? ` (call again with offset=${end} for more)` : "");
+  const shown = page.map((r) => Object.fromEntries(columns.map((c) => [c, r.row[c]])));
+  const header = `${matched.toLocaleString()} row(s) matched; showing ${offset + 1}–${end}${more}`;
 
   return `${header}\n\n${renderRows(result, shown, columns)}`;
 }
