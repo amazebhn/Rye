@@ -1,10 +1,11 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
-import type { PendingPrompt, SSEEvent } from "@rye/shared";
+import type { GoalState, PendingPrompt, SSEEvent } from "@rye/shared";
 
 import type { AgentRecord, ChatRecord, MessageMeta, RenderMessage } from "./utils/types";
 import { chatSaveBody } from "./utils/types";
 import { isPermissionPrompt } from "./utils/approval";
 import { addPendingCall, startCall, withoutPendingCalls } from "./utils/pendingCalls";
+import { applySubagentUpdate, settleSubagents } from "./utils/subagents";
 import { onSyncMessage, publish, useSyncRefresh } from "./utils/sync";
 import { useSops } from "./contexts/SopContext";
 import { useSkills } from "./contexts/SkillContext";
@@ -18,6 +19,7 @@ import ChatSearchModal from "./components/shell/ChatSearch";
 import ChatHeader from "./components/chat/ChatHeader";
 import MessageList from "./components/chat/MessageList";
 import MessageInput from "./components/chat/MessageInput";
+import GoalPill from "./components/chat/GoalPill";
 import SopPanel from "./components/sops/SopPanel";
 import SkillPanel from "./components/skills/SkillPanel";
 import MemoryPanel from "./components/memory/MemoryPanel";
@@ -1079,6 +1081,30 @@ export default function App() {
       .finally(() => suggestFolder(chatId));
   }, [suggestFolder]);
 
+  // Each chat's /goal, kept by the server (goals.json): fetched when a chat opens, updated live by `goal` events.
+  const [chatGoals, setChatGoals] = useState<Record<string, GoalState | null>>({});
+  const setChatGoal = useCallback((chatId: string, goal: GoalState | null) => {
+    setChatGoals((prev) => (prev[chatId] === goal ? prev : { ...prev, [chatId]: goal }));
+  }, []);
+  // Opening a chat this tab knows nothing about yet: ask the server whether it has a goal being worked on.
+  const goalSessionId = activeChat?.sessionId;
+  useEffect(() => {
+    const chatId = activeChatId;
+    if (!chatId || chatId === QUICK_CHAT_ID || !goalSessionId) return;
+    let stale = false;
+    fetch(`/chat/goal/${encodeURIComponent(goalSessionId)}`)
+      .then((r) => (r.ok ? (r.json() as Promise<{ goal: GoalState | null }>) : { goal: null }))
+      .then(({ goal }) => {
+        if (stale) return;
+        // Live events win: only fill in a chat this tab hasn't heard about.
+        setChatGoals((prev) => (chatId in prev ? prev : { ...prev, [chatId]: goal?.status === "active" ? goal : null }));
+      })
+      .catch(() => {});
+    return () => {
+      stale = true;
+    };
+  }, [activeChatId, goalSessionId]);
+
   // Updates chatsRef synchronously too, so a send in the same tick sees the new env.
   const setChatEnv = useCallback((chatId: string, env: string) => {
     const apply = (list: ChatRecord[]) =>
@@ -1480,7 +1506,8 @@ export default function App() {
           const meta = m.meta ?? { startedAt: Date.now() };
           const change = patch(meta);
           // The run is over (every ending sets `finishedAt`): a call the model began but never made didn't run.
-          const kept = change.finishedAt !== undefined ? withoutPendingCalls(m) : m;
+          // Subagents still going stopped with the run (the server stops them too).
+          const kept = change.finishedAt !== undefined ? settleSubagents(withoutPendingCalls(m)) : m;
           return { ...kept, meta: { ...meta, ...change } };
         })
       );
@@ -1661,6 +1688,15 @@ export default function App() {
                 updated[updated.length - 1] = last;
                 return updated;
               });
+            } else if (event.type === "subagent" && event.subagent) {
+              // A subagent of the running spawn_subagents_tool call made progress: its row in the step updates.
+              // Subagents work in the background, so the call may sit in an earlier step of the reply by now.
+              const update = event.subagent;
+              updateMessages((prev) => {
+                const updated = [...prev];
+                updated[updated.length - 1] = applySubagentUpdate(updated[updated.length - 1], update);
+                return updated;
+              });
             } else if (event.type === "tool_result" && event.name) {
               const name = event.name;
               const content = event.content ?? "";
@@ -1754,6 +1790,8 @@ export default function App() {
               );
             } else if (event.type === "env_changed" && event.env_key) {
               setChatEnv(chatId, event.env_key);
+            } else if (event.type === "goal" && event.goal !== undefined) {
+              if (chatId !== QUICK_CHAT_ID) setChatGoal(chatId, event.goal);
             } else if (event.type === "error") {
               const errMsg = (event as { error?: string }).error ?? "Unknown error";
               runError = errMsg;
@@ -2131,6 +2169,15 @@ export default function App() {
           </React.Suspense>
         )}
         <MessageInput
+          toolbarStatus={
+            activeChatId && chatGoals[activeChatId] ? (
+              <GoalPill
+                goal={chatGoals[activeChatId]!}
+                onClear={() => void sendMessage("/goal clear")}
+                onDismiss={() => setChatGoal(activeChatId, null)}
+              />
+            ) : undefined
+          }
           onVoiceMode={startVoice}
           voice={voiceOn ? { state: voiceState, onEnd: endVoice } : undefined}
           input={input}

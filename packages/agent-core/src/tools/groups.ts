@@ -10,6 +10,7 @@ import { getCustomToolDefs } from "./custom.js";
 import { parseToolName } from "../mcp/client.js";
 
 export const CORE_GROUP = "core";
+export const SUBAGENTS_GROUP = "subagents";
 export const SQL_GROUP = "sql";
 
 /**
@@ -65,6 +66,8 @@ const STATIC_GROUPS: Array<{ id: string; description: string; tools: string[] }>
       "spawn_subagents_tool",
     ],
   },
+  // Loaded by the loop when the agent spawns subagents, so its description costs nothing until then.
+  { id: SUBAGENTS_GROUP, description: "Collect findings from subagents started this run (loads when subagents are started)", tools: ["subagent_results_tool"] },
   { id: SQL_GROUP, description: "SQL databases (MySQL, PostgreSQL): queries, schema, connections, finding tables", tools: ["sql_query_tool", "sql_schema_tool", "sql_list_databases_tool", "find_tables_tool"] },
   {
     id: "aws",

@@ -48,9 +48,9 @@ export default function SidebarButton() {
     <button
       type="button"
       className="icon-btn sidebar-toggle-btn"
-      style={{ color: "var(--main-fg-muted)" }}
       onClick={(e) => show(e.currentTarget)}
       title="Open sidebar"
+      aria-label="Open sidebar"
     >
       <PanelLeftOpen size={18} />
     </button>

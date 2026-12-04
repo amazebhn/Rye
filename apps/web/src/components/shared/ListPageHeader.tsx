@@ -39,7 +39,7 @@ export interface ListPageHeaderProps {
   /** The page's sections, as the app's segmented control (they are navigation, so they sit on the left). */
   tabs?: { label: string; value: string; onChange: (value: string) => void; options: ListPageTab[] };
   /**
-   * A compact filter (a `list-head-select`) on the right, before the view toggle. One that only
+   * A compact filter (a `ListFilter`) on the right, before the view toggle. One that only
    * applies to some sections keeps its place in the others (`list-head-reserved`, or a
    * `list-head-swap` with what the other section has there), so the toolbar doesn't move.
    */

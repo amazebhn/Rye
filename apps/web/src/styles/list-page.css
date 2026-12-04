@@ -31,28 +31,62 @@
 }
 .list-head-search .sop-search-input:focus { border-color: var(--main-accent); }
 .list-head-search .sop-search-input::placeholder { color: var(--main-fg-faint); }
+/*
+ * One set of controls (the user found them not up to the app's standard: four heights, mixed corners and text
+ * sizes, a native select). Every control is 30px tall with --radius-md corners and 12.5px text. Segmented
+ * controls (a page's sections, the list/grid toggle) are one style, the app's .sop-diff-tabs: a filled track,
+ * 2px inset, 26px segments, the chosen one raised. Single controls (search, filter, icon buttons) are framed:
+ * a 1px --main-border on the page's background.
+ */
 .list-head-views {
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   gap: 2px;
   height: 30px;
+  box-sizing: border-box;
   padding: 2px;
-  border: 1px solid var(--main-border);
   border-radius: var(--radius-md);
+  background: var(--main-surface-alt);
 }
-.list-head-views .sop-view-btn { width: 24px; height: 24px; padding: 0; border-radius: var(--radius-sm); }
+.list-head-views .sop-view-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--main-fg-muted);
+}
 .list-head-views .sop-view-btn:not(:disabled):hover { color: var(--main-fg); }
-.list-head-views .sop-view-btn.active { background: var(--main-surface-alt); color: var(--main-accent); }
+.list-head-views .sop-view-btn.active {
+  background: var(--main-bg);
+  color: var(--main-fg);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.08), 0 0 0 1px rgba(16, 24, 40, 0.04);
+}
 .list-head-views .sop-view-btn:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
 .list-head-actions { flex-shrink: 0; margin-left: auto; display: flex; align-items: center; gap: 6px; }
+/* A toolbar's own icon buttons (MCP's reload, Memory's re-index): framed, like the search field and filter. */
 .list-head-actions > .icon-btn,
-.list-head-swap > .icon-btn { width: 28px; height: 28px; padding: 0; }
+.list-head-icon-btn {
+  flex-shrink: 0;
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-md);
+  background: var(--main-bg);
+  color: var(--main-fg-muted);
+  cursor: pointer;
+}
 .list-head-actions > .icon-btn:not(:disabled):hover,
-.list-head-swap > .icon-btn:not(:disabled):hover { background: var(--main-surface); color: var(--main-fg-muted); }
+.list-head-icon-btn:not(:disabled):hover { background: var(--main-surface); color: var(--main-fg); }
 .list-head-actions > .icon-btn:focus-visible,
-.list-head-swap > .icon-btn:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
-.list-head-primary { height: 30px; min-width: 128px; justify-content: center; }
+.list-head-icon-btn:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+.list-head-icon-btn:disabled { opacity: 0.55; cursor: default; }
+.list-head-primary { height: 30px; min-width: 128px; justify-content: center; border-radius: var(--radius-md); font-size: 12.5px; }
 .list-head-primary:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 2px; }
 .list-head-search .sop-search-input:disabled,
 .list-head-views .sop-view-btn:disabled { opacity: 0.55; cursor: not-allowed; }
@@ -81,11 +115,32 @@
 .list-head-tabs .sop-diff-tab.active .list-head-tab-count { color: var(--main-fg-muted); }
 .list-head-tab-short { display: none; }
 
-/* A compact choice in the toolbar (Memory's entry type, Tools' environment): Settings' select at the
-   toolbar's height, with an icon inside it. */
-.list-head-select { position: relative; flex-shrink: 0; display: inline-flex; align-items: center; width: 132px; }
-.list-head-select > svg { position: absolute; left: 10px; color: var(--main-fg-muted); pointer-events: none; }
-.list-head-select .settings-select { height: 30px; padding-left: 29px; }
+/* A compact choice in the toolbar (ListFilter: Memory's entry type, Tools' environment): a framed 30px button
+   (icon, the current choice, a chevron) opening the app's own menu. */
+.list-filter { flex-shrink: 0; display: inline-flex; width: 140px; }
+.list-filter > .code-menu { width: 100%; }
+.list-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 8px 0 10px;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-md);
+  background: var(--main-bg);
+  color: var(--main-fg);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.list-filter-btn:hover,
+.list-filter-btn.active { background: var(--main-surface); }
+.list-filter-btn:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+.list-filter-icon, .list-filter-chevron { flex-shrink: 0; color: var(--main-fg-muted); }
+.list-filter-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.list-filter-menu { top: calc(100% + 6px); width: max(100%, 200px); }
 /* In the primary button's place (ListPageHeader's `end`), at its width. */
 .list-head-select--end { width: 128px; }
 /* A control that belongs to another section of the page keeps its place, so nothing beside it moves. */
@@ -105,8 +160,8 @@
 .list-page { position: relative; }
 
 @media (min-width: 768px) {
-  /* The header starts where a Settings page's heading does (its 46px top bar + 20px). */
-  .sop-panel-body.list-page-body { padding-top: 66px; scrollbar-gutter: stable; }
+  /* The header starts where a Settings page's heading does (its 55px top bar + 20px). */
+  .sop-panel-body.list-page-body { padding-top: 75px; scrollbar-gutter: stable; }
   .list-page-frame {
     display: flex;
     flex-direction: column;
@@ -136,9 +191,10 @@
   .list-page-menu {
     position: absolute;
     top: 0;
-    left: 20px;
+    /* Where every collapsed page has the sidebar button (shell.css): left edge 10px, centred in the 55px top bars. */
+    left: 10px;
     z-index: 5;
-    height: 45px;
+    height: 55px;
     display: flex;
     align-items: center;
   }

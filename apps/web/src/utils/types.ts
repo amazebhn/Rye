@@ -27,6 +27,25 @@ export interface ToolCall {
   durationMs?: number;
   /** Code sessions: when the call started (epoch ms, the log's time), until its result gives `durationMs`. */
   startedAt?: number;
+  /** spawn_subagents_tool: each subagent's progress, from the `subagent` events (utils/subagents.ts). Saved with the chat. */
+  subagents?: SubagentRun[];
+}
+
+/** One subagent of a spawn_subagents_tool call, as the chat shows it. */
+export interface SubagentRun {
+  /** Its id (`sa_k3f2`), from its first update. */
+  id?: string;
+  task: string;
+  /** queued: waiting for a free slot. */
+  status: "queued" | "running" | "done" | "error";
+  model?: string;
+  /** Its own tool calls; a result holds only the start of the output. */
+  calls: ToolCall[];
+  /** done: its findings; error: what went wrong. */
+  report?: string;
+  /** Browser times (epoch ms). */
+  startedAt?: number;
+  endedAt?: number;
 }
 
 export interface AgentTurn {

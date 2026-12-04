@@ -4,6 +4,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { normalizeContext, type Api, type AssistantMessage, type Context, type Model } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
+import { CONTINUE_MESSAGE } from "../src/agent/continue.js";
 import { getSettings, type Settings } from "../src/config.js";
 import { CLAUDE_WEB_TOOLS, buildOpeningPrompt, claudeAgentSdkApi, closeClaudeSessions, isHarnessToolEvent } from "../src/harness/claude-sdk.js";
 import { providerForModel, resolveModel, usesClaudeHarness } from "../src/llm-provider.js";
@@ -200,6 +201,22 @@ describe("claude harness adapter", () => {
     expect(log.queries).toBe(1);
     expect(textOf(reply)).toBe("Paris: [awaiting response]");
     expect(log.toolResults).toEqual([["[awaiting response]", "The user replied:", "Paris, France"]]);
+  });
+
+  test("Continue after the tool-round limit reaches the model without Rye's [System] tag (which reads as an injection inside a tool result)", async () => {
+    const log = newLog();
+    const api = claudeAgentSdkApi({ query: fakeQuery(log) });
+    const context: Context = { systemPrompt: "v1", tools: [weatherTool], messages: [{ role: "user", content: "weather?", timestamp: 1 }] };
+    await turn(api, context, { sessionId: "chat-continue" });
+    context.messages.push(
+      { role: "toolResult", toolCallId: "toolu_1", toolName: "get_weather", content: [{ type: "text", text: "sunny" }], isError: false, timestamp: 2 },
+      { role: "user", content: `<rye_context>time</rye_context>\n${CONTINUE_MESSAGE}`, timestamp: 3 },
+    );
+    await turn(api, context, { sessionId: "chat-continue" });
+    const [delivered] = log.toolResults;
+    expect(delivered.slice(0, 2)).toEqual(["sunny", "The user replied:"]);
+    expect(delivered.join("\n")).not.toContain("[System]");
+    expect(delivered[2]).toEndWith("\nContinue the investigation where you stopped: don't repeat tool calls you already made, and answer as soon as the evidence supports it.");
   });
 
   test("tools added mid-run reach the model before its next turn", async () => {

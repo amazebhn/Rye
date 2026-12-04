@@ -34,6 +34,37 @@
   background: var(--color-bg);
 }
 
+/*
+ * The sidebar toggle, open and collapsed, on a wider screen (a phone has its own sizes below). One 30px button
+ * like the top bars' other controls. Open, the sidebar's header is the chat header's height (55px), so the
+ * wordmark and the close button sit level with the chat's title and controls. Collapsed, the open button is in
+ * one place on every page: its left edge 10px from the window, which puts its icon in the column the sidebar's
+ * nav icons were in, centred in whatever top bar holds it (all 55px) or, on a list page, where a top bar would
+ * centre it. A toggle moves nothing on the page.
+ */
+@media (min-width: 768px) {
+  .sidebar:not(.sidebar--drawer) .sidebar-header { min-height: 55px; padding: 0 8px; box-sizing: border-box; }
+  .sidebar-collapse-btn,
+  .sidebar-toggle-btn {
+    flex-shrink: 0;
+    width: 30px;
+    height: 30px;
+    display: inline-grid;
+    place-items: center;
+    padding: 0;
+    border-radius: var(--radius-md);
+  }
+  .sidebar-collapse-btn { color: var(--color-fg-muted); }
+  .sidebar-collapse-btn:hover { background: var(--color-surface); color: var(--color-fg); }
+  .sidebar-toggle-btn { color: var(--main-fg-muted); }
+  .sidebar-toggle-btn:hover { background: var(--main-surface); color: var(--main-fg); }
+  .chat-header > .sidebar-toggle-btn { margin-left: -18px; }
+  .sop-panel-header > .sidebar-toggle-btn { margin-left: -10px; }
+  /* Every top bar is the chat header's 55px (Settings', an opened SOP's or agent's), so the sidebar's header lines
+     up with all of them; list pages start their header where a Settings heading starts (list-page.css). */
+  .sop-panel-header { min-height: 55px; box-sizing: border-box; }
+}
+
 .sidebar-wordmark {
   font-family: var(--font-ui);
   font-weight: 600;
@@ -48,18 +79,11 @@
   cursor: default;
 }
 
-.sidebar-wordmark::before {
-  content: "R";
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: var(--radius-xs);
-  background: var(--color-surface-alt);
-  color: var(--color-fg-muted);
-  font-size: 11px;
-  font-weight: 600;
+/* The logo (assets/rye.svg, the favicon), beside the name. The file draws its own rounded square. */
+.sidebar-logo {
+  display: block;
+  width: 20px;
+  height: 20px;
   flex-shrink: 0;
 }
 
@@ -1296,7 +1320,7 @@
   .sidebar--drawer .sidebar-item-title { font-size: 16px; }
   .sidebar--drawer .sidebar-folder-toggle { min-height: 40px; font-size: 16px; }
   .sidebar--drawer .sidebar-wordmark { font-size: 17px; }
-  .sidebar--drawer .sidebar-wordmark::before { width: 22px; height: 22px; font-size: 12px; }
+  .sidebar--drawer .sidebar-logo { width: 22px; height: 22px; }
   .sidebar--drawer .sidebar-chats-section { margin-top: 6px; }
   .sidebar--drawer .sidebar-section-label { padding: 2px 8px 0 16px; font-size: 13px; }
   .sidebar--drawer .sidebar-section-label .icon-btn { width: 32px; height: 32px; }

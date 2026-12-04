@@ -81,6 +81,8 @@ interface Props {
   modelSlot?: React.ReactNode;
   /** Replaces the default placeholder. */
   placeholder?: string;
+  /** Status shown in the toolbar after the model picker and + (the chat's /goal, GoalPill). */
+  toolbarStatus?: React.ReactNode;
   /** Opens voice mode (the main chat only); without it, or without a microphone API, there is no voice mode button. */
   onVoiceMode?: () => void;
   /**
@@ -118,6 +120,7 @@ export default function MessageInput({
   placeholder: placeholderOverride,
   onVoiceMode,
   voice,
+  toolbarStatus,
 }: Props) {
   const [canVoice] = React.useState(voiceModeSupported);
   const uploading = attachments.some((a) => a.status === "uploading");
@@ -276,6 +279,7 @@ export default function MessageInput({
                 />
               ))}
               {onAddFiles && <AttachMenu onFiles={onAddFiles} onRef={onAddReference} picked={references} />}
+              {toolbarStatus}
             </div>
             <div className="input-box-actions-right">
               {dictation.error && <span className="dictation-error" role="status">{dictation.error}</span>}

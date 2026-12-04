@@ -35,12 +35,49 @@ export interface PendingPrompt {
   live?: true;
 }
 
+/**
+ * What one subagent is doing (SSEEvent `subagent`). Subagents run in the background of the run that spawned
+ * them, so updates keep coming after the `spawn_subagents_tool` call itself has returned (its result lists the
+ * ids). `queued`, `start` (with its model), each of its tool calls (`tool_start` with arguments, `tool_result`
+ * with the start of the output), then `done` with its report or `error`.
+ */
+export interface SubagentUpdate {
+  /** The subagent's id (`sa_k3f2`), as the spawn call's result names it. */
+  id: string;
+  /** Its place among the run's subagents, 0-based. */
+  index: number;
+  task: string;
+  phase: "queued" | "start" | "tool_start" | "tool_result" | "done" | "error";
+  model?: string;
+  /** tool_start / tool_result: the tool, its arguments and its title ("Run SQL query"). */
+  name?: string;
+  args?: Record<string, unknown>;
+  title?: string;
+  /** tool_result: the output's start; done: the report; error: what went wrong. */
+  content?: string;
+  failed?: boolean;
+}
+
+/**
+ * A chat's /goal (SSEEvent `goal`): the condition, and where it stands. `active` while being worked on (`rounds`
+ * extra rounds so far, `lastReason` from the last check), `met`, or `stopped` (the round cap, or the check
+ * couldn't be made). Sent when it is set, after each check, and when cleared (`goal: null`).
+ */
+export interface GoalState {
+  condition: string;
+  status: "active" | "met" | "stopped";
+  rounds: number;
+  maxRounds: number;
+  lastReason?: string;
+  setAt: number;
+}
+
 /** Why an agent is answering a turn (SSEEvent `routed`). */
 export type AgentRouting = "chat" | "tag" | "auto" | "continue" | "handoff" | "follow-up";
 
 export type SSEEvent = {
   // `tool_pending` (name only): the model began writing a call; the `tool_start` for it follows with the arguments.
-  type: "session" | "agent" | "agent_turn_start" | "token" | "iter_start" | "tool_pending" | "tool_start" | "tool_result" | "usage" | "done" | "pause" | "prompt" | "iter_summary" | "error" | "sop_draft" | "env_changed" | "code_status";
+  type: "session" | "agent" | "agent_turn_start" | "token" | "iter_start" | "tool_pending" | "tool_start" | "tool_result" | "subagent" | "goal" | "usage" | "done" | "pause" | "prompt" | "iter_summary" | "error" | "sop_draft" | "env_changed" | "code_status";
   session_id?: string;
   /** Code sessions: the event's sequence number in the session's event log (also the SSE frame's `id:`). */
   seq?: number;
@@ -60,6 +97,10 @@ export type SSEEvent = {
    * `follow-up`: the decision model added its reply (agent replies). Shown in the reply's details.
    */
   routed?: AgentRouting;
+  /** On `subagent`: progress of one subagent of the running `spawn_subagents_tool` call. */
+  subagent?: SubagentUpdate;
+  /** On `goal`: the chat's goal as it now stands; null once cleared. */
+  goal?: GoalState | null;
   // tool_start / tool_result fields
   name?: string;
   args?: Record<string, unknown>;

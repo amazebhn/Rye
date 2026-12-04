@@ -45,7 +45,10 @@
   gap: 10px;
   flex-shrink: 0;
   background: var(--main-bg);
-  min-height: 44px;
+  /* One height whatever it holds (a chat's 30px buttons, or only Home's title): the sidebar's header matches it,
+     and showing or hiding the sidebar (whose button appears here when collapsed) never changes it. */
+  min-height: 55px;
+  box-sizing: border-box;
 }
 
 /* The header's contents ease in instead of snapping: the title whenever it changes (a new chat getting its title,
@@ -758,6 +761,9 @@
 }
 
 .md-body p { margin: 0.5em 0; color: var(--main-fg); }
+/* In a reply, a single line break is meant (a poem, an address, lines the model set apart): keep it, as chat apps
+   do. Only in replies: Markdown files shown in Artifacts may be hard-wrapped. Paragraphs only (see .subagent-report). */
+.md-reply p { white-space: pre-line; }
 .md-body p:first-child { margin-top: 0; }
 .md-body p:last-child  { margin-bottom: 0; }
 
@@ -1110,6 +1116,64 @@ svg.link-chip-icon {
   flex-shrink: 0;
   background: var(--main-bg);
 }
+
+/* The chat's /goal (GoalPill): a pill in the composer's toolbar after the model picker and +, the model picker's
+   size and shape, with a short state ("Goal · round 2 · 4m"); the goal in full is in its popover, which has the
+   + menu's surface (.attach-menu-pop). */
+.goal-pill-wrap { position: relative; display: inline-flex; min-width: 0; }
+.goal-pill {
+  min-width: 0;
+  max-width: 220px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 10px 0 8px;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-pill);
+  background: var(--main-bg);
+  color: var(--main-fg-muted);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.12s, color 0.12s, background 0.12s;
+}
+.goal-pill:hover,
+.goal-pill.is-open { background: var(--main-surface); color: var(--main-fg); }
+.goal-pill:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+.goal-pill-icon { flex-shrink: 0; color: var(--main-accent); }
+.goal-pill.is-met .goal-pill-icon,
+.goal-pop.is-met .goal-pill-icon { color: var(--color-success); }
+.goal-pill.is-stopped .goal-pill-icon,
+.goal-pop.is-stopped .goal-pill-icon { color: var(--main-warning-text); }
+.goal-pill-label { color: var(--main-fg); }
+.goal-pill-part { color: var(--main-fg-faint); font-variant-numeric: tabular-nums; }
+.goal-pill-part::before { content: "·"; margin-right: 5px; }
+.goal-pop {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 20;
+  width: 300px;
+  max-width: calc(100vw - 16px);
+  box-sizing: border-box;
+  padding: 12px 14px 10px;
+  border: 1px solid var(--sidebar-menu-border);
+  border-radius: var(--radius-2xl);
+  background: var(--sidebar-menu-bg);
+  box-shadow: var(--sidebar-menu-shadow);
+  color: var(--sidebar-menu-fg);
+  font-size: 13px;
+  transform-origin: bottom left;
+  animation: attach-menu-in 0.12s ease-out;
+}
+@media (prefers-reduced-motion: reduce) { .goal-pop { animation: none; } }
+.goal-pop-head { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+.goal-pop-condition { margin: 6px 0 8px; line-height: 1.45; white-space: pre-line; overflow-wrap: anywhere; max-height: 9em; overflow-y: auto; }
+.goal-pop-meta { margin: 0 0 4px; font-size: 12px; line-height: 1.45; color: var(--main-fg-muted); }
+.goal-pop-meta-lead { color: var(--main-fg); }
+.goal-pop-actions { display: flex; justify-content: flex-end; margin-top: 8px; }
 
 .input-bar {
   max-width: 720px;
@@ -2024,6 +2088,63 @@ button.timeline-step-head:hover,
   flex-direction: column;
   gap: 8px;
   margin: 2px 6px 8px 28px;
+}
+
+/* Subagents (SubagentList): a tool row per subagent, opening to its own calls and findings. */
+.subagent-row > .tool-row-head { align-items: flex-start; }
+.subagent-row > .tool-row-head > .tool-row-icon,
+.subagent-row > .tool-row-head > .tool-row-caret { margin-top: 3px; }
+.subagent-row > .tool-row-head > .tool-row-status,
+.subagent-row > .tool-row-head > .activity-spinner { margin-top: 4px; }
+.subagent-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+.subagent-text > .tool-row-label { flex: none; }
+/* Opened, the task keeps the lines the agent wrote it in. */
+.subagent-row.open > .tool-row-head .subagent-text > .tool-row-label {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+/* A report's single line breaks are meant (a haiku, an address, lines without list markers): Markdown would fold
+   them into spaces. Paragraphs only: in a list item the whitespace between it and a nested list would show. */
+.subagent-report > .md-body p {
+  white-space: pre-line;
+}
+.subagent-meta {
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--main-fg-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.subagent-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.subagent-report {
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-md);
+}
+.subagent-report.is-error {
+  border-color: color-mix(in srgb, var(--color-danger) 30%, var(--main-border));
+}
+.subagent-report > .md-body {
+  padding: 8px 10px;
+  max-height: 360px;
+  overflow: auto;
+}
+.subagent-empty {
+  margin: 0;
+  font-size: 12px;
+  color: var(--main-fg-faint);
 }
 
 /* Single-tool step: details sit directly in the step body */
@@ -3111,6 +3232,14 @@ button.timeline-step-head:hover,
   .md-body a.link-chip { max-width: 100%; overflow-wrap: anywhere; }
 
   .input-bar-wrap { padding: 8px 16px calc(10px + env(safe-area-inset-bottom)); }
+  /* The toolbar is tight on a phone: the goal pill is its icon (the popover says the rest). */
+  .goal-pill { width: 28px; padding: 0; justify-content: center; }
+  .goal-pill-label, .goal-pill-part { display: none; }
+  /* The popover spans the composer box (the nearest positioned box once the pill's wrap isn't), just above it, so
+     it never starts past the screen's edge: a phone browser widens the page for anything that does, even for a
+     frame, and doesn't narrow it again. */
+  .goal-pill-wrap { position: static; }
+  .goal-pop { left: 0; right: 0; width: auto; max-width: none; }
   .input-box { padding: 10px 8px 8px 12px; border-radius: 16px; }
   .chat-input { min-height: 1.5em; }
   .input-box-actions { gap: 6px; }

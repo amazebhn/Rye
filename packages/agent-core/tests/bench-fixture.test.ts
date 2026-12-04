@@ -102,7 +102,7 @@ describe("scoring", () => {
 describe("resuming a stopped run", () => {
   test("rebuilds whole groups from progress lines and drops a group that stopped part-way", async () => {
     const { runsFromLog } = await import("../bench/investigation/run.js");
-    const hardLines = HARD_QUESTIONS.map((q, i) => `  [hard map#2] ${i === 1 ? "✗" : "✓"} ${q.id}   11.7s     43k in   991 out  3 calls  find_tables×1 sql_query×2${i === 2 ? "  (closed)" : ""}`);
+    const hardLines = HARD_QUESTIONS.map((q, i) => `  [hard map#2] ${i === 1 ? "✗" : "✓"} ${q.id}   11.7s     43k in   991 out  3 calls  find_tables×1 sql_query×2${i === 3 ? " [paused 1×]" : ""}${i === 2 ? "  (closed)" : ""}`);
     const log = [
       "Investigation benchmark: tiers hard, modes map, 3 run(s).",
       ...hardLines,
@@ -117,6 +117,8 @@ describe("resuming a stopped run", () => {
     expect(g.outcomes.map((o) => o.correct)).toEqual(HARD_QUESTIONS.map((_, i) => i !== 1));
     expect(g.outcomes[0]).toMatchObject({ ms: 11_700, inputTokens: 43_000, outputTokens: 991, llmCalls: 3, toolCalls: 3, tools: { find_tables_tool: 1, sql_query_tool: 2 }, ended: "done" });
     expect(g.outcomes[2].ended).toBe("closed");
+    expect(g.outcomes[3]).toMatchObject({ pauses: 1, toolCalls: 3, tools: { find_tables_tool: 1, sql_query_tool: 2 } });
+    expect(g.outcomes[0].pauses).toBe(0);
   });
 });
 

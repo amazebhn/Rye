@@ -48,6 +48,12 @@ export async function forwardAgentTurn(
       case "tool_result":
         await send({ type: "tool_result", name: ev.name, content: ev.content });
         break;
+      case "subagent":
+        await send({ type: "subagent", subagent: ev.update });
+        break;
+      case "goal":
+        await send({ type: "goal", goal: ev.goal });
+        break;
       case "usage":
         await send({
           type: "usage",

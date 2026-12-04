@@ -252,6 +252,16 @@ function resultContent(content: string | (TextContent | ImageContent)[]): ToolOu
   );
 }
 
+/**
+ * A reply that travels inside a tool result loses Rye's "[System]" tag (kept everywhere else as the marker
+ * for Rye's own notes, e.g. Continue after the tool-round limit): a "[System]" line inside tool output is
+ * what a prompt injection looks like, and Opus treated the between-rounds nudge exactly so (benchmark,
+ * 2026-12-03).
+ */
+function withoutSystemTags(content: ToolOutcome["content"]): ToolOutcome["content"] {
+  return content.map((b) => (b.type === "text" ? { ...b, text: b.text.replace(/(^|\n)\[System\][ \t]*/g, "$1") } : b));
+}
+
 function toolOutcome(message: ToolResultMessage): ToolOutcome {
   const content = resultContent(message.content);
   return { content: content.length > 0 ? content : [{ type: "text", text: "(no output)" }], isError: message.isError };
@@ -353,7 +363,7 @@ async function continueSession(
         // The SDK is waiting on tool results, so the user's reply travels with the last one.
         if (i === waiting.length - 1 && replies.length > 0) {
           outcome.content.push({ type: "text", text: "The user replied:" });
-          for (const m of replies) outcome.content.push(...resultContent((m as UserMessage).content));
+          for (const m of replies) outcome.content.push(...withoutSystemTags(resultContent((m as UserMessage).content)));
         }
         session.deliverResult(r.toolCallId, outcome);
       });

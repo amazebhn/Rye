@@ -27,6 +27,16 @@ export function chatRequestKind(body: { system_prompt_suffix?: unknown; quick?: 
 }
 
 /**
+ * The model a turn runs on: an agent's own model when it has one, however it came to answer (tagged, auto-routed,
+ * handed off, a follow-up, its own chat), else the model the request asked for (the chat's picker, quick chat's
+ * low tier, voice's choice), else the default. The request's model used to win, and the web app sends the chat's
+ * model with every message, so a tagged agent never ran on its own model (the user noticed).
+ */
+export function turnModelFor(requested: string | undefined, agent: { model?: string | null } | null | undefined): string | undefined {
+  return agent?.model?.trim() || requested || undefined;
+}
+
+/**
  * The web app's voice mode (`voice: true`): every turn of the request, follow-up agents' included, is told in its
  * turn context that the reply will be read aloud (turn-context.ts VOICE_NOTE). Only a literal true counts.
  */

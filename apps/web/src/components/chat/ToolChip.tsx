@@ -27,6 +27,8 @@ import Stat from "../code/Stat";
 import Collapse from "../shared/Collapse";
 import InlineMarkdown from "./InlineMarkdown";
 import { StepContext } from "./stepContext";
+import SubagentList from "./SubagentList";
+import { SUBAGENT_RESULTS_TOOL, SUBAGENT_TOOL, activeSubagents, collectedSubagents } from "../../utils/subagents";
 
 /** A coding engine's step as one line (code chats): the label, an edit's ± counts, then a quiet note. */
 export function SummaryLine({ summary }: { summary: CodeToolSummary }) {
@@ -57,6 +59,8 @@ export const STATUS_TEXT: Record<ToolStatus, string> = {
 
 export function toolStatus(tc: ToolCall, live: boolean, awaiting: boolean): ToolStatus {
   if (awaiting) return "awaiting";
+  // Subagents work in the background after their call returned; the run settles them when it ends.
+  if (activeSubagents(tc) > 0) return "running";
   if (tc.result === undefined) return live ? "running" : "stopped";
   return isToolError(tc) ? "error" : "done";
 }
@@ -67,7 +71,8 @@ function toolIcon(name: string): LucideIcon {
   if (/^(Read|Write|Edit|MultiEdit|NotebookEdit)$/.test(name)) return FileText;
   if (name === "Bash") return SquareTerminal;
   if (name === "Grep" || name === "Glob") return Search;
-  if (/^(sql|mysql|result)_/.test(name)) return Database;
+  if (/^(sql|mysql|result)_/.test(name) || name === "find_tables_tool") return Database;
+  if (name === "read_code_tool") return FileText;
   if (/^(cloudwatch|rds|ecs|ec2|alb)_/.test(name)) return Cloud;
   if (name.startsWith("git_")) return GitBranch;
   if (name.startsWith("jira_")) return Ticket;
@@ -75,11 +80,11 @@ function toolIcon(name: string): LucideIcon {
   if (/sop|skill|artifact|stack_trace|log_to_source/.test(name)) return FileText;
   if (/memor|remember|forget/.test(name)) return Brain;
   if (name === "ask_user_tool") return MessageCircleQuestion;
-  if (name === "spawn_subagents_tool") return Workflow;
+  if (name === "spawn_subagents_tool" || name === "subagent_results_tool") return Workflow;
   return Wrench;
 }
 
-function RowStatus({ status }: { status: ToolStatus }) {
+export function RowStatus({ status }: { status: ToolStatus }) {
   const text = STATUS_TEXT[status];
   if (status === "running") return <span className="activity-spinner" role="img" aria-label={text} title={text} />;
   if (status === "done" || status === "error") {
@@ -185,6 +190,15 @@ export function ToolDetails({ tc, sessionId, status, onNewChat, className = "too
   // A code chat shows a command's output, an edit's lines or a file's text instead of raw arguments.
   const custom = React.useContext(StepContext)?.renderDetails?.(tc, status);
   if (custom !== undefined && custom !== null) return <div className={className}>{custom}</div>;
+  // Subagents: a row per subagent with its own calls and findings, instead of the task list and the raw reports.
+  // Collecting shows what it handed over the same way (once it has a result that names subagents).
+  if (tc.name === SUBAGENT_TOOL || (tc.name === SUBAGENT_RESULTS_TOOL && tc.result !== undefined && collectedSubagents(tc.result).length > 0)) {
+    return (
+      <div className={className}>
+        <SubagentList tc={tc} status={status} sessionId={sessionId} snapshot={tc.name === SUBAGENT_RESULTS_TOOL} />
+      </div>
+    );
+  }
   const argEntries = Object.entries(tc.args);
   // A pending approval's result is a placeholder for the model.
   const showResult = tc.result !== undefined && status !== "awaiting";

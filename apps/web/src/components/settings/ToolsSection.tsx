@@ -6,6 +6,7 @@ import { openAppPath, settingsPath } from "../../utils/routes";
 import { useIsMobile } from "../../utils/viewport";
 import { useSyncRefresh } from "../../utils/sync";
 import { SheetOptions, SheetSection } from "../shared/MobileListControls";
+import ListFilter from "../shared/ListFilter";
 
 type AvailabilityState = "ready" | "partial" | "off";
 
@@ -256,22 +257,18 @@ export default function ToolsSection({ focus }: { focus?: ToolFocus | null }) {
         onViewChange={setView}
         // No primary button here: the environment picker takes its place, at its width.
         end={
-          <label className="list-head-select list-head-select--end" title="Environment to check the tools in">
-            <Server size={13} aria-hidden="true" />
-            <select
-              className="settings-select"
-              value={envKey}
-              onChange={(e) => {
-                pickedEnv.current = true;
-                setEnvKey(e.target.value);
-              }}
-              aria-label="Environment"
-            >
-              {envOptions.map((env) => (
-                <option key={env.key} value={env.key}>{env.name}</option>
-              ))}
-            </select>
-          </label>
+          <ListFilter
+            className="list-head-select--end"
+            label="Environment"
+            title="Environment to check the tools in"
+            icon={Server}
+            value={envKey}
+            options={envOptions.map((env) => ({ value: env.key, label: env.name }))}
+            onChange={(key) => {
+              pickedEnv.current = true;
+              setEnvKey(key);
+            }}
+          />
         }
         onRefresh={checkAgain}
         mobileActiveFilters={stateFilter ? 1 : 0}

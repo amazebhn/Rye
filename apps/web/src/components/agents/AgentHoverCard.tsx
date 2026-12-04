@@ -1,10 +1,11 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Copy, Cpu, MessageSquare, User, Wrench, X } from "lucide-react";
 import type { AgentRecord } from "../../utils/types";
 import { useAgents } from "../../contexts/AgentContext";
 import { formatModelName } from "../../utils/modelNames";
 import AgentAvatar, { AgentBanner, formatToolGroup } from "./AgentAvatar";
+import { useKeepInView } from "../../utils/keepInView";
 
 const MENTION_RE = /(^|[\s(])@([a-zA-Z0-9][a-zA-Z0-9_-]{0,47})\b/g;
 
@@ -116,6 +117,7 @@ function summaryFor(agent: AgentRecord): string {
 export default function AgentHoverCard({ agent, children, placement = "bottom" }: Props) {
   const { openAgentChat, openAgentProfile } = useAgents();
   const triggerRef = useRef<HTMLSpanElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
   const openTimer = useRef<number | undefined>(undefined);
   const closeTimer = useRef<number | undefined>(undefined);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
@@ -131,6 +133,24 @@ export default function AgentHoverCard({ agent, children, placement = "bottom" }
     const t = window.setTimeout(() => setCopied(false), 1200);
     return () => window.clearTimeout(t);
   }, [copied]);
+
+  // The side was picked by an estimated height; with the card drawn, pick again by its real one: below when it
+  // fits, else above when that fits, else whichever has more room (useKeepInView then keeps it on screen).
+  const open = pos !== null;
+  useLayoutEffect(() => {
+    const card = cardRef.current;
+    const trigger = triggerRef.current;
+    if (!open || !card || !trigger || placement !== "bottom") return;
+    const t = trigger.getBoundingClientRect();
+    const h = card.offsetHeight;
+    const gap = 10;
+    const vh = window.visualViewport?.height ?? window.innerHeight;
+    const below = t.bottom + gap;
+    const above = t.top - gap - h;
+    const top = below + h <= vh - 12 ? below : above >= 12 ? above : vh - t.bottom > t.top ? below : Math.max(12, above);
+    if (Math.round(top) !== Math.round(card.getBoundingClientRect().top)) setPos((p) => (p ? { ...p, top } : p));
+  }, [open, placement]);
+  useKeepInView(cardRef, open, 12);
 
   function computePosition(): { top: number; left: number } | null {
     const el = triggerRef.current;
@@ -197,10 +217,11 @@ export default function AgentHoverCard({ agent, children, placement = "bottom" }
       {pos &&
         createPortal(
           <div
+            ref={cardRef}
             className="agent-contact-card"
             role="dialog"
             aria-label={`${agent.name} contact card`}
-            style={{ top: pos.top, left: pos.left, width: CARD_WIDTH }}
+            style={{ top: pos.top, left: pos.left, width: CARD_WIDTH, maxWidth: "calc(100vw - 24px)" }}
             onMouseEnter={keepOpen}
             onMouseLeave={scheduleClose}
             onClick={(e) => e.stopPropagation()}

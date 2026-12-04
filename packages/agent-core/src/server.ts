@@ -84,6 +84,7 @@ import { groupTitle, toolTitle } from "./tools/titles.js";
 import { toolGroupReport } from "./tools/availability.js";
 import { discoverRepos } from "./tools/code-search.js";
 import { enableKnowledgeMap } from "./relations/attach.js";
+import { goalStore } from "./agent/goal.js";
 import { DATA_DIR, getSettings, settingsForEnv, settings, CONFIG_FILE, getEffectiveSettings, getActiveEnv, setActiveEnv, setRuntimeModel, MODEL_TIERS, MODEL_SETTINGS_FILE, ModelOverridesSchema, readModelOverrides, writeModelOverrides } from "./config.js";
 import type { LlmProvider, ModelOverrides } from "./config.js";
 import { CLEF_MODELS, clefTarget, ollamaDecisionModelsOrEmpty, resolveDecisionModelId, warmOllamaDecisionModel } from "./decision/index.js";
@@ -466,6 +467,12 @@ app.post("/chat/", async (c) => {
           case "tool_result":
             await send({ type: "tool_result", name: ev.name, content: ev.content });
             break;
+          case "subagent":
+            await send({ type: "subagent", subagent: ev.update });
+            break;
+          case "goal":
+            await send({ type: "goal", goal: ev.goal });
+            break;
           case "usage":
             await send({ type: "usage", input_tokens: ev.input_tokens, output_tokens: ev.output_tokens, context_pct: ev.context_pct, model: ev.model, provider: ev.provider, cost_usd: ev.cost_usd });
             break;
@@ -626,6 +633,9 @@ app.post("/chat/", async (c) => {
 app.get("/chat/history", (c) => {
   return c.json(c.req.query("summary") ? chatStore.summaries() : chatStore.list());
 });
+
+// A chat's /goal (agent/goal.ts), for the goal row when the chat is opened; `goal` events keep it current after.
+app.get("/chat/goal/:sessionId", (c) => c.json({ goal: goalStore(DATA_DIR).get(c.req.param("sessionId")) }));
 
 app.get("/chat/history/:id", (c) => {
   const chat = chatStore.get(c.req.param("id"));

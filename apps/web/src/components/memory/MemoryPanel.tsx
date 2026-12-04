@@ -4,6 +4,7 @@ import { useMemories } from "../../contexts/MemoryContext";
 import type { KnowledgeDoc, KnowledgeSearchHit, Memory, MemoryKind } from "../../contexts/MemoryContext";
 import { SheetAction, SheetOptions, SheetSection } from "../shared/MobileListControls";
 import { ListPage } from "../shared/ListPageHeader";
+import ListFilter from "../shared/ListFilter";
 import { useIsMobile } from "../../utils/viewport";
 
 type MemoryTab = "facts" | "knowledge";
@@ -369,31 +370,24 @@ export default function MemoryPanel() {
         // One place, at the right of the header's second row, for each section's own control: the
         // entry type (Facts & Glossary) or re-index (Knowledge Base).
         <div className="list-head-swap">
-          <label
-            className={`list-head-select${tab === "facts" ? "" : " list-head-reserved"}`}
+          <ListFilter
+            className={tab === "facts" ? "" : "list-head-reserved"}
+            label="Entry type"
             title="Show one type of entry"
-          >
-            <SlidersHorizontal size={13} aria-hidden="true" />
-            <select
-              className="settings-select"
-              value={kindFilter}
-              onChange={(e) => setKindFilter(e.target.value as MemoryKind | "all")}
-              aria-label="Entry type"
-            >
-              {KIND_FILTERS.map((k) => (
-                <option key={k} value={k}>{k === "all" ? "All types" : `${KIND_LABELS[k]}s`}</option>
-              ))}
-            </select>
-          </label>
+            icon={SlidersHorizontal}
+            value={kindFilter}
+            options={KIND_FILTERS.map((k) => ({ value: k, label: k === "all" ? "All types" : `${KIND_LABELS[k]}s` }))}
+            onChange={(k) => setKindFilter(k as MemoryKind | "all")}
+          />
           <button
             type="button"
-            className={`icon-btn faint${tab === "knowledge" ? "" : " list-head-reserved"}`}
+            className={`list-head-icon-btn${tab === "knowledge" ? "" : " list-head-reserved"}`}
             onClick={() => void handleReindex()}
             disabled={reindexing}
             title={`Re-index & re-embed all knowledge notes (${embeddingBadge})`}
             aria-label="Re-index knowledge notes"
           >
-            <Sparkles size={13} className={reindexing ? "spin" : ""} />
+            <Sparkles size={14} className={reindexing ? "spin" : ""} />
           </button>
         </div>
       }

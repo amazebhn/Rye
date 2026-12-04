@@ -830,13 +830,17 @@ export default function Sidebar({
       aria-label={drawer ? "Menu" : undefined}
     >
       <div className="sidebar-header">
-        <span className="sidebar-wordmark">Rye</span>
+        <span className="sidebar-wordmark">
+          {/* The app's logo (the favicon: assets/rye.svg), as a company shows its mark beside its name. */}
+          <img src="/rye.svg" alt="" className="sidebar-logo" width={20} height={20} />
+          Rye
+        </span>
         {drawer ? (
           <button type="button" className="icon-btn faint sidebar-close-btn" onClick={onClose} title="Close menu" aria-label="Close menu">
             <X size={20} aria-hidden="true" />
           </button>
         ) : (
-          <button className="icon-btn faint" onClick={onClose} title="Close sidebar">
+          <button type="button" className="icon-btn sidebar-collapse-btn" onClick={onClose} title="Close sidebar" aria-label="Close sidebar">
             <PanelLeftClose size={18} />
           </button>
         )}

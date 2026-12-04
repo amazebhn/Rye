@@ -30,6 +30,7 @@ import type { SOP } from "../sop/store.js";
 import { TOOLS, executeTool, drainPendingDraftEvents, setMemoryStore, setKnowledgeStore, setSopStore, setSkillStore, setSopDraftMode } from "../tools/index.js";
 import {
   CORE_GROUP,
+  SUBAGENTS_GROUP,
   LOAD_TOOLS_TOOL_NAME,
   SQL_GROUP,
   forgetToolGroups,
@@ -48,7 +49,12 @@ import {
 import { LEGACY_MYSQL_NAME, describeConnections, listConnections } from "../db/connections.js";
 import { ASK_USER_TOOL_NAME, normalizeAskUserArgs } from "../tools/ask-user.js";
 import { installDecisionToolGroupSelector } from "../decision/tool-groups.js";
-import { runSubagents } from "./subagent.js";
+import { runSubagent } from "./subagent.js";
+import { MAX_WAIT_MS, PER_RUN_LIMIT, SubagentPool } from "./subagent-pool.js";
+import { MAX_TASKS_PER_SPAWN, SPAWN_SUBAGENTS_TOOL, SUBAGENT_RESULTS_TOOL } from "../tools/subagent.js";
+import { checkGoal, GOAL_MAX_ROUNDS, goalNote, goalPrompt, goalStatusText, goalStore, parseGoalCommand, type GoalStore } from "./goal.js";
+import type { GoalState } from "@rye/shared";
+import type { SubagentUpdate } from "@rye/shared";
 import { toolLimitMessage } from "./continue.js";
 import { OLD_TOOL_RESULT_MAX_CHARS, shrinkOldToolResults } from "./trim.js";
 import { historyResultBudget, resultCharLimit } from "./tool-output.js";
@@ -67,6 +73,7 @@ import {
   stripTurnContext,
 } from "./turn-context.js";
 import type { AgentDefinition } from "../agents/store.js";
+import { turnModelFor } from "../agents/turns.js";
 import { readAgentSettings, subagentReminder } from "../agents/settings.js";
 import { readUserProfile, userPromptLine } from "../profile/store.js";
 import { UsageStore } from "../usage/store.js";
@@ -524,6 +531,10 @@ export type AgentEvent =
   | { type: "tool_pending"; name: string }
   | { type: "tool_start"; name: string; args: Record<string, unknown> }
   | { type: "tool_result"; name: string; content: string }
+  // Progress of one subagent of the spawn_subagents_tool call that is running.
+  | { type: "subagent"; update: SubagentUpdate }
+  // The chat's /goal changed: set, checked, met, stopped, or cleared (null).
+  | { type: "goal"; goal: GoalState | null }
   | { type: "usage"; input_tokens: number; output_tokens: number; context_pct: number; model: string; provider: string; cost_usd: number | null }
   | { type: "pause"; message: string; rounds: number }
   | { type: "prompt"; prompt_id: string; prompt_type: "yesno" | "choice" | "text"; question: string; options?: string[]; multi_select?: boolean }
@@ -685,7 +696,61 @@ async function summarizeIteration(
   }
 }
 
-export async function* runAgent(
+type RunAgentArgs = Parameters<typeof runAgentTurn> extends [SubagentPool, GoalStore, ...infer Rest] ? Rest : never;
+
+/** Marks a pause in the model's stream to pass on subagent progress (`withSubagentTicks`). */
+const SUBAGENT_TICK = Symbol("subagent tick");
+
+/** What spawn_subagents_tool returns: the ids, and how to get their findings. */
+function spawnedText(started: Array<{ id: string; task: string }>, cut: boolean): string {
+  return [
+    `Started ${started.length} subagent${started.length === 1 ? "" : "s"} in the background:`,
+    ...started.map((s) => `- ${s.id}: ${s.task.length > 140 ? `${s.task.slice(0, 140)}…` : s.task}`),
+    ...(cut ? [`(Only the first ${MAX_TASKS_PER_SPAWN} tasks were started; start the rest in another call.)`] : []),
+    ...(started.length > PER_RUN_LIMIT ? [`${PER_RUN_LIMIT} work at a time; the rest start as those finish.`] : []),
+    "Keep working on other parts meanwhile. Collect their findings with subagent_results_tool (it can wait for them); " +
+      "any you haven't collected are given to you before you finish.",
+  ].join("\n");
+}
+
+/** Given to the agent when it finished while subagent findings were still out (the end-of-turn check). */
+export const SUBAGENT_FINDINGS_NOTE =
+  "[System] Your subagents have finished. Their findings are below. If they change or add to your answer, give the corrected answer in full; if they don't, say so in one short sentence.";
+
+/**
+ * One agent run. Its subagents (spawn_subagents_tool) live in a pool that belongs to the run: whatever is still
+ * going when the run ends (an answer, a question to the user, an error, Stop) is stopped here.
+ */
+export async function* runAgent(...args: RunAgentArgs): AsyncGenerator<AgentEvent> {
+  const [sessionId, message] = args;
+  const goals = goalStore(DATA_DIR);
+  // /goal (agent/goal.ts): showing or clearing it is answered here, without the model; setting it starts the work.
+  const command = parseGoalCommand(message);
+  if (command && command.kind !== "set") {
+    const was = command.kind === "clear" ? goals.clear(sessionId) : goals.get(sessionId);
+    if (command.kind === "clear") yield { type: "goal", goal: null };
+    yield { type: "session", session_id: sessionId };
+    yield { type: "iter_start" };
+    yield { type: "token", content: goalStatusText(was, command.kind === "clear") };
+    yield { type: "done", session_id: sessionId };
+    return;
+  }
+  if (command) {
+    const goal = goals.set(sessionId, { condition: command.condition, status: "active", rounds: 0, maxRounds: GOAL_MAX_ROUNDS, setAt: Date.now() });
+    yield { type: "goal", goal };
+    args[1] = goalPrompt(command.condition);
+  }
+  const pool = new SubagentPool({ sessionId, run: runSubagent });
+  try {
+    yield* runAgentTurn(pool, goals, ...args);
+  } finally {
+    pool.cancelAll("Stopped: the run ended before it finished.");
+  }
+}
+
+async function* runAgentTurn(
+  pool: SubagentPool,
+  goals: GoalStore,
   sessionId: string,
   userMessage: string,
   sopStore: SOPStore,
@@ -748,7 +813,7 @@ export async function* runAgent(
 
   const history = getSession(sessionId);
 
-  const effectiveModelOverride = modelOverride || agent?.model || undefined;
+  const effectiveModelOverride = turnModelFor(modelOverride, agent);
   const model = await resolveModel(settings, await resolveModelId(settings, effectiveModelOverride));
   log("info", `using model ${model.id} via ${model.provider} @ ${model.baseUrl}${agent ? ` (agent=@${agent.slug})` : ""}`);
   const labelModel = await resolveModel(settings, await resolveTaskModelId(settings, "labels"));
@@ -964,8 +1029,10 @@ export async function* runAgent(
   // Who is speaking this turn; stamped on its replies (persist below) and used to tell earlier speakers apart.
   const speaker = agent ? `${agent.name} (@${agent.slug})` : "Rye";
   const earlierSpeakers = speakersNote(history, speaker);
+  const activeGoal = goals.active(sessionId);
   const turnContext = buildTurnContext({
     notes: [
+      ...(activeGoal ? [goalNote(activeGoal)] : []),
       ...(earlierSpeakers ? [earlierSpeakers] : []),
       ...(mcpConfigDecision ? [`**MCP configuration result:** ${mcpConfigDecision}\nReport this result clearly to the user.`] : []),
       ...(codeStart ? [codeStart.note] : []),
@@ -1017,6 +1084,48 @@ export async function* runAgent(
           }),
         ])
       : work;
+  // Subagents report while the agent does other things: their updates are yielded whenever the loop waits on
+  // something (a tool, a subagent wait) and between model events.
+  async function* drainWhile<T>(work: Promise<T>): AsyncGenerator<AgentEvent, T> {
+    let settled = false;
+    const tracked = work.finally(() => {
+      settled = true;
+      pool.poke();
+    });
+    tracked.catch(() => {});
+    for (;;) {
+      for (const update of pool.take()) yield { type: "subagent", update };
+      if (settled) break;
+      await untilCancelled(pool.next());
+    }
+    return await tracked;
+  }
+  const subagentEvents = function* (): Generator<AgentEvent> {
+    for (const update of pool.take()) yield { type: "subagent", update };
+  };
+  // The model's stream, interleaved with a tick whenever a background subagent reports, so its progress shows
+  // the moment it happens even while the model is silent (working out its next step). Without active subagents
+  // it is the plain stream.
+  async function* withSubagentTicks<T>(src: AsyncIterable<T>): AsyncGenerator<T | typeof SUBAGENT_TICK> {
+    const it = src[Symbol.asyncIterator]();
+    try {
+      let pending = it.next();
+      for (;;) {
+        const r = pool.active()
+          ? await Promise.race([pending.then((res) => ({ res })), pool.next().then(() => null)])
+          : { res: await pending };
+        if (r === null) {
+          yield SUBAGENT_TICK;
+          continue;
+        }
+        if (r.res.done) return;
+        yield r.res.value;
+        pending = it.next();
+      }
+    } finally {
+      await it.return?.();
+    }
+  }
   // Persist what happened so the next turn has a valid history and knows the reply was cut short.
   const finishCancelled = () => {
     closeOrphanToolCalls(context.messages);
@@ -1041,12 +1150,13 @@ export async function* runAgent(
   // Agent loop — keep going until the model stops calling tools
   const MAX_ITERATIONS = 10;
   const TOOL_TIMEOUT_MS = 60_000;
-  const SUBAGENT_TIMEOUT_MS = 3 * 60_000; // subagents run their own loops — needs 3 min
   let iteration = 0;
   let finished = false;
   const calledToolSigs = new Set<string>(); // tracks ALL calls to catch cycles across iterations
   // Full output of large results, which later model calls only see truncated.
   const largeResults = new Map<string, string>();
+  // This run's tool calls in a line each, the evidence a /goal check reads.
+  const runSteps: string[] = [];
 
   while (iteration < MAX_ITERATIONS) {
     if (cancelled()) {
@@ -1095,7 +1205,10 @@ export async function* runAgent(
       let holding = true;
 
       try {
-        for await (const event of s) {
+        for await (const event of withSubagentTicks(s)) {
+          // Background subagents' progress, shown while the model writes (or is silent).
+          yield* subagentEvents();
+          if (event === SUBAGENT_TICK) continue;
           // Tools the harness ran itself (Claude Code's web search and fetch) show up as ordinary tool steps.
           if (isHarnessToolEvent(event as { type: string })) {
             const tool = event as unknown as HarnessToolEvent;
@@ -1260,13 +1373,23 @@ export async function* runAgent(
     }
 
     // Summarize context if approaching the window limit
-    const { messages: compacted, compacted: didCompact } = await compactMessages(
-      context.messages,
-      model.contextWindow,
-      assistantMessage.usage.input,
-      compactionModel,
-      await keyFor(compactionModel)
-    );
+    let compaction: Awaited<ReturnType<typeof compactMessages>>;
+    try {
+      compaction = yield* drainWhile(keyFor(compactionModel).then((key) => compactMessages(
+        context.messages,
+        model.contextWindow,
+        assistantMessage!.usage.input,
+        compactionModel,
+        key
+      )));
+    } catch (err) {
+      if (cancelled()) {
+        finishCancelled();
+        return;
+      }
+      throw err;
+    }
+    const { messages: compacted, compacted: didCompact } = compaction;
     if (didCompact) {
       log("warn", `context summarized: ${context.messages.length} → ${compacted.length} messages`);
       context.messages = compacted;
@@ -1280,6 +1403,64 @@ export async function* runAgent(
     log("info", `assistant responded — ${toolCalls.length} tool call(s), stopReason=${assistantMessage.stopReason}`);
 
     if (assistantMessage.stopReason !== "toolUse") {
+      // The agent answered while subagent findings were still out: wait for them and give them to it, so the
+      // answer accounts for them. A new user turn, not a tool result: under the Claude harness a note inside
+      // a tool result reads as an injection, a turn after a finished reply doesn't.
+      if (pool.outstanding() && iteration < MAX_ITERATIONS) {
+        log("info", "reply finished with subagent findings outstanding; waiting for them");
+        try {
+          yield* drainWhile(pool.wait(null, "all", MAX_WAIT_MS));
+        } catch {
+          if (cancelled()) {
+            finishCancelled();
+            return;
+          }
+        }
+        pool.cancelAll("Stopped: it was still running when the agent finished.");
+        yield* subagentEvents();
+        context.messages.push({ role: "user", content: `${SUBAGENT_FINDINGS_NOTE}\n\n${pool.collect(null)}`, timestamp: Date.now() });
+        continue;
+      }
+      // /goal (agent/goal.ts): a separate, cheap model call checks the goal against this run; not met, the agent
+      // gets another round with the reason, up to the cap. Like the subagent findings, as a new user turn.
+      const goal = goals.active(sessionId);
+      if (goal) {
+        const reply = assistantMessage.content.map((b) => (b.type === "text" ? b.text : "")).join("").trim();
+        let check: Awaited<ReturnType<typeof checkGoal>> = null;
+        try {
+          check = yield* drainWhile(keyFor(labelModel).then((key) => checkGoal({ condition: goal.condition, reply, steps: runSteps }, labelModel, key, signal)));
+        } catch {
+          if (cancelled()) {
+            finishCancelled();
+            return;
+          }
+        }
+        const update = (patch: Partial<GoalState>): GoalState => goals.set(sessionId, { ...goal, ...patch });
+        if (!check) {
+          yield { type: "goal", goal: update({ status: "stopped", lastReason: "Rye couldn't check it: the checking model didn't answer." }) };
+        } else if (check.met) {
+          log("info", `goal met after ${goal.rounds} extra round(s): ${check.reason}`);
+          yield { type: "goal", goal: update({ status: "met", lastReason: check.reason }) };
+        } else if (check.impossible) {
+          log("info", `goal can't be met: ${check.reason}`);
+          yield { type: "goal", goal: update({ status: "stopped", lastReason: `Can't be met as stated: ${check.reason}` }) };
+        } else if (goal.rounds >= goal.maxRounds) {
+          yield { type: "goal", goal: update({ status: "stopped", lastReason: `Not met after ${goal.rounds} extra rounds: ${check.reason}` }) };
+        } else if (iteration >= MAX_ITERATIONS) {
+          // Out of rounds for this run: pause (Continue picks it up; the goal stays active).
+          yield { type: "goal", goal: update({ lastReason: check.reason }) };
+          break;
+        } else {
+          log("info", `goal not met (round ${goal.rounds + 1}/${goal.maxRounds}): ${check.reason}`);
+          yield { type: "goal", goal: update({ rounds: goal.rounds + 1, lastReason: check.reason }) };
+          context.messages.push({
+            role: "user",
+            content: `[System] Your goal isn't met yet: ${check.reason}\nKeep working toward it: ${goal.condition}`,
+            timestamp: Date.now(),
+          });
+          continue;
+        }
+      }
       // Model finished — no more tool calls
       finished = true;
       break;
@@ -1302,7 +1483,8 @@ export async function* runAgent(
       const normaliseArgs = (args: Record<string, unknown>) =>
         Object.fromEntries(Object.entries(args).filter(([k]) => !COSMETIC_ARGS.has(k)));
       const thisSig = `${block.name}:${JSON.stringify(normaliseArgs(block.arguments as Record<string, unknown>))}`;
-      if (calledToolSigs.has(thisSig)) {
+      // Collecting subagent findings gives something new each time, so it is never a duplicate.
+      if (calledToolSigs.has(thisSig) && block.name !== SUBAGENT_RESULTS_TOOL) {
         const earlier = largeResults.get(thisSig);
         const notice = earlier !== undefined
           ? `[Duplicate call] You already called ${block.name} with these arguments in this investigation; its full earlier result is repeated below (no new data). Don't call it again with the same arguments.\n\n${earlier}`
@@ -1588,51 +1770,39 @@ export async function* runAgent(
         return;
       }
 
-      // Special handling: spawn_subagents_tool — stream per-subagent progress events
-      // and use a much longer timeout since subagents run their own multi-iteration loops.
-      if (block.name === "spawn_subagents_tool") {
-        const subArgs = block.arguments as { tasks: string[] };
-        const progressLines: string[] = [];
+      // Subagents run in the background of this run (agent/subagent-pool.ts): spawning returns their ids at once,
+      // and the agent collects their findings when it needs them (or is given them before it finishes, below).
+      if (block.name === SPAWN_SUBAGENTS_TOOL || block.name === SUBAGENT_RESULTS_TOOL) {
         let resultText: string;
         try {
-          const subagentTimeout = new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error(`Subagents timed out after ${SUBAGENT_TIMEOUT_MS / 1000}s`)), SUBAGENT_TIMEOUT_MS)
-          );
-          const run = runSubagents(subArgs.tasks, (progress) => {
-            const label = `[subagent ${progress.agentIndex + 1}]`;
-            if (progress.type === "iter_start") {
-              log("info", `${label} iter_start`);
-            } else if (progress.type === "tool_start") {
-              const line = `${label} → ${progress.toolName}`;
-              log("info", `${label} tool_start name=${progress.toolName}`);
-              progressLines.push(line);
-            } else if (progress.type === "tool_result") {
-              log("info", `${label} tool_result name=${progress.toolName} len=${progress.content?.length ?? 0}`);
-            } else if (progress.type === "error") {
-              log("error", `${label} error: ${progress.content}`);
+          if (block.name === SPAWN_SUBAGENTS_TOOL) {
+            const tasks = ((block.arguments as { tasks?: unknown }).tasks as unknown[] | undefined ?? []).map(String).filter((t) => t.trim());
+            if (tasks.length === 0) resultText = "Error: give at least one task.";
+            else {
+              const started = pool.spawn(tasks.slice(0, MAX_TASKS_PER_SPAWN));
+              enableGroups([SUBAGENTS_GROUP]);
+              log("info", `spawned ${started.length} subagent(s): ${started.map((s) => s.id).join(", ")}`);
+              resultText = spawnedText(started, tasks.length > MAX_TASKS_PER_SPAWN);
             }
-          }, sessionId);
-          const results = await untilCancelled(Promise.race([run, subagentTimeout]));
-          resultText = results
-            .map(({ task, result }, i) => `## Subagent ${i + 1}: ${task}\n\n${result}`)
-            .join("\n\n---\n\n");
+          } else {
+            const a = block.arguments as { ids?: unknown; wait?: unknown; timeout_seconds?: unknown };
+            const ids = Array.isArray(a.ids) ? a.ids.map(String) : null;
+            const wait = a.wait === "any" || a.wait === "none" ? a.wait : "all";
+            const seconds = typeof a.timeout_seconds === "number" ? a.timeout_seconds : 180;
+            yield* drainWhile(pool.wait(ids, wait, seconds * 1000));
+            resultText = pool.collect(ids);
+          }
         } catch (err) {
           if (cancelled()) {
             finishCancelled();
             return;
           }
-          resultText = `Subagent execution error: ${err instanceof Error ? err.message : String(err)}`;
-          log("error", `spawn_subagents_tool threw`, err);
+          resultText = `Subagent error: ${err instanceof Error ? err.message : String(err)}`;
+          log("error", `${block.name} threw`, err);
         }
-
-        // Emit progress summary as a token so the user sees what tools were called
-        if (progressLines.length > 0) {
-          const progressSummary = `\n*Subagent tool calls: ${progressLines.join(", ")}*\n`;
-          yield { type: "token", content: progressSummary };
-        }
-
-        log("info", `spawn_subagents_tool returned ${resultText.length} chars`);
+        // The call's result (which names the ids) first, then what the subagents have done so far.
         yield { type: "tool_result", name: block.name, content: resultText };
+        yield* subagentEvents();
 
         const subagentResultMsg: Message = {
           role: "toolResult",
@@ -1667,7 +1837,7 @@ export async function* runAgent(
           toolArgs.name = skillEditName;
           delete toolArgs.id;
         }
-        resultText = await untilCancelled(Promise.race([
+        resultText = yield* drainWhile(Promise.race([
           executeTool(block.name, toolArgs, {
             sessionId,
             scriptApproval,
@@ -1738,8 +1908,20 @@ export async function* runAgent(
       finishCancelled();
       return;
     }
+    for (const t of iterTools) {
+      const args = Object.entries(t.args).filter(([, v]) => typeof v === "string" || typeof v === "number").slice(0, 3).map(([k, v]) => `${k}=${String(v).replace(/\s+/g, " ").slice(0, 120)}`).join(", ");
+      runSteps.push(`- ${t.name}(${args}) → ${t.result.replace(/\s+/g, " ").slice(0, 160)}`);
+    }
     if (iterTools.length > 0) {
-      const summary = await summarizeIteration(iterTools, labelModel, await keyFor(labelModel));
+      let summary: string | null = null;
+      try {
+        summary = yield* drainWhile(keyFor(labelModel).then((key) => summarizeIteration(iterTools, labelModel, key)));
+      } catch {
+        if (cancelled()) {
+          finishCancelled();
+          return;
+        }
+      }
       if (summary) yield { type: "iter_summary", content: summary };
     }
 

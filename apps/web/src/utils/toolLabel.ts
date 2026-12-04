@@ -1,5 +1,6 @@
 import type { AgentTurn, ToolCall } from "./types";
 import { formatDuration } from "../components/code/codeFormat";
+import { collectedSubagents, subagentLabel } from "./subagents";
 
 /**
  * Short human-readable label for a single tool call. `code` is given only in a code chat, where the
@@ -379,6 +380,22 @@ function knownToolLabel(tc: ToolCall): string | undefined {
     case "mysql_list_databases_tool":
       return `Listed databases${a.connection ? ` on \`${a.connection}\`` : ""}`;
 
+    case "find_tables_tool":
+      return a.query ? `Searched tables for \`${a.query}\`` : "Searched tables";
+
+    case "history_search_tool":
+      return a.query ? `Searched earlier work for \`${a.query}\`` : "Searched earlier work";
+    case "history_read_tool": {
+      const events = (tc.args as { events?: unknown }).events;
+      const ids = Array.isArray(events) ? events.map(String) : a.event !== undefined ? [String(a.event)] : [];
+      return ids.length > 0 ? `Read earlier ${ids.length === 1 ? "call" : "calls"} ${ids.map((x) => `#${x}`).join(", ")}` : "Read an earlier call";
+    }
+    case "history_query_tool":
+      return "Queried earlier work";
+
+    case "read_code_tool":
+      return a.path ? `Read \`${a.path}\`` : "Read code";
+
     case "jira_ticket_tool":
       return `Fetched Jira ticket \`${a.ticket_id ?? ""}\``;
 
@@ -418,9 +435,14 @@ function knownToolLabel(tc: ToolCall): string | undefined {
     case "read_artifact_tool":
       return a.name ? `Read file \`${a.name}\`` : "Listed saved files";
 
-    case "spawn_subagents_tool": {
-      const tasks = (tc.args as { tasks?: string[] }).tasks ?? [];
-      return `Spawned ${tasks.length} subagent${tasks.length !== 1 ? "s" : ""}`;
+    case "spawn_subagents_tool":
+      return subagentLabel(tc);
+    case "subagent_results_tool": {
+      if (tc.result === undefined) return a.wait === "none" ? "Checking on subagents" : "Waiting for subagents";
+      const runs = collectedSubagents(tc.result);
+      const got = runs.filter((r) => r.status !== "running").length;
+      if (got === 0) return "Checked on subagents";
+      return `Collected findings from ${got} subagent${got === 1 ? "" : "s"}`;
     }
 
     case "ask_user_tool":

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chatRequestKind, runTurns, type RunTurnsOptions, type TurnOutcome } from "../src/agents/turns.js";
+import { chatRequestKind, runTurns, turnModelFor, type RunTurnsOptions, type TurnOutcome } from "../src/agents/turns.js";
 import { QuickRewindSchema, rewindPlan, StoredRewindSchema } from "../src/chat/rewind.js";
 
 const outcome = (patch: Partial<TurnOutcome> = {}): TurnOutcome => ({
@@ -61,6 +61,20 @@ describe("runTurns", () => {
   test("a cancelled run sends no done", async () => {
     expect((await run(outcome({ stoppedEarly: true }), { aborted: () => true })).done).toEqual([]);
     expect((await run(outcome(), { aborted: () => true })).done).toEqual([]);
+  });
+});
+
+describe("turnModelFor", () => {
+  test("an agent with its own model runs on it, whatever model the chat sent", () => {
+    expect(turnModelFor("claude-sonnet-5-5", { model: "claude-haiku-5-5" })).toBe("claude-haiku-5-5");
+    expect(turnModelFor(undefined, { model: "gpt-6" })).toBe("gpt-6");
+  });
+  test("without one (or for Rye), the request's model, else the default", () => {
+    expect(turnModelFor("claude-sonnet-5-5", { model: "" })).toBe("claude-sonnet-5-5");
+    expect(turnModelFor("claude-sonnet-5-5", { model: "   " })).toBe("claude-sonnet-5-5");
+    expect(turnModelFor("claude-sonnet-5-5", null)).toBe("claude-sonnet-5-5");
+    expect(turnModelFor(undefined, undefined)).toBeUndefined();
+    expect(turnModelFor("", {})).toBeUndefined();
   });
 });
 

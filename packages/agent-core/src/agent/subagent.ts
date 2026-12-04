@@ -25,26 +25,51 @@ import { apiKeyFor, models, resolveModel } from "../llm-provider.js";
 import { TOOLS, executeTool } from "../tools/index.js";
 import { RUN_SKILL_SCRIPT_TOOL_NAME } from "../skill/runner.js";
 import { getRunContext, runWithContext } from "../run-context.js";
+import { toolTitle } from "../tools/titles.js";
+import type { SubagentUpdate } from "@rye/shared";
 
-// Subagents bypass the approval flow, so they never get the script runner.
+// Subagents bypass the approval flow, so they never get the script runner, and they don't start or collect
+// subagents of their own (only the main agent's run has a pool).
 // Built per call: tools/index.ts imports this module, so TOOLS isn't initialised at load time.
-const subagentTools = () => TOOLS.filter((t) => t.name !== RUN_SKILL_SCRIPT_TOOL_NAME);
+const NOT_FOR_SUBAGENTS = new Set([RUN_SKILL_SCRIPT_TOOL_NAME, "spawn_subagents_tool", "subagent_results_tool"]);
+const subagentTools = () => TOOLS.filter((t) => !NOT_FOR_SUBAGENTS.has(t.name));
 
 const MAX_SUBAGENT_ITERS = 6;
-const MAX_CONCURRENT_SUBAGENTS = 3;
 const TOOL_TIMEOUT_MS = 120_000;
 
+/**
+ * What a subagent is doing, for the chat to show (the pool turns each into a `subagent` event): `start` once,
+ * with the model it runs on; `iter_start` per model call; each tool call's start and result (the start of its
+ * output, and whether it failed). How it ended (done or failed) is the pool's to say (subagent-pool.ts).
+ */
 export interface SubagentProgress {
   agentIndex: number; // 0-based
   task: string;
-  type: "tool_start" | "tool_result" | "iter_start" | "done" | "error";
+  type: "start" | "tool_start" | "tool_result" | "iter_start";
+  model?: string;
   toolName?: string;
   toolArgs?: Record<string, unknown>;
   content?: string;
+  failed?: boolean;
 }
 
-// Semaphore — global across all sessions so we never flood the LLM
-let running = 0;
+/** How much of a subagent's tool output the chat gets with `tool_result` (the subagent itself gets all of it). */
+const PROGRESS_OUTPUT_CHARS = 2_000;
+
+/** A progress report as the chat's `subagent` event (the pool adds the id); null for what the chat doesn't show (each model call). */
+export function subagentUpdate(p: SubagentProgress): Omit<SubagentUpdate, "id"> | null {
+  if (p.type === "iter_start") return null;
+  return {
+    index: p.agentIndex,
+    task: p.task,
+    phase: p.type,
+    ...(p.model ? { model: p.model } : {}),
+    ...(p.toolName ? { name: p.toolName, title: toolTitle(p.toolName) } : {}),
+    ...(p.toolArgs ? { args: p.toolArgs } : {}),
+    ...(p.content !== undefined ? { content: p.content } : {}),
+    ...(p.failed ? { failed: true } : {}),
+  };
+}
 
 const SUBAGENT_SYSTEM = `You are a focused investigative subagent. You have been given a single discrete task to complete.
 - Use the available tools to gather information directly relevant to the task.
@@ -53,25 +78,22 @@ const SUBAGENT_SYSTEM = `You are a focused investigative subagent. You have been
 - Lead with key facts: error messages, counts, service names, timestamps.
 - Do not pad. If a tool returns no results, say so briefly.`;
 
-/** Run a single subagent to completion. Returns its findings as a string. */
+/**
+ * Run a single subagent to completion. Returns its findings as a string. `signal` stops it (its own time limit
+ * or the run ending, from the pool); without one it follows the parent run's. Limits on how many run at once
+ * are the pool's (subagent-pool.ts).
+ */
 export async function runSubagent(
   task: string,
   onProgress?: (p: SubagentProgress) => void,
   agentIndex = 0,
   sessionId?: string,
+  signal?: AbortSignal,
 ): Promise<string> {
-  if (running >= MAX_CONCURRENT_SUBAGENTS) {
-    return `[subagent skipped — ${MAX_CONCURRENT_SUBAGENTS} already running]`;
-  }
-  running++;
-  try {
-    // Inherit the parent run's env, but keep a subagent's switch_env_tool local to it.
-    const parent = getRunContext();
-    const run = () => _run(task, onProgress, agentIndex, sessionId);
-    return await (parent ? runWithContext({ ...parent }, run) : run());
-  } finally {
-    running--;
-  }
+  // Inherit the parent run's env, but keep a subagent's switch_env_tool local to it; it stops on its own signal.
+  const parent = getRunContext();
+  const run = () => _run(task, onProgress, agentIndex, sessionId);
+  return parent || signal ? runWithContext({ ...(parent ?? { envKey: null, sopDraftMode: false, pendingDraftEvents: [] }), ...(signal ? { signal } : {}) }, run) : run();
 }
 
 async function _run(
@@ -84,6 +106,7 @@ async function _run(
   // Subagents keep a smaller output cap than the main loop.
   const resolved = await resolveModel(cfg, await resolveTaskModelId(cfg, "subagent"));
   const model = { ...resolved, maxTokens: resolved.provider === "github-copilot" ? 8192 : 16000 };
+  onProgress?.({ agentIndex, task, type: "start", model: model.id });
   const apiKey = await apiKeyFor(model);
 
   const messages: Message[] = [{ role: "user", content: task, timestamp: Date.now() }];
@@ -102,9 +125,8 @@ async function _run(
     try {
       result = await models.complete(model, context, { apiKey, signal });
     } catch (err) {
-      const msg = `[subagent error: ${err instanceof Error ? err.message : String(err)}]`;
-      onProgress?.({ agentIndex, task, type: "error", content: msg });
-      return msg;
+      // The pool reports it as failed (a bracketed result).
+      return `[subagent error: ${err instanceof Error ? err.message : String(err)}]`;
     }
 
     context.messages = [...context.messages, result];
@@ -127,6 +149,7 @@ async function _run(
       toolCalls.map(async (tc) => {
         onProgress?.({ agentIndex, task, type: "tool_start", toolName: tc.name, toolArgs: tc.arguments as Record<string, unknown> });
         let output: string;
+        let failed = false;
         try {
           const timer = new Promise<string>((_, reject) =>
             setTimeout(() => reject(new Error("Tool timeout")), TOOL_TIMEOUT_MS)
@@ -137,8 +160,10 @@ async function _run(
           ]);
         } catch (err) {
           output = `error: ${err instanceof Error ? err.message : String(err)}`;
+          failed = true;
         }
-        onProgress?.({ agentIndex, task, type: "tool_result", toolName: tc.name, content: output.slice(0, 300) + (output.length > 300 ? "…" : "") });
+        const shown = output.length > PROGRESS_OUTPUT_CHARS ? `${output.slice(0, PROGRESS_OUTPUT_CHARS)}\n…` : output;
+        onProgress?.({ agentIndex, task, type: "tool_result", toolName: tc.name, content: shown, ...(failed ? { failed } : {}) });
         toolResults.push({
           role: "toolResult",
           toolCallId: tc.id,
@@ -168,20 +193,3 @@ async function _run(
     : "[subagent hit iteration limit with no text output]";
 }
 
-/** Run multiple subagents in parallel (capped at MAX_CONCURRENT_SUBAGENTS). */
-export async function runSubagents(
-  tasks: string[],
-  onProgress?: (p: SubagentProgress) => void,
-  sessionId?: string,
-): Promise<Array<{ task: string; result: string }>> {
-  const capped = tasks.slice(0, MAX_CONCURRENT_SUBAGENTS);
-  const results = await Promise.allSettled(
-    capped.map((t, i) => runSubagent(t, onProgress, i, sessionId))
-  );
-  return capped.map((task, i) => ({
-    task,
-    result: results[i].status === "fulfilled"
-      ? results[i].value
-      : `[error: ${(results[i] as PromiseRejectedResult).reason}]`,
-  }));
-}

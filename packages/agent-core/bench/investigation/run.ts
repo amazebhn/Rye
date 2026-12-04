@@ -187,7 +187,8 @@ export function runsFromLog(text: string): ModeRun[] {
     const key = `${tier}|${mode}|${run}`;
     const g = groups.get(key) ?? { tier: tier as Tier, mode, run: Number(run), outcomes: [], mapShown: null };
     groups.set(key, g);
-    const toolPart = rest.split("  (")[0];
+    const pauses = Number(rest.match(/\[paused (\d+)×\]/)?.[1] ?? 0);
+    const toolPart = rest.replace(/\s*\[paused \d+×\]/, "").split("  (")[0];
     const ended = (rest.match(/ {2}\((\w+)/)?.[1] ?? "done") as Outcome["ended"];
     const tools: Record<string, number> = {};
     for (const [, t, c] of toolPart.matchAll(/(\w+)×(\d+)/g)) tools[`${t}_tool`] = Number(c);
@@ -195,7 +196,7 @@ export function runsFromLog(text: string): ModeRun[] {
     g.outcomes.push({
       question: id, correct: mark === "✓", answer: "", expected: { value: Number.NaN }, ms: Math.round(Number(sec) * 1000), firstTokenMs: null,
       inputTokens: num(inTok), outputTokens: num(outTok), llmCalls: Number(calls), costUsd: null,
-      toolCalls: Object.values(tools).reduce((a, b) => a + b, 0), tools, failedTools: 0, ended,
+      toolCalls: Object.values(tools).reduce((a, b) => a + b, 0), tools, failedTools: 0, pauses, ended,
     });
     if (!q) g.outcomes.pop();
   }
@@ -279,6 +280,8 @@ interface Outcome {
   toolCalls: number;
   tools: Record<string, number>;
   failedTools: number;
+  /** Times the run hit the tool-round limit and was continued. */
+  pauses: number;
   /** closed: the stream ended without `done` or `error`, which Rye should never do (a bug worth chasing). */
   ended: "done" | "error" | "prompt" | "timeout" | "paused" | "closed";
   error?: string;
@@ -288,7 +291,7 @@ async function ask(server: Server, q: Question, expected: Expected, model: strin
   const sessionId = crypto.randomUUID();
   const o: Outcome = {
     question: q.id, correct: false, answer: "", expected, ms: 0, firstTokenMs: null, inputTokens: 0, outputTokens: 0,
-    llmCalls: 0, costUsd: null, toolCalls: 0, tools: {}, failedTools: 0, ended: "closed",
+    llmCalls: 0, costUsd: null, toolCalls: 0, tools: {}, failedTools: 0, pauses: 0, ended: "closed",
   };
   const started = performance.now();
   let step = "";
@@ -348,10 +351,12 @@ async function ask(server: Server, q: Question, expected: Expected, model: strin
               if (typeof ev.cost_usd === "number") o.costUsd = (o.costUsd ?? 0) + ev.cost_usd;
               break;
             case "done":
-              o.ended = "done";
+              // The loop sends `done` after `pause` too; a paused run stays paused, so it gets its Continue.
+              if (o.ended !== "paused") o.ended = "done";
               break;
             case "pause":
               o.ended = "paused";
+              o.pauses++;
               break;
             case "prompt":
               o.ended = "prompt";
@@ -365,10 +370,11 @@ async function ask(server: Server, q: Question, expected: Expected, model: strin
         }
       }
     } catch (err) {
-      if ((err as Error).name === "AbortError") o.ended = "timeout";
+      // Only our own timer is a timeout; an abort from anywhere else (the connection dropped) says what it was.
+      if ((err as Error).name === "AbortError" && ctrl.signal.aborted) o.ended = "timeout";
       else {
         o.ended = "error";
-        o.error = err instanceof Error ? err.message : String(err);
+        o.error = `${(err as Error)?.name ?? "Error"}: ${err instanceof Error ? err.message : String(err)}`;
       }
     } finally {
       clearTimeout(timer);
@@ -435,6 +441,7 @@ function summarise(outcomes: Outcome[]) {
     llmCalls: sum(outcomes.map((o) => o.llmCalls)),
     toolCalls: sum(outcomes.map((o) => o.toolCalls)),
     historyCalls: sum(outcomes.map((o) => sum(Object.entries(o.tools).filter(([t]) => t.startsWith("history_")).map(([, c]) => c)))),
+    pauses: sum(outcomes.map((o) => o.pauses ?? 0)),
     sqlCalls: sum(outcomes.map((o) => sum(Object.entries(o.tools).filter(([t]) => t.startsWith("sql_")).map(([, c]) => c)))),
     totalMs: sum(outcomes.map((o) => o.ms)),
     medianMs: median(outcomes.map((o) => o.ms)),
@@ -447,8 +454,8 @@ const mean = (xs: number[]) => (xs.length === 0 ? 0 : sum(xs) / xs.length);
 /** One row per tier and mode, averaged over its runs (with the spread of "correct" when there are several). */
 function meansTable(runs: ModeRun[]): string[] {
   const rows: string[] = [
-    "| Tier | Mode | Runs | Correct (mean) | Correct (range) | Input tokens | Output tokens | Model calls | Tool calls | SQL | History | Map shown | Time (total) |",
-    "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    "| Tier | Mode | Runs | Correct (mean) | Correct (range) | Input tokens | Output tokens | Model calls | Tool calls | SQL | History | Map shown | Paused | Time (total) |",
+    "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
   ];
   const keys = [...new Set(runs.map((r) => `${r.tier}|${r.mode}`))];
   for (const key of keys) {
@@ -457,7 +464,7 @@ function meansTable(runs: ModeRun[]): string[] {
     const correct = s.map((x) => x.correct);
     const shown = group.map((r) => r.mapShown).filter((n): n is number => n !== null);
     rows.push(
-      `| ${group[0].tier} | ${group[0].mode} | ${group.length} | ${mean(correct).toFixed(1)}/${s[0].questions} | ${Math.min(...correct)}–${Math.max(...correct)} | ${k(Math.round(mean(s.map((x) => x.inputTokens))))} | ${k(Math.round(mean(s.map((x) => x.outputTokens))))} | ${mean(s.map((x) => x.llmCalls)).toFixed(1)} | ${mean(s.map((x) => x.toolCalls)).toFixed(1)} | ${mean(s.map((x) => x.sqlCalls)).toFixed(1)} | ${mean(s.map((x) => x.historyCalls)).toFixed(1)} | ${shown.length ? mean(shown).toFixed(0) : "—"} | ${secs(mean(s.map((x) => x.totalMs)))} |`,
+      `| ${group[0].tier} | ${group[0].mode} | ${group.length} | ${mean(correct).toFixed(1)}/${s[0].questions} | ${Math.min(...correct)}–${Math.max(...correct)} | ${k(Math.round(mean(s.map((x) => x.inputTokens))))} | ${k(Math.round(mean(s.map((x) => x.outputTokens))))} | ${mean(s.map((x) => x.llmCalls)).toFixed(1)} | ${mean(s.map((x) => x.toolCalls)).toFixed(1)} | ${mean(s.map((x) => x.sqlCalls)).toFixed(1)} | ${mean(s.map((x) => x.historyCalls)).toFixed(1)} | ${shown.length ? mean(shown).toFixed(0) : "—"} | ${mean(s.map((x) => x.pauses)).toFixed(1)} | ${secs(mean(s.map((x) => x.totalMs)))} |`,
     );
   }
   return rows;
@@ -496,7 +503,7 @@ function markdown(runs: ModeRun[], meta: Record<string, unknown>): string {
       const cells = tr.map((r) => {
         const o = r.outcomes.find((x) => x.question === id);
         if (!o) return "";
-        return `${o.correct ? "✓" : "✗"} ${secs(o.ms)} · ${k(o.inputTokens)} in · ${o.toolCalls} tools${o.ended === "done" ? "" : ` · ${o.ended}`}`;
+        return `${o.correct ? "✓" : "✗"} ${secs(o.ms)} · ${k(o.inputTokens)} in · ${o.toolCalls} tools${o.pauses ? ` · paused ${o.pauses}×` : ""}${o.ended === "done" ? "" : ` · ${o.ended}`}`;
       });
       // Groups rebuilt from a console log don't carry the expected answer; take it from one that does.
       const exp = tr.flatMap((r) => r.outcomes).find((x) => x.question === id && Number.isFinite(x.expected.value))?.expected;
@@ -583,10 +590,17 @@ async function main() {
             const o = await ask(server, q, expected.get(tier)!.get(q.id)!, opt.model);
             outcomes.push(o);
             const used = Object.entries(o.tools).map(([t, c]) => `${t.replace(/_tool$/, "")}×${c}`).join(" ");
-            console.log(`  [${tier} ${mode}#${run}] ${o.correct ? "✓" : "✗"} ${q.id.padEnd(28)} ${secs(o.ms).padStart(7)}  ${k(o.inputTokens).padStart(6)} in ${k(o.outputTokens).padStart(5)} out  ${o.llmCalls} calls  ${used}${o.ended === "done" ? "" : `  (${o.ended}${o.error ? `: ${o.error.slice(0, 120)}` : ""})`}`);
+            console.log(`  [${tier} ${mode}#${run}] ${o.correct ? "✓" : "✗"} ${q.id.padEnd(28)} ${secs(o.ms).padStart(7)}  ${k(o.inputTokens).padStart(6)} in ${k(o.outputTokens).padStart(5)} out  ${o.llmCalls} calls  ${used}${o.pauses ? ` [paused ${o.pauses}×]` : ""}${o.ended === "done" ? "" : `  (${o.ended}${o.error ? `: ${o.error.slice(0, 120)}` : ""})`}`);
           }
           server.proc.kill();
           await server.proc.exited;
+          // A question that didn't end normally: keep the server's logs beside the report, since its directory is deleted.
+          if (outcomes.some((o) => o.ended !== "done")) {
+            for (const [from, suffix] of [[server.logFile, "server.log"], [join(server.dirs[0], "server.err.log"), "server.err.log"]] as const) {
+              if (existsSync(from)) copyFileSync(from, `${base}-${tier}-${mode}-${run}-${suffix}`);
+            }
+            console.log(`  [${tier} ${mode}#${run}] kept the server's logs: ${base}-${tier}-${mode}-${run}-server.log`);
+          }
           const mapShown = mapExposures(server);
           runs.push({ tier, mode, run, outcomes, mapShown });
           if (mapShown !== null) console.log(`  [${tier} ${mode}#${run}] map shown ${mapShown}`);

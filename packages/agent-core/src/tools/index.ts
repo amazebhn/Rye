@@ -29,7 +29,7 @@ import { gitTools, gitLog, gitBlame } from "./git.js";
 import { memoryTools, rememberFact, forgetFact, listMemories } from "./memory.js";
 import { knowledgeTools, searchKnowledge, getKnowledge, saveKnowledge, deleteKnowledge } from "./knowledge.js";
 import { agentTools, listAgentsTool, readAgentTool, saveAgentTool } from "./agents.js";
-import { subagentTools, spawnSubagents } from "./subagent.js";
+import { SPAWN_SUBAGENTS_TOOL, SUBAGENT_RESULTS_TOOL, subagentTools, subagentsUnavailable } from "./subagent.js";
 import { readAgentSettings } from "../agents/settings.js";
 
 const SUBAGENT_TOOL_NAMES = new Set(subagentTools.map((t) => t.name));
@@ -601,8 +601,10 @@ export async function executeTool(
       break;
 
     // Subagents
-    case "spawn_subagents_tool":
-      result = await spawnSubagents(args as Parameters<typeof spawnSubagents>[0], context.sessionId);
+    // The agent loop runs these against its run's pool; reaching here means a caller without one.
+    case SPAWN_SUBAGENTS_TOOL:
+    case SUBAGENT_RESULTS_TOOL:
+      result = subagentsUnavailable();
       break;
 
     case ASK_USER_TOOL_NAME:

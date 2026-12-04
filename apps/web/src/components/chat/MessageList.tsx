@@ -12,6 +12,7 @@ import type { PendingPrompt } from "@rye/shared";
 import type { MessageMeta, RenderMessage } from "../../utils/types";
 import { isDenial, permissionOutcome } from "../../utils/approval";
 import { formatModelName } from "../../utils/modelNames";
+import { useKeepInView } from "../../utils/keepInView";
 import ActivityTimeline from "./ActivityTimeline";
 import PromptWidget from "./PromptWidget";
 import ChatLink from "./ChatLink";
@@ -237,6 +238,9 @@ function MessageInfo({
       left: Math.max(margin, Math.min(b.left, window.innerWidth - card.offsetWidth - margin)),
     });
   }, []);
+
+  // When neither side has room for the whole card, the side picked still spills: keep it on screen.
+  useKeepInView(cardRef, active && pos !== null, 12);
 
   useLayoutEffect(() => {
     if (!active) return;
@@ -1240,7 +1244,7 @@ function AssistantSegment({
         onNewChat={onNewChat}
         awaiting={Boolean(pendingPrompt && onPromptAnswer)}
       />
-      <div className="md-body">
+      <div className="md-body md-reply">
         {(!failure || answer) && (
           <ChartSessionContext.Provider value={sessionId}>
           <ReactMarkdown
