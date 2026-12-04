@@ -764,6 +764,11 @@
 /* In a reply, a single line break is meant (a poem, an address, lines the model set apart): keep it, as chat apps
    do. Only in replies: Markdown files shown in Artifacts may be hard-wrapped. Paragraphs only (see .subagent-report). */
 .md-reply p { white-space: pre-line; }
+/* Not a diagram's labels: Mermaid draws each in a <p> inside a `nowrap` box sized to its measured width. Any other
+   white-space let a label a unit wider than measured wrap onto a second line its box had no room for ("Cancel
+   order" showed as "Cancel"); the label keeps Mermaid's nowrap, and its box lets that unit show. */
+.md-reply .diagram-block-svg p { white-space: inherit; }
+.diagram-block-svg foreignObject { overflow: visible; }
 .md-body p:first-child { margin-top: 0; }
 .md-body p:last-child  { margin-bottom: 0; }
 
@@ -3174,6 +3179,39 @@ button.timeline-step-head:hover,
   overflow: auto;
 }
 .diagram-block-svg svg { max-width: 100%; height: auto; }
+.chart-block-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+/* Maximize: the toggle's size and frame, on its own. */
+.chart-block-max {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--main-fg-muted);
+  cursor: pointer;
+}
+.chart-block-max:hover { background: var(--main-surface-alt); color: var(--main-fg); }
+.chart-block-max:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+/* A maximized diagram fills the viewer, scaled up or down to fit whole (its viewBox keeps the proportions). */
+.diagram-full {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  box-sizing: border-box;
+  overflow: auto;
+  background: var(--main-bg);
+}
+/* The window less the viewer's 55px header and this padding: the drawing fits whole, wide or tall (the SVG's
+   default preserveAspectRatio scales it to the smaller of the two). */
+.diagram-full svg { width: 100%; height: calc(100dvh - 104px); max-width: none !important; max-height: none; font-family: var(--font-ui); }
+.diagram-full foreignObject { overflow: visible; }
 .md-body .diagram-block pre {
   margin: 0;
   max-height: 320px;
