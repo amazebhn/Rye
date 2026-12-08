@@ -68,10 +68,10 @@ export function findMlxWhisper(env: NodeJS.ProcessEnv = process.env, home = home
 }
 
 /** The command that will be used, or null when dictation can't be transcribed on this machine. */
-export function resolveSttCommand(configured: string, find: () => string | null = findMlxWhisper): string | null {
+export function resolveSttCommand(configured: string, find: () => string | null = findMlxWhisper, model = DEFAULT_MODEL): string | null {
   if (configured.trim()) return configured.trim();
   const mlx = find();
-  return mlx ? `"${mlx}" {input} --model ${DEFAULT_MODEL} --output-format txt --output-dir {output_dir} --verbose False` : null;
+  return mlx ? `"${mlx}" {input} --model "${model}" --output-format txt --output-dir {output_dir} --verbose False` : null;
 }
 
 export type Transcription = { text: string } | { error: string };

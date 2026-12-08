@@ -173,6 +173,10 @@ const SpeechSchema = z.object({
   // scratch folder; the transcript is a .txt written there, or else the command's output.
   // Blank: use mlx_whisper if it is installed.
   stt_command: z.string().default(""),
+  // The Whisper model the default transcriber (mlx_whisper) runs: a Hugging Face repo or a local folder.
+  // Blank: mlx-community/whisper-large-v3-turbo. Settings → General → Voice can override it (model-settings.json).
+  // Not used when stt_command is set.
+  stt_model: z.string().default(""),
 });
 
 const AWSSchema = z.object({
@@ -502,6 +506,7 @@ function applyEnvOverrides(raw: Record<string, unknown>): Record<string, unknown
 
   // Speech
   maybe(str("RYE_SPEECH_STT_COMMAND"), ["speech", "stt_command"]);
+  maybe(str("RYE_SPEECH_STT_MODEL"), ["speech", "stt_model"]);
 
   // Ollama
   maybe(str("RYE_OLLAMA_BASE_URL"), ["ollama", "base_url"]);
@@ -604,6 +609,8 @@ export const ModelOverridesSchema = z
       .optional(),
     // The Ollama model that turns notes and messages into vectors. Changing it means reindexing.
     embedding_model: ModelIdSchema.nullable().optional(),
+    // The dictation (speech-to-text) model, set from Settings → General → Voice. Checked by speech/models.ts.
+    stt_model: z.string().max(300).nullable().optional(),
     rerank: z
       .object({
         provider: RerankProviderSchema.nullable().optional(),
@@ -643,6 +650,7 @@ function applyModelOverrides(s: Settings): void {
   if (overrides.decision?.provider != null) s.decision.provider = overrides.decision.provider;
   if (overrides.decision?.model != null) s.decision.model = overrides.decision.model;
   if (overrides.embedding_model) s.ollama.embedding_model = overrides.embedding_model;
+  if (overrides.stt_model) s.speech.stt_model = overrides.stt_model;
   if (overrides.rerank?.provider != null) s.rerank.provider = overrides.rerank.provider;
   if (overrides.rerank?.model != null) s.rerank.model = overrides.rerank.model;
   if (overrides.rerank?.url != null) s.rerank.url = overrides.rerank.url;

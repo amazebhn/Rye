@@ -3196,23 +3196,50 @@ button.timeline-step-head:hover,
 }
 .chart-block-max:hover { background: var(--main-surface-alt); color: var(--main-fg); }
 .chart-block-max:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
-/* A maximized diagram fills the viewer, scaled up or down to fit whole (its viewBox keeps the proportions). */
+/* A diagram is drawn the same inline and maximized: the reply's text rules (.md-body p, strong, em, a…) don't reach
+   into it. They used to, inline only, so a label Mermaid coloured (the mindmap's root, in black) showed light in the
+   chat and black when maximized. Labels take Mermaid's colours, and anything it leaves uncoloured the reply's. */
+.diagram-block-svg,
+.diagram-full { color: var(--main-fg); }
+.md-body .diagram-block-svg :is(p, strong, em, a, span) { color: inherit; }
+/* A maximized diagram: a viewport the drawing is panned and zoomed in (DiagramViewer). At 100% it fits whole: the
+   canvas is the viewport less 24px all round, and the SVG's default preserveAspectRatio scales it to the smaller side. */
 .diagram-full {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  box-sizing: border-box;
-  overflow: auto;
+  position: relative;
+  height: 100%;
+  overflow: hidden;
   background: var(--main-bg);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
 }
-/* The window less the viewer's 55px header and this padding: the drawing fits whole, wide or tall (the SVG's
-   default preserveAspectRatio scales it to the smaller of the two). */
-.diagram-full svg { width: 100%; height: calc(100dvh - 104px); max-width: none !important; max-height: none; font-family: var(--font-ui); }
+.diagram-full:active { cursor: grabbing; }
+.diagram-full-canvas {
+  position: absolute;
+  inset: 24px;
+  transform-origin: 0 0;
+}
+.diagram-full-canvas svg { display: block; width: 100%; height: 100%; max-width: none !important; max-height: none; font-family: var(--font-ui); }
 .diagram-full foreignObject { overflow: visible; }
-.md-body .diagram-block pre {
+/* Zoom controls in the viewer's header: − level + as one group, the header's own 27px buttons. */
+.diagram-zoom { display: inline-flex; align-items: center; gap: 2px; }
+.diagram-zoom-level {
+  min-width: 48px;
+  height: 27px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--main-fg-muted);
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.diagram-zoom-level:hover:not(:disabled) { background: var(--main-surface); color: var(--main-fg); }
+.diagram-zoom-level:disabled { cursor: default; }
+.diagram-zoom-level:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+.diagram-zoom .table-frame-action:disabled { opacity: 0.4; cursor: default; }.md-body .diagram-block pre {
   margin: 0;
   max-height: 320px;
 }

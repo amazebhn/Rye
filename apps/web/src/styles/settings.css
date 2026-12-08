@@ -186,6 +186,9 @@
 .settings-retrieval-server .form-input { max-width: 420px; }
 /* General page: the "Your name" field beside its label. */
 .settings-profile .form-input { width: 240px; max-width: 100%; flex-shrink: 0; }
+/* Dictation's "Other model": the name field with Use / Cancel beside it, in the select's place. */
+.settings-dictation-other { display: flex; align-items: center; gap: 6px; width: 380px; max-width: 100%; }
+.settings-dictation-other .form-input { flex: 1; min-width: 0; }
 .settings-retrieval-server .form-label { margin-top: 10px; }
 .settings-retrieval-server .settings-decision-status { margin-top: 6px; }
 .settings-confirm { display: flex; flex-direction: column; gap: 10px; font-size: 13.5px; line-height: 1.55; color: var(--main-fg); }

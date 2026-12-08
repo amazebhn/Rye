@@ -3,7 +3,82 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { speechRoutes } from "../src/speech/routes.js";
-import { audioExtension, buildArgv, findMlxWhisper, resolveSttCommand, splitCommand, transcribe } from "../src/speech/transcribe.js";
+import { DEFAULT_MODEL, audioExtension, buildArgv, findMlxWhisper, resolveSttCommand, splitCommand, transcribe } from "../src/speech/transcribe.js";
+import { STT_MODELS, hfHubCache, sttModel, sttModelDownloaded, validSttModel } from "../src/speech/models.js";
+
+describe("dictation model", () => {
+  test("accepts a Hugging Face repo or an absolute folder, nothing else", () => {
+    expect(validSttModel("mlx-community/whisper-small-mlx")).toBe(true);
+    expect(validSttModel("mlx-community/whisper-small.en-mlx")).toBe(true);
+    expect(validSttModel("/Users/me/models/whisper")).toBe(true);
+    for (const bad of ["", "whisper", "--help", "-x/y", "a/b/c", "a b/c", "../x/y", "owner/name; rm"]) expect(validSttModel(bad)).toBe(false);
+    expect(STT_MODELS.every((m) => validSttModel(m.id))).toBe(true);
+    expect(STT_MODELS[0].id).toBe(DEFAULT_MODEL);
+  });
+
+  test("falls back to the default when nothing (or nothing valid) is set", () => {
+    expect(sttModel({ stt_model: "" })).toBe(DEFAULT_MODEL);
+    expect(sttModel({ stt_model: "--evil" })).toBe(DEFAULT_MODEL);
+    expect(sttModel({ stt_model: " mlx-community/whisper-tiny-mlx " })).toBe("mlx-community/whisper-tiny-mlx");
+  });
+
+  test("puts the model in the mlx_whisper command, quoted", () => {
+    expect(resolveSttCommand("", () => "/x/mlx_whisper", "mlx-community/whisper-tiny-mlx")).toContain('--model "mlx-community/whisper-tiny-mlx"');
+    expect(resolveSttCommand("", () => "/x/mlx_whisper")).toContain(`--model "${DEFAULT_MODEL}"`);
+  });
+
+  test("knows which models are downloaded from Hugging Face's cache", () => {
+    const cache = mkdtempSync(join(tmpdir(), "rye-hf-"));
+    try {
+      mkdirSync(join(cache, "models--mlx-community--whisper-tiny-mlx", "snapshots", "abc"), { recursive: true });
+      mkdirSync(join(cache, "models--mlx-community--whisper-base-mlx", "snapshots"), { recursive: true });
+      expect(sttModelDownloaded("mlx-community/whisper-tiny-mlx", cache)).toBe(true);
+      expect(sttModelDownloaded("mlx-community/whisper-base-mlx", cache)).toBe(false);
+      expect(sttModelDownloaded("mlx-community/whisper-small-mlx", cache)).toBe(false);
+      expect(sttModelDownloaded(cache, cache)).toBe(true);
+      expect(hfHubCache({ HF_HUB_CACHE: "/a" }, "/h")).toBe("/a");
+      expect(hfHubCache({ HF_HOME: "/b" }, "/h")).toBe(join("/b", "hub"));
+      expect(hfHubCache({}, "/h")).toBe(join("/h", ".cache", "huggingface", "hub"));
+    } finally {
+      rmSync(cache, { recursive: true, force: true });
+    }
+  });
+
+  test("the route lists the choices and saves a choice, warming the worker", async () => {
+    let saved: string | null = null;
+    let warmed = 0;
+    const worker = { state: () => "off" as const, warm: async () => { warmed++; return true; }, transcribe: async () => ({ text: "" }), stop: () => undefined };
+    const app = speechRoutes({
+      command: () => "stt",
+      run: async () => ({ text: "" }),
+      worker: () => worker,
+      downloaded: (m) => m === DEFAULT_MODEL,
+      modelChoice: { get: () => saved, set: (m) => { saved = m; } },
+    });
+    const put = (body: unknown, type = "application/json") =>
+      app.request("/model", { method: "PUT", headers: { "Content-Type": type }, body: JSON.stringify(body) });
+
+    const first = await (await app.request("/")).json();
+    expect(first.models.length).toBe(STT_MODELS.length);
+    expect(first.models.find((m: { id: string }) => m.id === DEFAULT_MODEL).downloaded).toBe(true);
+
+    const res = await put({ model: "mlx-community/whisper-tiny-mlx" });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(saved).toBe("mlx-community/whisper-tiny-mlx");
+    expect(body.model).toBe("mlx-community/whisper-tiny-mlx");
+    expect(body.source).toBe("settings");
+    expect(body.downloaded).toBe(false);
+    expect(warmed).toBe(1);
+
+    expect((await put({ model: "--help" })).status).toBe(400);
+    expect((await put({ model: "x/y" }, "text/plain")).status).toBe(415);
+    expect(saved).toBe("mlx-community/whisper-tiny-mlx");
+
+    expect((await put({ model: null })).status).toBe(200);
+    expect(saved).toBeNull();
+  });
+});
 
 function withTempDir(fn: (dir: string) => Promise<void> | void): () => Promise<void> {
   return async () => {
@@ -84,7 +159,7 @@ describe("speech routes", () => {
 
   test("reports whether dictation is available and refuses when it isn't", async () => {
     const off = speechRoutes({ command: () => null });
-    expect(await (await off.request("/")).json()).toEqual({ stt: false });
+    expect((await (await off.request("/")).json()).stt).toBe(false);
     expect((await post(off, new Uint8Array([1]), "audio/mp4")).status).toBe(501);
   });
 
@@ -97,7 +172,7 @@ describe("speech routes", () => {
         return extension === "ogg" ? { error: "boom" } : { text: "hello" };
       },
     });
-    expect(await (await app.request("/")).json()).toEqual({ stt: true });
+    expect((await (await app.request("/")).json()).stt).toBe(true);
     expect(await (await post(app, new Uint8Array([1, 2]), "audio/webm;codecs=opus")).json()).toEqual({ text: "hello" });
     expect((await post(app, "{}", "application/json")).status).toBe(415);
     expect((await post(app, new Uint8Array(0), "audio/mp4")).status).toBe(400);

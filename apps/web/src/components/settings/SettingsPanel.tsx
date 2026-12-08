@@ -16,6 +16,7 @@ import ThemeSetting from "./ThemeSetting";
 import TableSetting from "./TableSetting";
 import NotificationsSetting from "./NotificationsSetting";
 import VoiceSetting from "./VoiceSetting";
+import DictationSetting from "./DictationSetting";
 import ShortcutsSetting from "./ShortcutsSetting";
 import { saveUserName, useUserProfile } from "../../utils/profile";
 import type { SettingsPageKey } from "../../utils/routes";
@@ -268,6 +269,7 @@ function SettingsPage({
             <TableSetting />
           </section>
           <NotificationsSetting />
+          <DictationSetting />
           <VoiceSetting />
           <ShortcutsSetting />
           <FoldersSection {...folderProps} />
