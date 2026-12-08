@@ -11,6 +11,7 @@
 
 import { type Tool } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
+import { UI_CATALOG, UI_LIMITS, UI_SPAN_DOC } from "@rye/shared";
 
 export const GUIDE_TOOL_NAME = "guide_tool";
 
@@ -86,8 +87,41 @@ new Chart(document.getElementById("daily"), { type: "line", data: { labels: ["Mo
 \`\`\`
 `;
 
+/**
+ * The ```ui block: a bento of tiles drawn by the web app's own components. Generated from the shared catalog
+ * (@rye/shared ui.ts), which the web app also validates against, so the two can't drift (tests/ui-blocks.test.ts).
+ */
+const UI_BLOCKS = `# Summaries as a \`ui\` block
+
+A reply can include a fenced code block with the language \`ui\` holding one JSON object, \`{"tiles": [ … ]}\`. Rye draws it as a bento: one block of tiles in a grid three wide, in the app's own style. Use it for the at-a-glance part of an answer: an investigation's headline numbers, what changed, the key findings, a caveat, next steps. Write the explanation around it in ordinary text; don't use it for a one-number answer or for long prose.
+
+Tile types (every tile also takes ${UI_SPAN_DOC}):
+${(Object.entries(UI_CATALOG) as Array<[string, { use: string; fields: Record<string, string> }]>)
+  .map(([type, doc]) => `- \`${type}\`: ${doc.use}. ${Object.entries(doc.fields).map(([f, d]) => `\`${f}\` ${d}`).join("; ")}.`)
+  .join("\n")}
+
+Rules:
+- At most ${UI_LIMITS.tiles} tiles. Lead with up to three \`highlight\` tiles, then the rest; fill each row (spans adding up to 3) so the grid has no holes.
+- Numbers you show must come from your tool results. Put the stored result id in \`source\` when a tile is drawn from one.
+- \`status\` says whether a change is good or bad for the user, not whether it went up: a rising error rate is bad.
+- Text fields take \`**bold**\` and \`code\` only. Keep every text short: a tile is read at a glance.
+- Don't repeat the tiles' numbers in a table or a list afterwards; the text around the block explains, it doesn't restate.
+
+Example:
+\`\`\`ui
+{"tiles": [
+  {"type": "highlight", "label": "Return rate", "value": "8.4%", "delta": "+2.1 pts", "status": "bad", "bars": [6.1, 6.4, 6.2, 6.3, 6.9, 7.6, 8.4]},
+  {"type": "route", "span": 2, "label": "Week 48 → week 49", "from": {"value": "6.3%", "label": "Nov 24–30"}, "to": {"value": "8.4%", "label": "Dec 1–7"}, "status": "bad"},
+  {"type": "finding", "span": 2, "title": "Late shipments drive it", "text": "71% of returns follow a delivery over 6 days; carrier B handled 64% of those.", "source": "res_7f2a"},
+  {"type": "callout", "lead": "Week 48 is incomplete.", "text": "Carrier B's feed is missing Nov 26–27."},
+  {"type": "steps", "span": 3, "title": "How I got here", "items": [{"text": "Joined \`orders_v2\` to \`returns\` on \`cust_ref\`", "done": true}, {"text": "Next: break carrier B down by warehouse"}]}
+]}
+\`\`\`
+`;
+
 export const GUIDES: Record<string, Guide> = {
   "html-report": { when: "before writing an HTML page, report or dashboard with write_artifact_tool", text: HTML_REPORT },
+  "ui-blocks": { when: "before putting a summary, headline numbers or a before/after in a ```ui block in your reply", text: UI_BLOCKS },
 };
 
 export const guideTools: Tool[] = [

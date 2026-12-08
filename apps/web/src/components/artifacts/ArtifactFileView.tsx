@@ -4,6 +4,7 @@ import remarkGfm from "remark-gfm";
 import { Download } from "lucide-react";
 import type { Artifact } from "../../utils/types";
 import { useResolvedTheme } from "../../utils/theme";
+import { clockOptions } from "../../utils/clock";
 import CodeBlock from "../chat/CodeBlock";
 import { ChartSessionContext } from "../chat/ChartBlock";
 import { ArtifactIcon, CopyArtifactButton, MaximizeArtifactButton, OpenInBrowserLink, PrintArtifactButton, artifactUrl, fetchArtifactContent, formatBytes } from "./ArtifactCard";
@@ -208,7 +209,7 @@ export function FileToolbar({ file, id, sessionId }: { file: ArtifactFile; id: s
         >
           {[...meta.versions].reverse().map((v, i) => (
             <option key={v.version} value={v.version}>
-              v{v.version}{i === 0 ? " (latest)" : ""} · {new Date(v.createdAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
+              v{v.version}{i === 0 ? " (latest)" : ""} · {new Date(v.createdAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", ...clockOptions() })}
             </option>
           ))}
         </select>

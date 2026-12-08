@@ -1,7 +1,7 @@
 import React from "react";
 import { setStripedRows, useStripedRows } from "../../utils/tablePrefs";
 
-/** Table display preferences (Settings → General → Appearance). */
+/** Table display preferences (Settings → General → Appearance). The companion moved to Settings → Advanced. */
 export default function TableSetting() {
   const striped = useStripedRows();
   return (

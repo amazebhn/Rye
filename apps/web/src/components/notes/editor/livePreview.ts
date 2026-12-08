@@ -1,0 +1,582 @@
+/**
+ * Live preview, worked out as plain data: given a note's text, its syntax tree and where the
+ * selection is, which marks hide, what is styled, and which lines show their raw Markdown
+ * (docs/design/notes.md §5.2). `livePreviewPlugin.ts` turns the result into CodeMirror decorations;
+ * nothing here imports CodeMirror, so it is tested on sample documents without a browser
+ * (`packages/agent-core/tests/notes-editor.test.ts`).
+ *
+ * The rules:
+ *
+ * - **A line touched by a selection is raw.** Nothing on it is hidden or replaced, so what is edited
+ *   is the text itself. A block that only makes sense whole (a fenced code block, a table, front
+ *   matter) is raw as a whole while the selection is anywhere in it. An editor without focus has no
+ *   raw lines: a note just opened reads as a document.
+ * - **Elsewhere the marks hide** (`#`, `**`, `` ` ``, `~~`, `==`, link brackets and addresses, `>`)
+ *   or become a widget (a bullet, a checkbox, a rule, a code block's language). Every hidden or
+ *   replaced range is reported as one span, which the editor treats as atomic: the cursor steps
+ *   over it in one keypress.
+ * - **Styles don't depend on rawness.** A heading is heading-sized and bold is bold on the active
+ *   line too; only the marks appear and disappear. Line heights therefore never change as the cursor
+ *   moves, which is what keeps the view from jumping.
+ */
+
+import type { SyntaxNode, SyntaxNodeRef, Tree } from "@lezer/common";
+import { parseWikiLink } from "@rye/shared";
+import { frontMatterRange } from "./noteSyntax";
+
+export interface TextLine {
+  from: number;
+  to: number;
+  number: number;
+  text: string;
+}
+
+/** The part of CodeMirror's `Text` this needs; `stringDoc` is the same over a plain string. */
+export interface DocLike {
+  readonly length: number;
+  readonly lines: number;
+  lineAt(pos: number): TextLine;
+  line(n: number): TextLine;
+  sliceString(from: number, to?: number): string;
+}
+
+export interface Span {
+  from: number;
+  to: number;
+}
+
+export type WidgetSpec =
+  | { kind: "checkbox"; checked: boolean }
+  | { kind: "bullet" }
+  | { kind: "rule" }
+  /** In place of a code block's opening fence: its language, or nothing. */
+  | { kind: "codeinfo"; lang: string };
+
+export type Deco =
+  /** Not drawn at all. Atomic. */
+  | { type: "hide"; from: number; to: number }
+  /** Drawn as a widget instead. Atomic. */
+  | { type: "widget"; from: number; to: number; widget: WidgetSpec }
+  | { type: "mark"; from: number; to: number; class: string; attrs?: Record<string, string> }
+  /** A class on the whole line; `cols` is how many fixed-width columns its prefix takes (a list's hanging indent). */
+  | { type: "line"; from: number; class: string; cols?: number };
+
+export interface PreviewOptions {
+  /** Whether the editor has focus (default true). Without it nothing is raw. */
+  focused?: boolean;
+  /** Only decorate these ranges (the visible ones). Default: the whole document. */
+  viewport?: readonly Span[];
+  /** Whether a wikilink's target exists; when given, links that lead nowhere are marked `is-unresolved`. */
+  linkExists?: (target: string) => boolean;
+}
+
+/** How wide a rendered checkbox is, in the fixed-width columns list prefixes are measured in. */
+export const CHECKBOX_COLS = 2;
+const TAB_COLS = 4;
+
+/** Blocks that are raw as a whole while the selection is anywhere inside them. */
+const WHOLE_BLOCKS = new Set(["FencedCode", "CodeBlock", "Table", "HTMLBlock", "CommentBlock"]);
+
+/** A `DocLike` over a string, for tests and anything else without an editor. */
+export function stringDoc(text: string): DocLike {
+  const starts = [0];
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) starts.push(i + 1);
+  const line = (n: number): TextLine => {
+    const from = starts[n - 1];
+    const to = n < starts.length ? starts[n] - 1 : text.length;
+    return { from, to, number: n, text: text.slice(from, to) };
+  };
+  return {
+    length: text.length,
+    lines: starts.length,
+    line,
+    lineAt(pos) {
+      let low = 0;
+      let high = starts.length - 1;
+      while (low < high) {
+        const mid = (low + high + 1) >> 1;
+        if (starts[mid] <= pos) low = mid;
+        else high = mid - 1;
+      }
+      return line(low + 1);
+    },
+    sliceString: (from, to) => text.slice(from, to),
+  };
+}
+
+function mergeSpans(spans: Span[]): Span[] {
+  const sorted = [...spans].sort((a, b) => a.from - b.from);
+  const merged: Span[] = [];
+  for (const span of sorted) {
+    const last = merged[merged.length - 1];
+    // Adjacent lines stay separate spans only when a line break lies between them and nothing else.
+    if (last && span.from <= last.to + 1) last.to = Math.max(last.to, span.to);
+    else merged.push({ ...span });
+  }
+  return merged;
+}
+
+/**
+ * The lines that show raw Markdown: every line a selection touches, widened to the whole of any
+ * code block, table or front matter it reaches into. Each span starts at a line's start and ends at
+ * a line's end.
+ */
+export function rawSpans(doc: DocLike, tree: Tree, selections: readonly Span[], focused = true): Span[] {
+  if (!focused) return [];
+  const front = frontMatterRange(doc);
+  const spans: Span[] = [];
+  for (const selection of selections) {
+    let from = doc.lineAt(Math.min(selection.from, selection.to)).from;
+    let to = doc.lineAt(Math.max(selection.from, selection.to)).to;
+    if (front && from < front.to) {
+      from = 0;
+      to = Math.max(to, front.to);
+    }
+    tree.iterate({
+      from,
+      to,
+      enter(node) {
+        if (!WHOLE_BLOCKS.has(node.name)) return;
+        if (front && node.from < front.to) return false;
+        from = Math.min(from, doc.lineAt(node.from).from);
+        to = Math.max(to, doc.lineAt(node.to).to);
+        return false;
+      },
+    });
+    spans.push({ from, to });
+  }
+  return mergeSpans(spans);
+}
+
+interface LineInfo {
+  classes: Set<string>;
+  /** The innermost list item decides these (it is visited last). */
+  cols?: number;
+  prefixEnd?: number;
+}
+
+/**
+ * Everything live preview does to the document for a selection. Sorted by position; hidden and
+ * replaced ranges never overlap each other.
+ */
+export function livePreview(doc: DocLike, tree: Tree, selections: readonly Span[], options: PreviewOptions = {}): Deco[] {
+  const raw = rawSpans(doc, tree, selections, options.focused ?? true);
+  const isRaw = (from: number, to: number) => raw.some((span) => span.from <= to && span.to >= from);
+  const front = frontMatterRange(doc);
+  const out: Deco[] = [];
+  const seen = new Set<string>();
+  const lines = new Map<number, LineInfo>();
+
+  const push = (deco: Deco) => {
+    const key = `${deco.type}:${deco.from}:${"to" in deco ? deco.to : ""}:${"class" in deco ? deco.class : ""}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(deco);
+  };
+  const hide = (from: number, to: number) => {
+    if (to > from) push({ type: "hide", from, to });
+  };
+  const mark = (from: number, to: number, cls: string, attrs?: Record<string, string>) => {
+    if (to > from) push({ type: "mark", from, to, class: cls, ...(attrs ? { attrs } : {}) });
+  };
+  const widget = (from: number, to: number, spec: WidgetSpec) => push({ type: "widget", from, to, widget: spec });
+  const lineInfo = (from: number): LineInfo => {
+    let info = lines.get(from);
+    if (!info) lines.set(from, (info = { classes: new Set() }));
+    return info;
+  };
+  const lineClass = (from: number, cls: string) => {
+    for (const name of cls.split(" ")) if (name) lineInfo(from).classes.add(name);
+  };
+
+  const viewport = options.viewport ?? [{ from: 0, to: doc.length }];
+
+  /** A mark that is syntax only: muted where its construct is raw, hidden elsewhere. */
+  const syntaxMark = (node: SyntaxNodeRef, construct: Span) => {
+    if (isRaw(construct.from, construct.to)) mark(node.from, node.to, "cm-md-mark");
+    else hide(node.from, node.to);
+  };
+
+  const quoteMark = (node: SyntaxNodeRef) => {
+    const line = doc.lineAt(node.from);
+    if (isRaw(line.from, line.to)) mark(node.from, node.to, "cm-md-mark");
+    else hide(node.from, node.to + (line.text[node.to - line.from] === " " ? 1 : 0));
+  };
+
+  /**
+   * How many fixed-width columns `line`'s text takes up to `end`, as it is drawn: a quote's `> ` counts
+   * only where it shows, a tab is four.
+   */
+  const columns = (line: TextLine, end: number, shown: boolean): number => {
+    let cols = 0;
+    for (let i = 0; i < end - line.from; i++) {
+      const ch = line.text[i];
+      if (ch === ">") {
+        if (shown) cols += 1;
+        if (line.text[i + 1] === " ") {
+          if (shown) cols += 1;
+          i++;
+        }
+      } else cols += ch === "\t" ? TAB_COLS : 1;
+    }
+    return cols;
+  };
+
+  const eachLine = (span: Span, within: Span, fn: (line: TextLine) => void) => {
+    const end = Math.min(span.to, within.to, doc.length);
+    const start = Math.max(span.from, within.from);
+    if (start > end) return;
+    let line = doc.lineAt(start);
+    for (;;) {
+      if (line.from > end) break;
+      fn(line);
+      if (line.number >= doc.lines) break;
+      line = doc.line(line.number + 1);
+    }
+  };
+
+  const listItem = (item: SyntaxNode, within: Span) => {
+    const listMark = item.getChild("ListMark");
+    if (!listMark) return;
+    const ordered = item.parent?.name === "OrderedList";
+    const first = doc.lineAt(listMark.from);
+    const box = item.getChild("Task")?.getChild("TaskMarker") ?? null;
+    const checked = box ? /[xX]/.test(doc.sliceString(box.from, box.to)) : false;
+    const rawLine = isRaw(first.from, first.to);
+    const at = (pos: number) => first.text[pos - first.from];
+    const skipSpace = (pos: number) => {
+      while (pos < first.to && (at(pos) === " " || at(pos) === "\t")) pos++;
+      return pos;
+    };
+    // A bullet's task is drawn as the checkbox alone; a numbered one keeps its number.
+    const boxOnly = !!box && !ordered && !rawLine;
+
+    let cols = columns(first, listMark.from, rawLine);
+    let contentStart: number;
+    if (box) {
+      const afterBox = at(box.to) === " " ? box.to + 1 : box.to;
+      if (!boxOnly) cols += listMark.to - listMark.from + columns(first, box.from, true) - columns(first, listMark.to, true);
+      cols += (rawLine ? box.to - box.from : CHECKBOX_COLS) + (afterBox - box.to);
+      contentStart = afterBox;
+    } else {
+      contentStart = skipSpace(listMark.to);
+      cols += listMark.to - listMark.from + columns(first, contentStart, true) - columns(first, listMark.to, true);
+    }
+
+    if (first.from >= within.from && first.from <= within.to) {
+      const info = lineInfo(first.from);
+      info.cols = cols;
+      info.prefixEnd = contentStart;
+      info.classes.delete("cm-md-li-cont");
+      lineClass(first.from, `cm-md-li${box ? ` cm-md-task${checked ? " is-done" : ""}` : ""}`);
+      if (boxOnly) {
+        hide(listMark.from, box!.from);
+        widget(box!.from, box!.to, { kind: "checkbox", checked });
+      } else {
+        if (!ordered && !rawLine) widget(listMark.from, listMark.to, { kind: "bullet" });
+        else mark(listMark.from, listMark.to, "cm-md-list-mark");
+        if (box && rawLine) mark(box.from, box.to, "cm-md-list-mark");
+        else if (box) widget(box.from, box.to, { kind: "checkbox", checked });
+      }
+    }
+    const task = item.getChild("Task");
+    if (checked && task) mark(contentStart, task.to, "cm-md-task-done");
+
+    // The item's other lines hang from where its text starts.
+    eachLine({ from: first.to + 1, to: item.to }, within, (line) => {
+      if (line.from <= first.from || !line.text.trim()) return;
+      const shown = isRaw(line.from, line.to);
+      let end = line.from;
+      while (end < line.to && /[ \t>]/.test(line.text[end - line.from])) end++;
+      const info = lineInfo(line.from);
+      info.cols = columns(line, end, shown);
+      info.prefixEnd = end;
+      info.classes.delete("cm-md-li");
+      info.classes.delete("cm-md-task");
+      info.classes.delete("is-done");
+      info.classes.add("cm-md-li-cont");
+    });
+  };
+
+  const visit = (node: SyntaxNodeRef, within: Span): boolean | void => {
+    const name = node.name;
+    if (name === "Document") return;
+    // Whatever the parser made of the front matter's lines (a rule, a heading) is not there.
+    if (front && node.from < front.to) return false;
+
+    if (name.startsWith("ATXHeading")) {
+      lineClass(doc.lineAt(node.from).from, `cm-md-h cm-md-h${name.slice(-1)}`);
+      return;
+    }
+    if (name.startsWith("SetextHeading")) {
+      const underline = doc.lineAt(node.to);
+      eachLine(node, within, (line) => {
+        if (line.from !== underline.from) lineClass(line.from, `cm-md-h cm-md-h${name.slice(-1)}`);
+      });
+      return;
+    }
+
+    switch (name) {
+      case "HeaderMark": {
+        const heading = node.node.parent;
+        if (!heading) return;
+        const line = doc.lineAt(node.from);
+        if (heading.name.startsWith("Setext") || isRaw(line.from, line.to)) {
+          mark(node.from, node.to, "cm-md-mark");
+          return;
+        }
+        if (node.from === heading.from) {
+          let end = node.to;
+          while (end < line.to && /[ \t]/.test(line.text[end - line.from])) end++;
+          // A heading with no text yet keeps its mark: hiding it would leave an empty line.
+          if (end >= heading.to) mark(node.from, node.to, "cm-md-mark");
+          else hide(node.from, end);
+        } else {
+          let start = node.from;
+          while (start > heading.from && /[ \t]/.test(line.text[start - 1 - line.from])) start--;
+          hide(start, node.to);
+        }
+        return;
+      }
+
+      case "Emphasis":
+        mark(node.from, node.to, "cm-md-em");
+        return;
+      case "StrongEmphasis":
+        mark(node.from, node.to, "cm-md-strong");
+        return;
+      case "Strikethrough":
+        mark(node.from, node.to, "cm-md-strike");
+        return;
+      case "Highlight":
+        mark(node.from, node.to, "cm-md-highlight");
+        return;
+      case "InlineCode":
+        mark(node.from, node.to, "cm-md-code");
+        return;
+      case "EmphasisMark":
+      case "StrikethroughMark":
+      case "HighlightMark":
+      case "CodeMark": {
+        const construct = node.node.parent;
+        if (construct) syntaxMark(node, construct);
+        return;
+      }
+      case "Escape":
+        if (!isRaw(node.from, node.to)) hide(node.from, node.from + 1);
+        return;
+
+      case "Link": {
+        const marks = node.node.getChildren("LinkMark");
+        const url = node.node.getChild("URL");
+        // A reference link or a bare [bracket]: nothing to hide it behind.
+        if (!url || marks.length < 2 || marks[1].from <= marks[0].to) return;
+        const [open, close] = marks;
+        const attrs = { "data-href": doc.sliceString(url.from, url.to) };
+        if (isRaw(node.from, node.to)) {
+          mark(open.from, open.to, "cm-md-mark");
+          mark(open.to, close.from, "cm-md-link", attrs);
+          mark(close.from, node.to, "cm-md-mark");
+        } else {
+          hide(node.from, open.to);
+          mark(open.to, close.from, "cm-md-link cm-md-live", attrs);
+          hide(close.from, node.to);
+        }
+        return;
+      }
+      case "Autolink": {
+        for (const bracket of node.node.getChildren("LinkMark")) syntaxMark(bracket, node);
+        return;
+      }
+      case "URL": {
+        const parent = node.node.parent?.name;
+        if (parent === "Link" || parent === "Image") return;
+        const address = doc.sliceString(node.from, node.to);
+        const href = /^[a-z][a-z0-9+.-]*:/i.test(address) ? address : address.includes("@") && !address.includes("/") ? `mailto:${address}` : `https://${address}`;
+        mark(node.from, node.to, `cm-md-link${isRaw(node.from, node.to) ? "" : " cm-md-live"}`, { "data-href": href });
+        return;
+      }
+      case "Image":
+        // Shown as written until images are drawn in place.
+        mark(node.from, node.to, "cm-md-embed");
+        return false;
+
+      case "Wikilink":
+      case "Embed": {
+        const embed = name === "Embed";
+        const innerFrom = node.from + (embed ? 3 : 2);
+        const innerTo = node.to - 2;
+        const inner = doc.sliceString(innerFrom, innerTo);
+        const parts = parseWikiLink(inner);
+        const missing = !!options.linkExists && parts.target !== "" && !options.linkExists(parts.target);
+        const cls = `cm-md-wikilink${embed ? " cm-md-embed" : ""}${missing ? " is-unresolved" : ""}`;
+        const attrs = { "data-wikilink": `${parts.target}${parts.heading ? `#${parts.heading}` : ""}` };
+        const rawLine = isRaw(node.from, node.to);
+        if (rawLine || embed) {
+          mark(node.from, innerFrom, "cm-md-mark");
+          mark(innerFrom, innerTo, `${cls}${rawLine ? "" : " cm-md-live"}`, attrs);
+          mark(innerTo, node.to, "cm-md-mark");
+        } else {
+          // `[[Note|shown text]]` shows only the text.
+          const textFrom = parts.display ? innerFrom + inner.indexOf("|") + 1 : innerFrom;
+          hide(node.from, textFrom);
+          mark(textFrom, innerTo, `${cls} cm-md-live`, attrs);
+          hide(innerTo, node.to);
+        }
+        return false;
+      }
+      case "Hashtag":
+        mark(node.from, node.to, "cm-md-tag", { "data-tag": doc.sliceString(node.from + 1, node.to) });
+        return;
+
+      case "Blockquote": {
+        let depth = 1;
+        for (let up = node.node.parent; up; up = up.parent) if (up.name === "Blockquote") depth++;
+        eachLine(node, within, (line) => lineClass(line.from, `cm-md-quote${depth > 1 ? ` cm-md-quote-${Math.min(depth, 3)}` : ""}`));
+        return;
+      }
+      case "QuoteMark":
+        quoteMark(node);
+        return;
+
+      case "ListItem":
+        listItem(node.node, within);
+        return;
+
+      case "HorizontalRule": {
+        const line = doc.lineAt(node.from);
+        if (isRaw(line.from, line.to)) mark(node.from, node.to, "cm-md-mark");
+        else {
+          widget(node.from, node.to, { kind: "rule" });
+          lineClass(line.from, "cm-md-hr");
+        }
+        return;
+      }
+
+      case "FencedCode": {
+        const marks = node.node.getChildren("CodeMark");
+        const info = node.node.getChild("CodeInfo");
+        const first = doc.lineAt(node.from);
+        const last = doc.lineAt(node.to);
+        const close = marks.length > 1 && marks[marks.length - 1].from > first.to ? marks[marks.length - 1] : null;
+        const rawBlock = isRaw(first.from, last.to);
+        eachLine(node, within, (line) => {
+          const fence = line.from === first.from || (close !== null && line.from === last.from);
+          lineClass(line.from, `cm-md-codeblock${line.from === first.from ? " is-first" : ""}${line.from === last.from ? " is-last" : ""}${fence ? " is-fence" : ""}`);
+        });
+        if (marks[0]) {
+          if (rawBlock) mark(marks[0].from, first.to, "cm-md-mark");
+          else widget(marks[0].from, first.to, { kind: "codeinfo", lang: info ? doc.sliceString(info.from, info.to).trim().split(/\s+/)[0] : "" });
+        }
+        if (close) {
+          if (rawBlock) mark(close.from, close.to, "cm-md-mark");
+          else hide(close.from, close.to);
+        }
+        // A code block inside a quote still has the quote's marks on its lines.
+        for (let child = node.node.firstChild; child; child = child.nextSibling) if (child.name === "QuoteMark") quoteMark(child);
+        return false;
+      }
+      case "CodeBlock": {
+        const first = doc.lineAt(node.from);
+        const last = doc.lineAt(node.to);
+        eachLine(node, within, (line) => lineClass(line.from, `cm-md-codeblock${line.from === first.from ? " is-first" : ""}${line.from === last.from ? " is-last" : ""}`));
+        return false;
+      }
+      case "Table":
+        // Raw, in a fixed-width face so the columns line up as typed, until tables are drawn.
+        eachLine(node, within, (line) => lineClass(line.from, "cm-md-table"));
+        return false;
+
+      case "HTMLBlock":
+      case "CommentBlock":
+      case "HTMLTag":
+      case "Comment":
+      case "LinkReference":
+        mark(node.from, node.to, "cm-md-html");
+        return false;
+    }
+  };
+
+  for (const range of viewport) {
+    if (front && range.from < front.to) {
+      const last = doc.lineAt(front.to);
+      eachLine(front, range, (line) => lineClass(line.from, `cm-md-frontmatter${line.from === 0 ? " is-first" : ""}${line.from === last.from ? " is-last" : ""}`));
+    }
+    tree.iterate({ from: range.from, to: range.to, enter: (node) => visit(node, range) });
+  }
+
+  for (const [from, info] of lines) {
+    if (info.prefixEnd !== undefined && info.prefixEnd > from) {
+      mark(from, info.prefixEnd, "cm-md-prefix");
+      const line = doc.lineAt(from);
+      for (let pos = from; pos < info.prefixEnd; pos++) if (line.text[pos - from] === "\t") mark(pos, pos + 1, "cm-md-tab");
+    }
+    const cols = info.cols !== undefined && info.cols > 0 ? { cols: info.cols } : {};
+    push({ type: "line", from, class: [...info.classes].join(" "), ...cols });
+  }
+
+  const order = { line: 0, mark: 1, hide: 2, widget: 2 } as const;
+  return out.sort((a, b) => a.from - b.from || order[a.type] - order[b.type] || ("to" in a && "to" in b ? b.to - a.to : 0));
+}
+
+/** The hidden and replaced ranges: what the cursor steps over whole. */
+export function atomicSpans(decos: readonly Deco[]): Span[] {
+  return decos.flatMap((deco) => (deco.type === "hide" || deco.type === "widget" ? [{ from: deco.from, to: deco.to }] : []));
+}
+
+// ── Edits ────────────────────────────────────────────────────────────────
+
+export interface TextChange {
+  from: number;
+  to: number;
+  insert: string;
+}
+
+const TASK_LINE = /^(\s*(?:>\s?)*\s*(?:[-*+]|\d+[.)])[ \t]+)\[([ xX])\]/;
+const LIST_LINE = /^(\s*(?:>\s?)*\s*(?:[-*+]|\d+[.)])[ \t]+)/;
+const QUOTE_LINE = /^(\s*(?:>\s?)*\s*)/;
+
+/**
+ * The edit that ticks or unticks the task on a line: only the character between the brackets
+ * changes. A list item without a box gets one, and any other line becomes a task.
+ */
+export function toggleTask(line: TextLine): TextChange {
+  const task = TASK_LINE.exec(line.text);
+  if (task) {
+    const at = line.from + task[1].length + 1;
+    return { from: at, to: at + 1, insert: task[2] === " " ? "x" : " " };
+  }
+  const item = LIST_LINE.exec(line.text);
+  if (item) return { from: line.from + item[1].length, to: line.from + item[1].length, insert: "[ ] " };
+  const at = line.from + (QUOTE_LINE.exec(line.text)?.[1].length ?? 0);
+  return { from: at, to: at, insert: "- [ ] " };
+}
+
+/**
+ * The line ending a file is edited with. Only a file that is Windows-style throughout gets `\r\n`,
+ * so new lines match the rest; any other file is split on `\n` alone, which leaves a stray `\r` in
+ * the text where it is, to be written back as it was.
+ */
+export function lineBreakOf(text: string): "\n" | "\r\n" {
+  let crlf = 0;
+  let bare = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 13 && text.charCodeAt(i + 1) === 10) {
+      crlf++;
+      i++;
+    } else if (code === 13 || code === 10) bare++;
+  }
+  return crlf > 0 && bare === 0 ? "\r\n" : "\n";
+}
+
+/** The smallest single replacement that turns `before` into `after` (what they share at each end is kept). */
+export function replacement(before: string, after: string): TextChange | null {
+  if (before === after) return null;
+  const max = Math.min(before.length, after.length);
+  let start = 0;
+  while (start < max && before.charCodeAt(start) === after.charCodeAt(start)) start++;
+  let end = 0;
+  while (end < max - start && before.charCodeAt(before.length - 1 - end) === after.charCodeAt(after.length - 1 - end)) end++;
+  return { from: start, to: before.length - end, insert: after.slice(start, after.length - end) };
+}

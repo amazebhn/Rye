@@ -19,6 +19,7 @@ import {
 import { AlertCircle, BarChart3, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { formatModelName } from "../../utils/modelNames";
 import { useSyncRefresh } from "../../utils/sync";
+import { clockOptions } from "../../utils/clock";
 import Modal, { ModalCancelButton } from "../shared/Modal";
 
 /**
@@ -217,7 +218,7 @@ export default function UsageSection({ onStatus }: { onStatus?: (status: SaveSta
       (data?.contextTimeline ?? []).map((p, i) => ({
         ...p,
         idx: i,
-        time: new Date(p.ts).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }),
+        time: new Date(p.ts).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", ...clockOptions() }),
       })),
     [data]
   );

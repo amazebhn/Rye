@@ -1,0 +1,142 @@
+/* ```ui blocks in replies (components/chat/UiBlock.tsx): a bento of tiles as one block split by hairline rules (a
+   1px gap over the border colour), no gaps, fills or shadows. Three across, two on a narrow reply (a container
+   query, so an open sidebar or panel counts), where a tile spanning 2 or more takes the whole row. Status colour
+   only on deltas, the last bars, a route's end point and a caveat's first words. */
+/* Tiles are data, like charts: the UI font (replies are set in the reading font) with tabular figures. */
+.ui-block { margin: 12px 0; container: ui-block / inline-size; font-family: var(--font-ui); }
+.ui-bento {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--main-border);
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+/* Each tile's span for 3 columns and for 2 is worked out in UiBlock (fillRows) so every row is full: no holes in
+   the grid whatever spans the agent wrote, and the tiles stay in its order. */
+.ui-tile { grid-column: span var(--ui-s3, 1); }
+@container ui-block (max-width: 520px) {
+  .ui-bento { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ui-tile { grid-column: span var(--ui-s2, 1); }
+}
+
+.ui-tile {
+  position: relative;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 12px 14px;
+  background: var(--main-bg);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.ui-label { font-size: 12px; color: var(--main-fg-muted); padding-right: 22px; }
+.ui-value {
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.15;
+  color: var(--main-fg);
+  font-variant-numeric: tabular-nums;
+}
+.ui-delta { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--main-fg-muted); }
+.ui-note { font-size: 12px; color: var(--main-fg-muted); }
+.ui-title { font-size: 13.5px; font-weight: 600; color: var(--main-fg); padding-right: 22px; }
+.ui-text { color: var(--main-fg); }
+/* Code in a tile is a name (a table, a column), not a warning: the reply's red code colour would read as status. */
+.ui-block .ui-tile code { font-size: 0.88em; padding: 0 4px; border-radius: 4px; background: var(--main-surface-alt); color: var(--main-fg); border: 0; }
+
+/* Status colours: the app's own. */
+.is-good { --ui-status: var(--color-success); }
+.is-bad { --ui-status: var(--color-danger); }
+.is-warn { --ui-status: var(--main-warning); }
+.is-neutral { --ui-status: var(--main-fg-muted); }
+.ui-delta.is-good, .ui-delta.is-bad, .ui-delta.is-warn { color: var(--ui-status); }
+.ui-lead { font-weight: 600; color: var(--ui-status); }
+
+/* A bar series under a headline: muted, the last bars in the status colour. */
+.ui-bars { display: flex; align-items: flex-end; gap: 2px; height: 30px; margin-top: 6px; }
+.ui-bars i { flex: 1; min-width: 2px; border-radius: 1.5px; background: var(--main-fg-faint); opacity: 0.5; }
+.ui-bars i[class] { background: var(--ui-status); opacity: 1; }
+.ui-bars i.is-neutral { background: var(--main-accent); }
+
+/* Before → after: two values joined by a dotted arc. */
+.ui-route { display: grid; grid-template-columns: auto minmax(40px, 1fr) auto; align-items: end; gap: 10px; }
+.ui-route-end { display: flex; flex-direction: column; min-width: 0; }
+.ui-route-end.is-to { text-align: right; }
+.ui-route svg { width: 100%; height: 34px; display: block; overflow: visible; }
+.ui-route-arc { fill: none; stroke: var(--main-fg-muted); stroke-width: 1.4; stroke-dasharray: 3 3; }
+.ui-route-dot { fill: var(--main-bg); stroke: var(--main-fg-muted); stroke-width: 1.4; }
+.ui-route-dot.is-end { fill: var(--ui-status); stroke: var(--ui-status); }
+.ui-route-dot.is-end.is-neutral { fill: var(--main-accent); stroke: var(--main-accent); }
+
+/* Milestones: filled when done, hollow when not, joined by a thin line. */
+.ui-steps { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.ui-steps li { position: relative; display: grid; grid-template-columns: 12px 1fr; gap: 9px; align-items: baseline; font-size: 13px; color: var(--main-fg-muted); }
+.ui-steps li.is-done { color: var(--main-fg); }
+.ui-steps li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 14px;
+  bottom: -10px;
+  width: 1px;
+  background: var(--main-border);
+}
+.ui-step-dot { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--main-fg-faint); background: var(--main-bg); transform: translateY(1px); position: relative; }
+.is-done > .ui-step-dot { background: var(--color-success); border-color: var(--color-success); }
+
+/* A small table: ruled rows, numbers right-aligned. */
+.ui-table-wrap { overflow-x: auto; margin-top: 2px; }
+/* Specific enough to beat the reply's own table rules (chat.css, and index.html's older inline ones: monospace,
+   striped rows `.md-body tr:nth-child(2n+1) td`, a filled header). */
+.ui-block .ui-table { width: 100%; margin: 0; border-collapse: collapse; font-family: inherit; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.ui-block .ui-table thead tr th, .ui-block .ui-table tbody tr td { background: transparent; font-family: inherit; }
+.ui-block .ui-table th { text-align: left; font-weight: 500; color: var(--main-fg-muted); font-size: 12px; padding: 0 10px 4px 0; white-space: nowrap; border: 0; }
+.ui-block .ui-table td { padding: 4px 10px 4px 0; border: 0; border-top: 1px solid var(--main-border); color: var(--main-fg); vertical-align: baseline; }
+.ui-block .ui-table th:last-child, .ui-block .ui-table td:last-child { padding-right: 0; }
+.ui-block .ui-table td.is-num, .ui-block .ui-table th.is-num { text-align: right; }
+
+.ui-source { margin-top: auto; padding-top: 6px; font-size: 11.5px; color: var(--main-fg-faint); }
+.ui-source button {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--main-border);
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.ui-source button:hover { color: var(--main-fg-muted); }
+
+/* "Ask about this": shows on hover or focus (always on touch screens). */
+.ui-ask {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 24px;
+  height: 24px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--main-fg-muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.ui-tile:hover .ui-ask, .ui-ask:focus-visible { opacity: 1; }
+.ui-ask:hover { background: var(--main-surface); color: var(--main-fg); }
+.ui-ask:focus-visible { outline: 2px solid var(--main-accent); outline-offset: -2px; }
+@media (hover: none) { .ui-ask { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .ui-ask { transition: none; } }
+
+.ui-block-dropped { margin-top: 6px; font-size: 12px; color: var(--main-fg-faint); }
+.ui-block-pending { margin: 12px 0; padding: 14px; border: 1px dashed var(--main-border); border-radius: var(--radius-md); font-size: 12.5px; color: var(--main-fg-faint); }
+.ui-block-failed { margin: 12px 0; }

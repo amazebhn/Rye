@@ -36,7 +36,7 @@ export interface VoiceComposerState {
  * never spoken.
  */
 export interface VoiceRunObserver {
-  /** The model voice turns run on (Settings → General → Voice → Model), or undefined for the chat's own. */
+  /** The model voice turns run on (Settings → Advanced → Voice → Model), or undefined for the chat's own. */
   model: () => string | undefined;
   /** A voice run starts. */
   begin: () => void;

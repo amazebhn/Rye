@@ -1,8 +1,12 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { MessageSquare, MessagesSquare, PenLine } from "lucide-react";
+import { MessageSquare, MessagesSquare, NotebookPen, PenLine, TextQuote } from "lucide-react";
+import type { NoteSearchHit } from "@rye/shared";
 import type { AgentRecord, ChatRecord } from "../../utils/types";
+import { searchNotes } from "../../utils/notesApi";
 import { useAgents } from "../../contexts/AgentContext";
 import AgentAvatar from "../agents/AgentAvatar";
+import { kindClient, kindOf } from "../../chat/kinds";
+import { clockOptions } from "../../utils/clock";
 
 /*
  * What the search dialog (ChatSearch.tsx) can find, one "section" per kind of thing.
@@ -102,7 +106,7 @@ export function Highlighted({ text, terms }: { text: string; terms: string[] }) 
 function when(ms: number): string {
   const date = new Date(ms);
   const days = Math.floor((Date.now() - ms) / 86_400_000);
-  if (days < 1) return date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  if (days < 1) return date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", ...clockOptions() });
   if (days < 7) return date.toLocaleDateString(undefined, { weekday: "long" });
   return date.toLocaleDateString(undefined, { month: "short", day: "numeric", ...(days > 300 ? { year: "numeric" } : {}) });
 }
@@ -148,7 +152,14 @@ interface ChatSectionInput extends SearchInput {
 export function useChatSection({ query: q, terms, chats, agentName, onOpen }: ChatSectionInput): SearchSection {
   // A chat with a custom agent shows that agent's avatar, not the generic chat icon, and its replies are labelled with the agent's name.
   const { agentById } = useAgents();
-  const chatIcon = (agentId?: string) => {
+  // Another kind of chat (a code session) shows its kind's search icon; search hits don't carry the kind, so it is
+  // read from the chat list.
+  const kindById = useMemo(() => new Map(chats.map((c) => [c.id, kindOf(c)])), [chats]);
+  const chatIcon = (agentId: string | undefined, chatId: string) => {
+    const kind = kindById.get(chatId) ?? "chat";
+    const client = kind !== "chat" ? kindClient(kind) : undefined;
+    const KindIcon = client ? client.searchIcon ?? client.icon : undefined;
+    if (KindIcon) return <KindIcon size={15} aria-label={client!.label} />;
     const agent = agentId ? agentById.get(agentId) : undefined;
     return agent ? <AgentAvatar agent={agent} size="xs" hideTooltip /> : <MessagesSquare size={15} aria-hidden="true" />;
   };
@@ -188,7 +199,7 @@ export function useChatSection({ query: q, terms, chats, agentName, onOpen }: Ch
       render: (optionProps) =>
         recent.map((chat) => (
           <div key={chat.id} {...optionProps(`chat:${chat.id}`)} data-kind="chat">
-            {chatIcon(chat.agentId)}
+            {chatIcon(chat.agentId, chat.id)}
             <span className="chat-search-title-text">{(chat.agentId && agentName(chat.agentId)) || chat.title}</span>
             <span className="chat-search-when">{when(chat.updatedAt)}</span>
           </div>
@@ -216,7 +227,7 @@ export function useChatSection({ query: q, terms, chats, agentName, onOpen }: Ch
         const extra = hit.matchCount - hit.matches.length;
         const heading = (
           <>
-            {chatIcon(hit.agentId)}
+            {chatIcon(hit.agentId, hit.chatId)}
             <span className="chat-search-title-text"><Highlighted text={title} terms={terms} /></span>
             <span className="chat-search-when">{when(hit.updatedAt)}</span>
           </>
@@ -334,5 +345,84 @@ export function useAgentSection({ query: q, terms, onOpenAgent }: AgentSectionIn
           </span>
         </div>
       )),
+  };
+}
+
+// ── Notes (GET /notes/search) ────────────────────────────────────────────
+
+interface NotesSectionInput extends SearchInput {
+  /** Open a note on the Notes page, at a line when an excerpt was chosen. */
+  onOpenNote: (path: string, line?: number) => void;
+}
+
+/**
+ * Notes in the vault whose title, name, aliases, headings, tags or text match, with the lines that
+ * do. Nothing before a query is typed, and nothing at all for someone who keeps no notes: the
+ * server answers an empty vault without creating one.
+ */
+export function useNotesSection({ query: q, terms, onOpenNote }: NotesSectionInput): SearchSection {
+  const [result, setResult] = useState<{ query: string; hits: NoteSearchHit[] } | null>(null);
+
+  useEffect(() => {
+    if (!q) return;
+    let cancelled = false;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      searchNotes(q, controller.signal)
+        .then((hits) => {
+          if (!cancelled) setResult({ query: q, hits });
+        })
+        // Notes that can't be searched just now are left out; chats and agents still answer.
+        .catch(() => {
+          if (!cancelled) setResult({ query: q, hits: [] });
+        });
+    }, SEARCH_DEBOUNCE_MS);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [q]);
+
+  const hits = q && result ? result.hits : [];
+  const folderOf = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
+  return {
+    id: "notes",
+    label: "Notes",
+    // Not `pending`: the dialog's spinner is the chats'; notes arrive under them without holding it.
+    summary: hits.length > 0 ? `${hits.length} ${hits.length === 1 ? "note" : "notes"}` : undefined,
+    options: hits.flatMap((hit) =>
+      hit.excerpts.length > 0 && !hit.titleMatch
+        ? hit.excerpts.map((excerpt) => ({ key: `note:${hit.path}:${excerpt.line}`, open: () => onOpenNote(hit.path, excerpt.line) }))
+        : [{ key: `note:${hit.path}`, open: () => onOpenNote(hit.path) }, ...hit.excerpts.map((excerpt) => ({ key: `note:${hit.path}:${excerpt.line}`, open: () => onOpenNote(hit.path, excerpt.line) }))],
+    ),
+    render: (optionProps) =>
+      hits.map((hit) => {
+        const heading = (
+          <>
+            <NotebookPen size={15} aria-hidden="true" />
+            <span className="chat-search-title-text"><Highlighted text={hit.title} terms={terms} /></span>
+            {folderOf(hit.path) && <span className="chat-search-when">{folderOf(hit.path)}</span>}
+          </>
+        );
+        return (
+          <section key={hit.path} className="chat-search-hit">
+            {/* Found by its name: the note itself is the thing to open. Found by its text: the lines are. */}
+            {hit.excerpts.length === 0 || hit.titleMatch ? (
+              <div {...optionProps(`note:${hit.path}`)} data-kind="chat">{heading}</div>
+            ) : (
+              <div className="chat-search-heading">{heading}</div>
+            )}
+            {hit.excerpts.map((excerpt) => (
+              <div key={excerpt.line} {...optionProps(`note:${hit.path}:${excerpt.line}`)} data-kind="message">
+                <TextQuote size={13} aria-hidden="true" />
+                <span className="chat-search-snippet-text">
+                  <Highlighted text={excerpt.text} terms={terms} />
+                </span>
+              </div>
+            ))}
+          </section>
+        );
+      }),
   };
 }

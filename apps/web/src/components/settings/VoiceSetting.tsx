@@ -18,7 +18,7 @@ const ENGINES: Array<{ key: VoiceEngine; name: string }> = [
   { key: "system", name: "System" },
 ];
 
-/** Settings → General → Voice: how voice mode sounds in this browser (kept in localStorage). */
+/** Settings → Advanced → Voice: how voice mode sounds in this browser (kept in localStorage). */
 export default function VoiceSetting() {
   const prefs = useVoicePrefs();
   // The models behind the tiers, named in the Model menu.

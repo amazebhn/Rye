@@ -21,7 +21,7 @@ interface SpeechStatus {
 const OTHER = "__other";
 
 /**
- * Settings → General → Dictation: the Whisper model the mic and voice mode transcribe with (`GET /speech/`,
+ * Settings → Advanced → Dictation: the Whisper model the mic and voice mode transcribe with (`GET /speech/`,
  * `PUT /speech/model`). Kept by the server, not per browser. Choosing a model starts loading it straight away,
  * downloading it first when it isn't on this computer; the row says how that is going.
  */

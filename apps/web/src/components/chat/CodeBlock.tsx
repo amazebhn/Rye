@@ -2,6 +2,7 @@ import React, { isValidElement, useEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import ChartBlock from "./ChartBlock";
 import DiagramBlock from "./DiagramBlock";
+import UiBlock from "./UiBlock";
 
 function textOf(node: React.ReactNode): string {
   if (typeof node === "string" || typeof node === "number") return String(node);
@@ -10,7 +11,7 @@ function textOf(node: React.ReactNode): string {
   return "";
 }
 
-/** A fenced code block in a reply: ```chart draws a chart, ```mermaid a diagram; anything else gets a language label and a copy button. */
+/** A fenced code block in a reply: ```chart draws a chart, ```mermaid a diagram, ```ui a bento summary; anything else gets a language label and a copy button. */
 export default function CodeBlock({ children }: { children?: React.ReactNode }) {
   const code = React.Children.toArray(children).find((c) => isValidElement(c));
   const className = isValidElement<{ className?: string }>(code) ? code.props.className ?? "" : "";
@@ -23,6 +24,7 @@ export default function CodeBlock({ children }: { children?: React.ReactNode }) 
 
   if (language === "chart") return <ChartBlock source={source} />;
   if (language === "mermaid") return <DiagramBlock source={source} />;
+  if (language === "ui") return <UiBlock source={source} />;
 
   const copy = () => {
     void navigator.clipboard.writeText(source).then(() => {

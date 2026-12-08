@@ -99,6 +99,10 @@
   flex-direction: column;
   margin-top: 12px;
 }
+/* Recent notes in a section of their own (Settings → General → Sidebar): above Chats, rows like chat rows. */
+.sidebar-notes-section { margin-top: 12px; }
+/* The chat list's own inset (.sidebar-list), so note rows line up with chat rows. */
+.sidebar-notes-list { display: flex; flex-direction: column; gap: 1px; padding: .2rem .25rem; }
 
 /* Chat search dialog: a wide panel near the top of the window with the field, results and key hints. */
 .chat-search-overlay {

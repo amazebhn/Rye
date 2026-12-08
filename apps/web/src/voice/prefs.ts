@@ -1,5 +1,5 @@
 /**
- * Voice mode preferences (Settings → General → Voice), kept per browser in localStorage. Small on purpose: this
+ * Voice mode preferences (Settings → Advanced → Voice), kept per browser in localStorage. Small on purpose: this
  * file is in the main bundle (Settings and the composer read it); everything that speaks or listens is in the
  * voice mode chunk, loaded when voice mode first opens.
  */

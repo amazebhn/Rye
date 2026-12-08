@@ -53,11 +53,13 @@
 
 /* The header's contents ease in instead of snapping: the title whenever it changes (a new chat getting its title,
    the AI title arriving; ChatHeader keys it by its text), and the actions when a new chat first gets them. Opacity and
-   a small rise only, so nothing in the header changes size or position. */
+   a small rise only, so nothing in the header changes size or position. `backwards`, never `both`: a transform kept
+   after the animation makes the ⋯ menu's wrapper a stacking context, which trapped its dropdown under the message
+   list (the user saw the menu hidden). */
 .chat-header-title-text,
 .chat-header > .chat-header-menu,
 .chat-header > .chat-header-session {
-  animation: chat-header-in 0.32s cubic-bezier(0.2, 0, 0, 1) both;
+  animation: chat-header-in 0.32s cubic-bezier(0.2, 0, 0, 1) backwards;
 }
 @keyframes chat-header-in {
   from { opacity: 0; transform: translateY(4px); }

@@ -107,6 +107,9 @@
   padding: 14px 16px;
 }
 .settings-task + .settings-task { border-top: 1px solid var(--main-border); }
+/* A row whose control needs the width (a text box): label above, control below. */
+.settings-task--stacked { flex-direction: column; align-items: stretch; gap: 10px; }
+.settings-tone-note { width: 100%; min-height: 56px; resize: vertical; line-height: 1.5; }
 .settings-task-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .settings-task-name { font-size: 13.5px; font-weight: 500; color: var(--main-fg); }
 .settings-task-desc { font-size: 12.5px; color: var(--main-fg-muted); }
@@ -336,6 +339,8 @@ label.settings-task-text { cursor: pointer; }
 .settings-nav-item.active svg { color: var(--main-fg); }
 .settings-nav-item:focus-visible { outline: 2px solid var(--main-accent); outline-offset: -2px; }
 .settings-nav-name { flex: 1; min-width: 0; }
+/* Profile and Advanced sit at the foot of the list, apart from the other pages. */
+.settings-nav-item--bottom { margin-top: auto; }
 .settings-nav-soon {
   flex-shrink: 0;
   color: var(--main-fg-faint);
@@ -372,6 +377,8 @@ label.settings-task-text { cursor: pointer; }
     overflow-x: auto;
   }
   .settings-nav-item { flex-shrink: 0; white-space: nowrap; }
+  /* In the pill row they simply come last. */
+  .settings-nav-item--bottom { margin-top: 0; }
   .settings-page { padding: 18px 16px; }
   .settings-foot { flex-direction: column; align-items: flex-start; }
   .settings-foot p { min-width: 0; overflow-wrap: anywhere; }

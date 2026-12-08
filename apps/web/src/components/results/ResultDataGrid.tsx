@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { ArrowDown, ArrowUp, BarChart3, Check, ChevronDown, ChevronRight, ChevronsUpDown, Copy, Search } from "lucide-react";
 import { TableToolbarSlot } from "../shared/TableFrame";
 import { useStripedRows } from "../../utils/tablePrefs";
+import { clockOptions } from "../../utils/clock";
 import ResultChart from "./ResultChart";
 import { numericColumns } from "../../utils/chartSpec";
 
@@ -114,7 +115,10 @@ function formatDate(value: unknown, column: string, timeZone: TimeZoneMode): str
   }
   const date = parseDate(value, column);
   if (!date) return raw;
-  let formatter = dateFormatterCache.get(timeZone);
+  // Local times follow Settings → Profile (the user's zone and 12/24-hour clock); UTC stays UTC but takes the clock.
+  const clock = clockOptions();
+  const cacheKey = `${timeZone}|${clock.timeZone ?? ""}|${clock.hour12 ?? ""}`;
+  let formatter = dateFormatterCache.get(cacheKey);
   if (!formatter) {
     formatter = new Intl.DateTimeFormat(undefined, {
       year: "numeric",
@@ -124,9 +128,10 @@ function formatDate(value: unknown, column: string, timeZone: TimeZoneMode): str
       minute: "2-digit",
       second: "2-digit",
       timeZoneName: "short",
-      ...(timeZone === "UTC" ? { timeZone: "UTC" } : {}),
+      ...(clock.hour12 !== undefined ? { hour12: clock.hour12 } : {}),
+      ...(timeZone === "UTC" ? { timeZone: "UTC" } : clock.timeZone ? { timeZone: clock.timeZone } : {}),
     });
-    dateFormatterCache.set(timeZone, formatter);
+    dateFormatterCache.set(cacheKey, formatter);
   }
   return formatter.format(date);
 }

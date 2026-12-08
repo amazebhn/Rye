@@ -7,6 +7,9 @@ import type { CodeSessionStatus } from "./code";
 export * from "./code";
 export * from "./voice";
 export * from "./voice-stream";
+export * from "./ui";
+export * from "./notes";
+export * from "./tasks";
 
 export interface ChatMessage {
   role: "user" | "assistant" | "tool";

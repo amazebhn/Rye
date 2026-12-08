@@ -64,6 +64,8 @@ const STATIC_GROUPS: Array<{ id: string; description: string; tools: string[] }>
       "run_skill_script_tool",
       "switch_env_tool",
       "spawn_subagents_tool",
+      // Guides now cover replies too (the ```ui block), not only files, so the reader is always there.
+      "guide_tool",
     ],
   },
   // Loaded by the loop when the agent spawns subagents, so its description costs nothing until then.
@@ -113,8 +115,7 @@ const STATIC_GROUPS: Array<{ id: string; description: string; tools: string[] }>
   {
     id: "artifacts",
     description: "save downloadable files for the user: handoff docs, reports, Markdown, CSV exports, Word, JSON",
-    // guide_tool rides with the files it has a guide for; move it to `core` when a guide covers something else.
-    tools: ["write_artifact_tool", "read_artifact_tool", "guide_tool"],
+    tools: ["write_artifact_tool", "read_artifact_tool"],
   },
   {
     id: "custom_tools",

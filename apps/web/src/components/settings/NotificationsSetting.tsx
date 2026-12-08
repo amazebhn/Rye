@@ -12,6 +12,7 @@ const TYPES: Array<{ key: keyof Omit<NotificationPrefs, "enabled">; name: string
   { key: "reply", name: "Replies", desc: "A reply finished (once per run, after any hand-offs between agents)." },
   { key: "waiting", name: "Waiting for you", desc: "The agent asked a question or needs a tool approved. Stays up until you act." },
   { key: "error", name: "Errors", desc: "A run failed." },
+  { key: "reminder", name: "Reminders", desc: "A task's reminder came due. Shown even while you're in Rye, and stays up until you act." },
 ];
 
 function statusLine(support: NotificationSupport, enabled: boolean): { ok: boolean; text: string } {

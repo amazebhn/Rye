@@ -1,0 +1,192 @@
+import { describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import type { Task, TaskActivity, TaskListResponse, TaskParse } from "@rye/shared";
+import { tasksRoutes } from "../src/tasks/routes.js";
+import { HOUR, NY, tasks, wall, type TempTasks } from "./tasks-test-utils.js";
+
+const JSON_HEADERS = { "Content-Type": "application/json" };
+
+function routes(t: TempTasks) {
+  const service = t.service();
+  const app = tasksRoutes(() => service);
+  const call = (method: string, path: string, body?: unknown, headers: Record<string, string> = JSON_HEADERS) =>
+    app.request(`http://local${path}`, { method, headers, ...(body === undefined ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }) });
+  const json = async <T>(res: Response | Promise<Response>) => (await (await res).json()) as T;
+  return {
+    service,
+    get: (path: string) => app.request(`http://local${path}`),
+    post: (path: string, body?: unknown) => call("POST", path, body),
+    patch: (path: string, body: unknown) => call("PATCH", path, body),
+    del: (path: string) => call("DELETE", path),
+    call,
+    json,
+    list: async (query = "") => json<TaskListResponse>(app.request(`http://local/${query}`)),
+    create: async (body: unknown) => (await json<{ task: Task }>(call("POST", "/", body))).task,
+  };
+}
+
+describe("/tasks/ routes", () => {
+  test("an unused Rye answers empty and creates nothing", tasks(async (t) => {
+    const r = routes(t);
+    expect(await r.list()).toEqual({ tasks: [], labels: [], timeZone: NY });
+    expect((await r.get("/1")).status).toBe(404);
+    expect((await r.get("/1/activity")).status).toBe(404);
+    expect((await r.patch("/1", { title: "x" })).status).toBe(404);
+    expect((await r.del("/1")).status).toBe(404);
+    expect((await r.post("/1/restore")).status).toBe(404);
+    expect((await r.post("/parse", { line: "call bank tomorrow 3pm" })).status).toBe(200);
+    expect(existsSync(t.dbPath)).toBe(false);
+  }));
+
+  test("create from a quick-add line, read, change, list with filters", tasks(async (t) => {
+    const r = routes(t);
+    const created = await r.post("/", { line: "call bank tomorrow 3pm #money" });
+    expect(created.status).toBe(200);
+    const { task } = await r.json<{ task: Task }>(created);
+    expect(task).toMatchObject({ id: 1, title: "call bank", remindAt: wall("2026-12-09 15:00"), dueAt: null, labels: ["money"], status: "open", createdBy: "user" });
+    expect(existsSync(t.dbPath)).toBe(true);
+
+    await r.create({ title: "Paint the fence", notes: "- [ ] buy paint\n- [x] sand it", dueAt: wall("2026-12-12"), dueAllDay: true, labels: ["home"] });
+    await r.create({ line: "book flights friday #travel #money" });
+
+    expect((await r.json<{ task: Task }>(r.get("/2"))).task).toMatchObject({ title: "Paint the fence", dueAt: wall("2026-12-12"), dueAllDay: true });
+
+    const patched = await r.patch("/2", { status: "done", notes: "- [x] buy paint\n- [x] sand it" });
+    expect(patched.status).toBe(200);
+    expect((await r.json<{ task: Task }>(patched)).task).toMatchObject({ status: "done", completedAt: t.clock.now, notes: "- [x] buy paint\n- [x] sand it" });
+
+    const all = await r.list();
+    expect(all.tasks.map((x) => x.id)).toEqual([3, 2, 1]);
+    expect(all.labels).toEqual([{ label: "money", count: 2 }, { label: "home", count: 1 }, { label: "travel", count: 1 }]);
+    expect((await r.list("?status=open")).tasks.map((x) => x.id)).toEqual([3, 1]);
+    expect((await r.list("?status=done")).tasks.map((x) => x.id)).toEqual([2]);
+    expect((await r.list("?label=money")).tasks.map((x) => x.id)).toEqual([3, 1]);
+    expect((await r.list("?q=fence")).tasks.map((x) => x.id)).toEqual([2]);
+    expect((await r.list("?view=list&status=open&label=travel")).tasks.map((x) => x.id)).toEqual([3]);
+    expect((await r.get("/?status=nope")).status).toBe(400);
+
+    const activity = await r.json<{ activity: TaskActivity[] }>(r.get("/2/activity"));
+    expect(activity.activity.map((a) => [a.actor, a.action])).toEqual([["user", "created"], ["user", "completed"]]);
+  }));
+
+  test("delete is soft: gone from the list, back with restore", tasks(async (t) => {
+    const r = routes(t);
+    const task = await r.create({ title: "Mistake" });
+    const deleted = await r.del(`/${task.id}`);
+    expect(deleted.status).toBe(200);
+    expect(await deleted.json()).toEqual({ deleted: true });
+    expect((await r.list()).tasks).toEqual([]);
+    expect((await r.get(`/${task.id}`)).status).toBe(404);
+    expect((await r.del(`/${task.id}`)).status).toBe(404);
+
+    const restored = await r.post(`/${task.id}/restore`);
+    expect(restored.status).toBe(200);
+    expect((await r.json<{ task: Task }>(restored)).task).toMatchObject({ id: task.id, title: "Mistake" });
+    expect((await r.list()).tasks.map((x) => x.id)).toEqual([task.id]);
+    expect((await r.post(`/${task.id}/restore`)).status).toBe(404);
+  }));
+
+  test("parse: how a line reads, and one date for a field", tasks(async (t) => {
+    const r = routes(t);
+    const read = await r.json<TaskParse>(r.post("/parse", { line: "review PR friday #work" }));
+    expect(read).toMatchObject({ title: "review PR", dueAt: wall("2026-12-11"), dueAllDay: true, remindAt: null, labels: ["work"], past: false });
+    expect(read.read.map((p) => [p.kind, p.text])).toEqual([["due", "friday"], ["label", "#work"]]);
+
+    expect(await r.json(r.post("/parse", { line: "tomorrow 3pm", field: "remind" }))).toEqual({ when: { at: wall("2026-12-09 15:00"), allDay: false } });
+    expect(await r.json(r.post("/parse", { line: "friday", field: "due" }))).toEqual({ when: { at: wall("2026-12-11"), allDay: true } });
+    expect(await r.json(r.post("/parse", { line: "whenever", field: "due" }))).toEqual({ when: null });
+    expect((await r.post("/parse", { line: 5 })).status).toBe(400);
+    expect((await r.post("/parse", { line: "x", field: "start" })).status).toBe(400);
+    expect((await r.post("/parse", {})).status).toBe(400);
+  }));
+
+  test("bad requests are refused with a reason", tasks(async (t) => {
+    const r = routes(t);
+    const task = await r.create({ title: "Real" });
+    const refused = async (res: Promise<Response>, status: number, error?: string | RegExp) => {
+      const got = await res;
+      expect(got.status).toBe(status);
+      const body = (await got.json()) as { error: string; code: string };
+      expect(typeof body.code).toBe("string");
+      if (error) expect(body.error).toMatch(error);
+    };
+    await refused(r.post("/", {}), 400, "A task needs a title.");
+    await refused(r.post("/", { line: "   " }), 400, "A task needs a title.");
+    await refused(r.post("/", { title: "x", nope: 1 }), 400, "Unknown field: nope.");
+    await refused(r.post("/", "[1, 2]"), 400, "JSON object");
+    await refused(r.post("/", "not json"), 400, "JSON object");
+    await refused(r.patch(`/${task.id}`, { status: "finished" }), 400, /status/);
+    await refused(r.patch(`/${task.id}`, { title: "" }), 400, "A task needs a title.");
+    await refused(r.patch("/999", { title: "x" }), 404, "no such task");
+    await refused(r.patch("/abc", { title: "x" }), 404);
+    await refused(r.get("/0"), 404);
+    await refused(r.get("/nothing/here"), 404);
+    expect((await r.list()).tasks).toHaveLength(1);
+  }));
+
+  test("writes take JSON from a local origin only", tasks(async (t) => {
+    const r = routes(t);
+    const task = await r.create({ title: "Mine" });
+    const attempts: Array<[string, string, unknown]> = [
+      ["POST", "/", { title: "Theirs" }],
+      ["PATCH", `/${task.id}`, { title: "Theirs" }],
+      ["DELETE", `/${task.id}`, undefined],
+      ["POST", `/${task.id}/restore`, undefined],
+      ["POST", "/parse", { line: "x" }],
+    ];
+    for (const [method, path, body] of attempts) {
+      // A form post, which a page on another site can send without a preflight.
+      expect((await r.call(method, path, body, { "Content-Type": "text/plain" })).status).toBe(415);
+      expect((await r.call(method, path, body, {})).status).toBe(415);
+      expect((await r.call(method, path, body, { ...JSON_HEADERS, Origin: "https://evil.example" })).status).toBe(403);
+    }
+    expect((await r.call("PATCH", `/${task.id}`, { title: "Still mine" }, { ...JSON_HEADERS, Origin: "http://localhost:8080" })).status).toBe(200);
+    expect((await r.call("PATCH", `/${task.id}`, { notes: "ok" }, { ...JSON_HEADERS, Origin: "http://127.0.0.1:7337" })).status).toBe(200);
+    const list = await r.list();
+    expect(list.tasks.map((x) => x.title)).toEqual(["Still mine"]);
+  }));
+
+  test("events: changes and due reminders reach a listening tab, which then stops counting when it goes", tasks(async (t) => {
+    const r = routes(t);
+    const res = await r.get("/events");
+    expect(res.headers.get("content-type")).toBe("text/event-stream");
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    let seen = "";
+    const readUntil = async (text: string) => {
+      const deadline = Date.now() + 3000;
+      while (!seen.includes(text)) {
+        if (Date.now() > deadline) throw new Error(`no "${text}" in: ${seen}`);
+        const { value, done } = await reader.read();
+        if (done) break;
+        seen += decoder.decode(value, { stream: true });
+      }
+    };
+    await readUntil(": listening");
+    expect(r.service.listening).toBe(1);
+
+    const task = await r.create({ title: "Call the bank", remindAt: t.clock.now + HOUR });
+    await readUntil(`data: ${JSON.stringify({ type: "changed", ids: [task.id] })}\n\n`);
+
+    t.clock.now += HOUR;
+    r.service.scheduler.check();
+    await readUntil('"type":"reminders"');
+    const line = seen.split("\n").find((l) => l.includes('"type":"reminders"'))!;
+    const event = JSON.parse(line.slice("data: ".length)) as { reminders: Array<{ task: Task; remindAt: number; late: boolean }> };
+    expect(event.reminders).toHaveLength(1);
+    expect(event.reminders[0]).toMatchObject({ remindAt: task.remindAt, late: false, task: { id: task.id, title: "Call the bank", remindedAt: t.clock.now } });
+    // It went to the tab, so the operating system showed nothing.
+    expect(t.notices).toEqual([]);
+
+    await reader.cancel();
+    const deadline = Date.now() + 3000;
+    while (r.service.listening > 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(r.service.listening).toBe(0);
+
+    // With the tab gone, the next reminder is the server's to show.
+    await r.create({ title: "Second", remindAt: t.clock.now + HOUR });
+    t.clock.now += HOUR;
+    r.service.scheduler.check();
+    expect(t.notices).toEqual([{ title: "Reminder", body: "Second" }]);
+  }));
+});

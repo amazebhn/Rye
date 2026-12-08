@@ -280,6 +280,20 @@ const CodeSchema = z.object({
   repos: z.array(CodeRepoSchema).default([]),
 });
 
+// Notes (docs/design/notes.md §3.1): a folder of Markdown files, which may be an Obsidian vault.
+const NotesSchema = z.object({
+  // Blank: DATA_DIR/notes, created when the first note is written.
+  dir: z.string().default(""),
+  // Where the agent's own notes go once it can write them (a later phase).
+  agent_folder: z.string().default("rye/"),
+});
+
+// Tasks (docs/design/tasks.md).
+const TasksSchema = z.object({
+  // A reminder that comes due while no Rye tab is open is shown by the operating system instead (tasks/notify.ts).
+  native_notifications: z.boolean().default(true),
+});
+
 export const MODEL_TIERS = ["low", "medium", "high"] as const;
 const ModelTierSchema = z.enum(MODEL_TIERS);
 export type ModelTier = z.infer<typeof ModelTierSchema>;
@@ -386,6 +400,8 @@ const SettingsSchema = z.object({
   skills: SkillsSchema.default({}),
   // Code sessions; settingsForEnv leaves this alone (a code session ignores the chat's environment).
   code: CodeSchema.default({}),
+  notes: NotesSchema.default({}),
+  tasks: TasksSchema.default({}),
 
   data_dir: z.string().default(DATA_DIR),
   db_path: z.string().default(join(DATA_DIR, "knowledge.db")),
@@ -516,6 +532,8 @@ function applyEnvOverrides(raw: Record<string, unknown>): Record<string, unknown
   maybe(str("RYE_RERANK_MODEL"), ["rerank", "model"]);
   maybe(str("RYE_RERANK_URL"), ["rerank", "url"]);
   maybe(str("RYE_VISION_MODEL"), ["attachments", "vision_model"]);
+  maybe(str("RYE_NOTES_DIR"), ["notes", "dir"]);
+  maybe(bool("RYE_TASKS_NATIVE_NOTIFICATIONS"), ["tasks", "native_notifications"]);
   maybe(num("RYE_OLLAMA_CONTEXT_WINDOW"), ["ollama", "context_window"]);
 
   // Copilot
@@ -669,6 +687,7 @@ function loadSettings(): Settings {
   s.skills.dirs = s.skills.dirs.map(expandHome);
   if (s.code.worktree_root) s.code.worktree_root = expandHome(s.code.worktree_root);
   if (s.code.copilot_path) s.code.copilot_path = expandHome(s.code.copilot_path);
+  if (s.notes.dir) s.notes.dir = expandHome(s.notes.dir);
   for (const repo of s.code.repos) {
     repo.path = expandHome(repo.path);
     if (repo.allow_write) repo.allow_write = repo.allow_write.map(expandHome);

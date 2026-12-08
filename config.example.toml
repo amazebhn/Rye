@@ -284,6 +284,17 @@ file_excludes = [
 dirs = ["~/.agents/skills"]
 
 # ---------------------------------------------------------------------------
+# Notes — a folder of Markdown files, edited on the Notes page. Point `dir` at
+# an existing Obsidian vault to use it here: Rye changes only the notes you
+# edit, writes nothing else into the folder, and keeps its index in its own
+# data directory. Left out, notes live in <data dir>/notes, created with the
+# first note.
+# RYE_NOTES_DIR
+# ---------------------------------------------------------------------------
+# [notes]
+# dir = "~/Documents/Vault"
+
+# ---------------------------------------------------------------------------
 # AWS CloudWatch
 # RYE_AWS_REGION, RYE_AWS_PROFILE, RYE_AWS_ACCESS_KEY_ID,
 # RYE_AWS_SECRET_ACCESS_KEY

@@ -29,18 +29,20 @@ export interface NotificationPrefs {
   reply: boolean;
   waiting: boolean;
   error: boolean;
+  /** A task's reminder came due (see "Reminders" below). */
+  reminder: boolean;
 }
 
 const PREFS_KEY = "rye-notifications";
 const PREFS_CHANGED = "rye-notifications-changed";
-const DEFAULT_PREFS: NotificationPrefs = { enabled: false, reply: true, waiting: true, error: true };
+const DEFAULT_PREFS: NotificationPrefs = { enabled: false, reply: true, waiting: true, error: true, reminder: true };
 
 export function readNotificationPrefs(): NotificationPrefs {
   try {
     const parsed = JSON.parse(localStorage.getItem(PREFS_KEY) ?? "null") as Partial<NotificationPrefs> | null;
     if (!parsed || typeof parsed !== "object") return DEFAULT_PREFS;
     const pick = (key: keyof NotificationPrefs) => (typeof parsed[key] === "boolean" ? parsed[key] : DEFAULT_PREFS[key]);
-    return { enabled: pick("enabled"), reply: pick("reply"), waiting: pick("waiting"), error: pick("error") };
+    return { enabled: pick("enabled"), reply: pick("reply"), waiting: pick("waiting"), error: pick("error"), reminder: pick("reminder") };
   } catch {
     return DEFAULT_PREFS;
   }
@@ -439,6 +441,51 @@ export async function notifyRunEnd(run: RunEnd): Promise<void> {
     // A newer notification for the same chat alerts again rather than replacing the old one silently.
     ...({ renotify: true } as NotificationOptions),
   });
+}
+
+// ---------------------------------------------------------------------------
+// Reminders (tasks)
+// ---------------------------------------------------------------------------
+
+export interface ReminderNotice {
+  /** The task's id: its notification's tag, and the address a click opens. */
+  taskId: number;
+  title: string;
+  body: string;
+}
+
+/**
+ * A task's reminder came due (utils/tasksApi.ts, `followTaskEvents`). Unlike a run's end there is no chat to be
+ * "looking at": a reminder is for a moment, so it shows even while Rye is on screen. Only the tab that leads the
+ * task event stream calls this, so one reminder is one notification; the tag covers a browser where every tab has
+ * its own stream. Returns whether a desktop notification was shown (off, or not permitted: the app's own toast is
+ * all there is).
+ */
+export function notifyReminders(notices: ReminderNotice[], open: (taskId: number) => void): boolean {
+  const prefs = readNotificationPrefs();
+  if (!prefs.enabled || !prefs.reminder || notificationSupport() !== "granted") return false;
+  let shown = false;
+  for (const notice of notices) {
+    try {
+      const notification = new window.Notification(notice.title, {
+        icon: "/favicon.ico",
+        body: notice.body,
+        tag: `rye-task-${notice.taskId}`,
+        // It is about a moment that has come: it stays until the user has seen it (where the system allows).
+        requireInteraction: true,
+      });
+      notification.onclick = (event) => {
+        event.preventDefault();
+        window.focus();
+        open(notice.taskId);
+        notification.close();
+      };
+      shown = true;
+    } catch {
+      // Some mobile browsers only show notifications from a service worker.
+    }
+  }
+  return shown;
 }
 
 export function sendTestNotification(): boolean {

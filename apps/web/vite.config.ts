@@ -6,11 +6,16 @@ import { voiceRuntime, voiceRuntimeWorker } from "./plugins/voiceRuntime";
 // Pages with an address of their own (src/utils/routes.ts) whose path is also an API prefix.
 // A page load of one (a reload, a pasted link) gets the app; the app's own fetch calls, which
 // are never page loads, still reach the backend.
-const PAGE_ON_API_PATH = /^\/(?:memory|agents)$/;
+// Tasks: /tasks, and /tasks/<id> (the page with that task open), which is also the API's address for the task.
+const PAGE_ON_API_PATH = /^\/(?:memory|agents|tasks(?:\/\d+)?)$/;
+// Notes: /notes and every note's own address (/notes/<its path in the vault>) are pages. The API's
+// routes under /notes/ are told apart the same way; the one a browser does open as a page, an
+// attachment (/notes/attachment?path=…), carries a query, which a note's address never does.
+const NOTE_PAGE = /^\/notes(?:\/.*)?$/;
 function pageLoad(req: IncomingMessage): string | undefined {
-  const path = (req.url ?? "").split("?")[0];
+  const [path, query] = (req.url ?? "").split("?");
   const navigating = req.headers["sec-fetch-mode"] === "navigate" || (req.headers.accept ?? "").includes("text/html");
-  return navigating && PAGE_ON_API_PATH.test(path) ? "/index.html" : undefined;
+  return navigating && (PAGE_ON_API_PATH.test(path) || (NOTE_PAGE.test(path) && query === undefined)) ? "/index.html" : undefined;
 }
 
 export default defineConfig(({ mode }) => {
@@ -50,6 +55,12 @@ export default defineConfig(({ mode }) => {
         "/models": { target: agentUrl, changeOrigin: true },
         "/mcp": { target: agentUrl, changeOrigin: true },
         "/profile": { target: agentUrl, changeOrigin: true },
+        // Notes: the page and the API share /notes (pageLoad above). /notes/events stays open while the
+        // Notes page is, hence no proxy timeout.
+        "/notes": { target: agentUrl, changeOrigin: true, bypass: pageLoad },
+        // Tasks: the page and the API share /tasks (pageLoad above). /tasks/events stays open for as long
+        // as a tab is (it is how a due reminder reaches the browser), hence no proxy timeout.
+        "/tasks": { target: agentUrl, changeOrigin: true, bypass: pageLoad },
         // Code sessions. No page address starts with /code (chats of every kind are /c/<id>); a
         // regular expression anyway, so only /code/… and /code itself reach the backend. The event
         // streams stay open for as long as a tab follows a run, hence no proxy timeout.

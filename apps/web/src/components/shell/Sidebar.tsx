@@ -9,6 +9,7 @@ import {
   Bot,
   MoreHorizontal,
   MoreVertical,
+  NotebookPen,
   Pencil,
   Trash2,
   MessageCircle,
@@ -30,6 +31,7 @@ import type { ChatKind } from "@rye/shared";
 import type { ChatFolder, ChatRecord } from "../../utils/types";
 import { kindClient, kindOf, useAvailableKinds, useCreatableKinds, type ChatKindClient } from "../../chat/kinds";
 import { openAppPath } from "../../utils/routes";
+import { useSidebarNotes, useSidebarNotesMode, type SidebarNote } from "../../utils/sidebarNotes";
 import { useCodeSessionList } from "../../utils/codeApi";
 import { ACTIVITY_LABEL } from "../code/codeFormat";
 import { useAgents } from "../../contexts/AgentContext";
@@ -361,7 +363,7 @@ interface Props {
   runningChatIds: ReadonlySet<string>;
   envKey: string | undefined;
   onEnvChange: (key: string) => void;
-  activePanel: "home" | "chat" | "sops" | "memory" | "agents" | "settings";
+  activePanel: "home" | "chat" | "sops" | "memory" | "notes" | "agents" | "settings";
   onNewChat: () => void;
   onClose: () => void;
   onSwitch: (chat: ChatRecord) => void;
@@ -376,6 +378,12 @@ interface Props {
   onOpenHome?: () => void;
   onOpenSops: () => void;
   onOpenMemory: () => void;
+  /** Notes: the Markdown vault and its editor. */
+  onOpenNotes: () => void;
+  /** One note (its vault path), from the sidebar's recent notes (Settings → General → Sidebar). */
+  onOpenNote?: (path: string) => void;
+  /** The note on screen, if the Notes page is showing one: its sidebar row is highlighted. */
+  activeNotePath?: string | null;
   onOpenAgents: () => void;
   onOpenSettings: () => void;
   /** Phone width: the sidebar is a drawer over the content (App.tsx), open or slid away. */
@@ -409,6 +417,9 @@ export default function Sidebar({
   onOpenHome,
   onOpenSops,
   onOpenMemory,
+  onOpenNotes,
+  onOpenNote,
+  activeNotePath = null,
   onOpenAgents,
   onOpenSettings,
   drawer,
@@ -418,6 +429,9 @@ export default function Sidebar({
 }: Props) {
   // The nav items carry no counts (the user's call), so the sidebar doesn't load SOPs or memories.
   const { agentById } = useAgents();
+  // Recent notes, mixed in with the chats or in a section of their own (Settings → General → Sidebar); off by default.
+  const notesMode = useSidebarNotesMode();
+  const recentNotes = useSidebarNotes(onOpenNote ? notesMode : "off");
   // Chat kinds the server supports (chat/kinds.tsx): with only plain chats, no filter and no Create ▸.
   const kinds = useAvailableKinds();
   // Create ▸ also lists kinds that only need setting up; those open their setup dialog, which turns
@@ -591,26 +605,55 @@ export default function Sidebar({
     setRenamingId(null);
   }
 
-  // Group chats by time bucket
-  function groupChats(chats: ChatRecord[]) {
+  // Group chats (and, mixed in, recent notes) by time bucket. Within a bucket chats keep their order and notes slot in
+  // by when they were last worked on.
+  type ListEntry = { kind: "chat"; chat: ChatRecord; at: number } | { kind: "note"; note: SidebarNote; at: number };
+  function groupChats(chats: ChatRecord[], notes: SidebarNote[] = []) {
     const now = Date.now();
     const DAY = 86_400_000;
-    const groups: { label: string; items: ChatRecord[] }[] = [
+    const groups: { label: string; items: ListEntry[] }[] = [
       { label: "Today", items: [] },
       { label: "Yesterday", items: [] },
       { label: "Previous 7 days", items: [] },
       { label: "Previous 30 days", items: [] },
       { label: "Older", items: [] },
     ];
-    for (const chat of chats) {
-      const age = now - (chat.updatedAt ?? 0);
-      if (age < DAY) groups[0].items.push(chat);
-      else if (age < 2 * DAY) groups[1].items.push(chat);
-      else if (age < 7 * DAY) groups[2].items.push(chat);
-      else if (age < 30 * DAY) groups[3].items.push(chat);
-      else groups[4].items.push(chat);
+    const bucket = (at: number) => {
+      const age = now - at;
+      return age < DAY ? 0 : age < 2 * DAY ? 1 : age < 7 * DAY ? 2 : age < 30 * DAY ? 3 : 4;
+    };
+    for (const chat of chats) groups[bucket(chat.updatedAt ?? 0)].items.push({ kind: "chat", chat, at: chat.updatedAt ?? 0 });
+    for (const note of notes) {
+      const items = groups[bucket(note.at)].items;
+      const before = items.findIndex((e) => e.at < note.at);
+      items.splice(before === -1 ? items.length : before, 0, { kind: "note", note, at: note.at });
     }
     return groups.filter((g) => g.items.length > 0);
+  }
+
+  function renderEntry(entry: ListEntry) {
+    return entry.kind === "chat" ? renderChat(entry.chat) : renderNote(entry.note);
+  }
+
+  /** A recent note: its icon, its title; opens it on the Notes page. */
+  function renderNote(note: SidebarNote) {
+    const isActive = activePanel === "notes" && activeNotePath === note.path;
+    return (
+      <div
+        key={`note:${note.path}`}
+        className={`sidebar-item sidebar-note${isActive ? " active" : ""}`}
+        onClick={() => onOpenNote?.(note.path)}
+        title={note.path.replace(/\.md$/i, "")}
+      >
+        <span className="sidebar-kind-icon" aria-hidden="true">
+          <NotebookPen size={16} />
+        </span>
+        <span className="sidebar-item-title">
+          <span className="attach-sr-only">Note: </span>
+          {note.title}
+        </span>
+      </div>
+    );
   }
 
   function renderChat(chat: ChatRecord) {
@@ -888,6 +931,14 @@ export default function Sidebar({
         </button>
 
         <button
+          className={`sidebar-nav-item${activePanel === "notes" ? " active" : ""}`}
+          onClick={onOpenNotes}
+        >
+          <NotebookPen size={13} />
+          <span>Notes</span>
+        </button>
+
+        <button
           className={`sidebar-nav-item${activePanel === "settings" ? " active" : ""}`}
           onClick={onOpenSettings}
         >
@@ -896,12 +947,33 @@ export default function Sidebar({
         </button>
       </div>
 
+      {/* Recent notes in a section of their own (Settings → General → Sidebar → Separate section): the latest few,
+          above the chats so they stay in view; the header opens the Notes page. */}
+      {notesMode === "separate" && recentNotes.length > 0 && (
+        <div className="sidebar-section sidebar-notes-section">
+          <div className="sidebar-section-label">
+            <span>Notes</span>
+            <span className="sidebar-section-actions">
+              <button className="icon-btn muted" onClick={onOpenNotes} title="All notes" aria-label="Open Notes">
+                <NotebookPen size={15} />
+              </button>
+            </span>
+          </div>
+          <div className="sidebar-notes-list">{recentNotes.slice(0, 5).map(renderNote)}</div>
+        </div>
+      )}
+
       {/* Chats */}
       <div className="sidebar-section sidebar-chats-section">
         <div className="sidebar-section-label">
           <span>Chats</span>
           <span className="sidebar-section-actions">
-            <button className="icon-btn muted" onClick={onOpenSearch} title={`Search chats (${isMac ? "⌘K" : "Ctrl+K"})`} aria-label="Search chats and messages">
+            <button
+              className="icon-btn muted"
+              onClick={onOpenSearch}
+              title={`Search chats${notesMode !== "off" ? " and notes" : ""} (${isMac ? "⌘K" : "Ctrl+K"})`}
+              aria-label={notesMode !== "off" ? "Search chats, messages and notes" : "Search chats and messages"}
+            >
               <Search size={15} />
             </button>
             <NewMenu
@@ -1012,10 +1084,13 @@ export default function Sidebar({
             className={`sidebar-unfiled${dropTarget === "" ? " drop-target" : ""}`}
             {...dropProps(null)}
           >
-          {groupChats(chats.filter((c) => !c.folderId || !folders.some((f) => f.id === c.folderId))).map((group) => (
+          {groupChats(
+            chats.filter((c) => !c.folderId || !folders.some((f) => f.id === c.folderId)),
+            notesMode === "mixed" ? recentNotes : [],
+          ).map((group) => (
             <div className="sidebar-list-group" key={group.label}>
               <div className="sidebar-list-group-label">{group.label}</div>
-              {group.items.map(renderChat)}
+              {group.items.map(renderEntry)}
             </div>
           ))}
           </div>

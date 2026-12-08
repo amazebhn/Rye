@@ -10,7 +10,7 @@
  */
 
 import type React from "react";
-import { MessageCircle, SquareCode, type LucideIcon } from "lucide-react";
+import { FileDiff, MessageCircle, SquareCode, type LucideIcon } from "lucide-react";
 import type { ChatKind } from "@rye/shared";
 import type { ChatRecord } from "../utils/types";
 import { useCodeAvailable, useCodeSetup } from "../utils/codeApi";
@@ -25,6 +25,8 @@ export interface ChatKindClient {
   /** The sidebar filter's label ("Code"). */
   filterLabel: string;
   icon: LucideIcon;
+  /** The icon on this kind's rows in the search dialog (Cmd/Ctrl+K), when it isn't `icon`. */
+  searchIcon?: LucideIcon;
   /** The + ▸ Create menu entry ("Code session…"); left out, the kind isn't created from the menu. */
   newMenuLabel?: string;
   /** The "New…" dialog; `onCreated` gets the new chat's id. */
@@ -53,6 +55,8 @@ export const CHAT_KIND_CLIENTS: readonly ChatKindClient[] = [
     label: "Code session",
     filterLabel: "Code",
     icon: SquareCode,
+    // In search a code session reads as changes to a repo (the user asked for a diff icon there).
+    searchIcon: FileDiff,
     newMenuLabel: "Code session…",
     NewDialog: NewCodeSessionDialog,
     View: CodeSessionView,

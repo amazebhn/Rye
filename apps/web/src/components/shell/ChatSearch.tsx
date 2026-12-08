@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { CornerDownLeft, Search } from "lucide-react";
 import type { AgentRecord, ChatRecord } from "../../utils/types";
-import { queryTerms, useAgentSection, useChatSection, useNewChatSection, type OptionProps, type SearchSection } from "./searchSections";
+import { queryTerms, useAgentSection, useChatSection, useNewChatSection, useNotesSection, type OptionProps, type SearchSection } from "./searchSections";
 
 interface Props {
   /** All chats, newest first; shown as "Recent" before anything is typed. */
@@ -15,16 +15,18 @@ interface Props {
   onOpen: (chatId: string, messageIndex?: number) => void;
   /** Open an agent's dedicated chat. */
   onOpenAgent: (agent: AgentRecord) => void;
+  /** Open a note on the Notes page, at a line when an excerpt was chosen. Without it, notes aren't searched. */
+  onOpenNote?: (path: string, line?: number) => void;
   /** Start a new chat, with `draft` in the composer when given. Without it, no "New chat" row is offered. */
   onNewChat?: (draft?: string) => void;
   onClose: () => void;
 }
 
 /**
- * Search in a dialog over the app (Cmd/Ctrl+K): chats and messages, and custom agents.
+ * Search in a dialog over the app (Cmd/Ctrl+K): chats and messages, custom agents, and notes.
  * Each kind of result is a section from searchSections.tsx; this component only lays them out and handles the keys.
  */
-export default function ChatSearchModal({ chats, chatsLoading = false, agentName, onOpen, onOpenAgent, onNewChat, onClose }: Props) {
+export default function ChatSearchModal({ chats, chatsLoading = false, agentName, onOpen, onOpenAgent, onOpenNote, onNewChat, onClose }: Props) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
@@ -36,12 +38,15 @@ export default function ChatSearchModal({ chats, chatsLoading = false, agentName
   // The other way round, the agent row appeared and was then pushed down under the chats.
   const agentSection = useAgentSection({ query: q, terms, onOpenAgent });
   const chatSection = useChatSection({ query: q, terms, chats, agentName, onOpen });
+  // After the chats, so notes arriving a moment later don't push the chat results down.
+  const notesSection = useNotesSection({ query: onOpenNote ? q : "", terms, onOpenNote: onOpenNote ?? (() => {}) });
   const newChat = useNewChatSection({ query: q, onNewChat: onNewChat ?? (() => {}) });
   // "New chat" leads before anything is typed, and follows the results once there is a query, so Enter opens the best match.
   const sections: SearchSection[] = [
     ...(onNewChat && !q ? [newChat] : []),
     agentSection,
     chatSection,
+    notesSection,
     ...(onNewChat && q ? [newChat] : []),
   ];
   const shown = sections.filter((section) => section.options.length > 0);

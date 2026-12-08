@@ -35,17 +35,23 @@ import FolderSuggestionToast from "./components/shell/FolderSuggestionToast";
 import NotificationNudge from "./components/shell/NotificationNudge";
 import QuickChat, { focusQuickChatComposer } from "./components/quick/QuickChat";
 import { QUICK_CHAT_EVENT, type QuickChatDetail } from "./utils/quickChat";
+import { useCompanion } from "./utils/companionPrefs";
 import { notifyRunEnd, useNotifications } from "./utils/notifications";
 import { useChatFolders } from "./components/shell/useChatFolders";
 import { MAX_ATTACHMENTS, readyRefs, refForServer, refKey, refLabel, uploadAttachment, type AttachmentRef, type ContextRef, type PendingAttachment } from "./utils/attachments";
 import { ADD_CONTEXT_EVENT, type AddContextDetail } from "./utils/contextRefs";
-import { PANEL_PATHS, parseAppPath, redirectMovedPath, settingsPath, sopPath, type AppRoute } from "./utils/routes";
+import { NOTES_PATH, notePagePath, PANEL_PATHS, parseAppPath, redirectMovedPath, settingsPath, sopPath, type AppRoute } from "./utils/routes";
+import { markNoteOpened } from "./utils/sidebarNotes";
 import type { ToolFocus } from "./components/settings/ToolsSection";
 import type { VoiceComposerState, VoiceRunObserver } from "./voice/types";
 import { matchesShortcut, readShortcut } from "./utils/shortcuts";
 
 // Voice mode (voice/VoiceMode.tsx) and everything behind it (voice detection, ONNX Runtime, Kokoro) load on first use.
 const VoiceMode = React.lazy(() => import("./voice/VoiceMode"));
+// The companion, a capybara or a duck (Settings → General → Appearance), loaded only while one is chosen.
+const Companion = React.lazy(() => import("./components/fun/Companion"));
+// The Notes page and its editor (CodeMirror) load when the page is first opened, so the chat's bundle doesn't carry them.
+const NotesPage = React.lazy(() => import("./components/notes/NotesPage"));
 
 const HANDOFF_PROMPT =
   "Write a handoff doc for this conversation as a Markdown file named handoff, so another engineer (or their AI agent) can pick it up cold. " +
@@ -171,6 +177,7 @@ function panelForRoute(route: AppRoute): Panel | undefined {
   if (route.kind === "settings") return "settings";
   if (route.kind === "sop") return "sops";
   if (route.kind === "panel") return route.panel;
+  if (route.kind === "notes") return "notes";
   return undefined;
 }
 
@@ -229,7 +236,7 @@ interface ChatRun {
 }
 
 // Skills are managed in Settings (its "skills" page), not in a panel of their own.
-type Panel = "home" | "chat" | "sops" | "memory" | "agents" | "settings";
+type Panel = "home" | "chat" | "sops" | "memory" | "notes" | "agents" | "settings";
 
 function markLastPaused(msgs: RenderMessage[]): RenderMessage[] {
   return msgs.map((m, i, arr) => (i === arr.length - 1 ? { ...m, paused: true } : m));
@@ -307,6 +314,12 @@ export default function App() {
     const route = routeNow();
     return route.kind === "sop" ? route.id : null;
   });
+  // /notes/<path>: the note open on the Notes page (its path in the vault), and a line in it to show (a search hit).
+  const [notePath, setNotePath] = useState<string | null>(() => {
+    const route = routeNow();
+    return route.kind === "notes" ? route.path : null;
+  });
+  const [noteFocus, setNoteFocus] = useState<{ line: number; token: number } | null>(null);
   // Unsent composer text per chat id (or NEW_CHAT_DRAFT).
   const [drafts, setDrafts] = useState<Record<string, string>>(readDrafts);
   const draftKey = activeChatId ?? NEW_CHAT_DRAFT;
@@ -448,6 +461,7 @@ export default function App() {
   // Phone width: the sidebar is a drawer over the content with its own open state, so the desktop
   // column's expanded/collapsed state survives resizing between the two. Presentation only.
   const isMobile = useIsMobile();
+  const companion = useCompanion();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const drawerOpenRef = useRef(false);
   const drawerReturnFocusRef = useRef<HTMLElement | null>(null);
@@ -513,6 +527,10 @@ export default function App() {
   // sessionId is undefined only while the panel is pinned on a chat without a session (it shows the empty state).
   const [artifactsPanel, setArtifactsPanel] = useState<{ sessionId: string | undefined; view: ArtifactsView } | null>(null);
   const [activePanel, setActivePanel] = useState<Panel>(() => panelForRoute(routeNow()) ?? "chat");
+  // A note opened here counts as recent work for the sidebar's notes (Settings → General → Sidebar), edited or not.
+  useEffect(() => {
+    if (activePanel === "notes" && notePath) markNoteOpened(notePath);
+  }, [activePanel, notePath]);
   // Which empty page shows before a chat has messages: Home ("/", false) or a blank new chat (NEW_CHAT_PATH, true).
   const [blankChat, setBlankChat] = useState(() => window.location.pathname === NEW_CHAT_PATH);
   // The chat whose first message just went in from a blank new chat: its greeting floats away (CSS), then goes.
@@ -541,6 +559,8 @@ export default function App() {
       setSopId(route.id);
     } else if (route.kind === "panel" && route.panel === "sops") {
       setSopId(null);
+    } else if (route.kind === "notes") {
+      setNotePath(route.path);
     }
     return true;
   }, []);
@@ -1462,7 +1482,7 @@ export default function App() {
     const chatAgentId = chatsRef.current.find((c) => c.id === chatId)?.agentId;
     // What the user last sent with is what a new chat starts on (agent chats use their agent's model).
     if (!continuation && !chatAgentId && !quick) rememberLastModel(model);
-    // A voice turn may run on its own model (Settings → General → Voice → Model); the chat keeps its own.
+    // A voice turn may run on its own model (Settings → Advanced → Voice → Model); the chat keeps its own.
     const runModel = (voice ? voiceObserverRef.current?.model() : undefined) ?? model;
     const turnId = crypto.randomUUID();
     // Typing "continue" at a paused reply is the same action as the Continue button.
@@ -2000,6 +2020,9 @@ export default function App() {
           onOpenHome={fromDrawer(goHome)}
           onOpenSops={fromDrawer(() => openPage(PANEL_PATHS.sops))}
           onOpenMemory={fromDrawer(() => openPage(PANEL_PATHS.memory))}
+          onOpenNotes={fromDrawer(() => openPage(NOTES_PATH))}
+          onOpenNote={fromDrawer((path: string) => openPage(notePagePath(path)))}
+          activeNotePath={activePanel === "notes" ? notePath : null}
           onOpenAgents={fromDrawer(() => openPage(PANEL_PATHS.agents))}
           onOpenSettings={fromDrawer(() => openPage(settingsPath(settingsTab)))}
           onOpenChat={fromDrawer((chatId: string, title: string) => void openChatById(chatId, title))}
@@ -2027,6 +2050,17 @@ export default function App() {
           />
         ) : activePanel === "memory" ? (
           <MemoryPanel />
+        ) : activePanel === "notes" ? (
+          <React.Suspense fallback={<div className="sop-panel" />}>
+            <NotesPage
+              path={notePath}
+              focus={noteFocus}
+              onNavigate={(path, mode) => {
+                setNotePath(path);
+                navigate(notePagePath(path), mode ?? "push");
+              }}
+            />
+          </React.Suspense>
         ) : activePanel === "agents" ? (
           <AgentPanel onOpenAgentChat={openAgentChat} />
         ) : activePanel === "settings" ? (
@@ -2225,6 +2259,11 @@ export default function App() {
           agentName={(id) => agentById.get(id)?.name}
           onClose={() => setSearchOpen(false)}
           onOpenAgent={openAgentChat}
+          onOpenNote={(path, line) => {
+            // The token makes opening the same hit twice go to its line again.
+            setNoteFocus(line === undefined ? null : { line, token: Date.now() });
+            openPage(notePagePath(path));
+          }}
           onNewChat={(draft) => {
             startNewChat();
             setActivePanel("chat");
@@ -2276,6 +2315,11 @@ export default function App() {
         onDismiss={() => chatFolders.suggestion && chatFolders.resolveSuggestion(chatFolders.suggestion, false)}
       />
       <NotificationNudge />
+      {companion !== "off" && (
+        <React.Suspense fallback={null}>
+          <Companion kind={companion} />
+        </React.Suspense>
+      )}
       {/* The quick chat: the same message list, composer and sendMessage as the chat above, in a floating card.
           After .main, so `.chat-input` lookups for the main composer still find that one first. */}
       {quickOpen && (

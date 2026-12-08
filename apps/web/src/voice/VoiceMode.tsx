@@ -131,7 +131,7 @@ export default function VoiceMode({ onState, messages, prompt, loading, onSend, 
   const mutedRef = useRef(false);
   // Stops the current run's reply from being read out (barge-in); set by the run observer below.
   const silenceRef = useRef<() => void>(() => undefined);
-  // The model voice turns run on (Settings → General → Voice → Model); undefined is the chat's own.
+  // The model voice turns run on (Settings → Advanced → Voice → Model); undefined is the chat's own.
   const voiceModelRef = useRef<string | undefined>(undefined);
   // The latest props, read by the long-lived microphone and run callbacks.
   const live = useRef({ messages, prompt, loading, onSend, onAnswer, onContinue, onStopRun });
@@ -141,7 +141,7 @@ export default function VoiceMode({ onState, messages, prompt, loading, onSend, 
     if (text.trim()) speakerRef.current?.say(text);
   }, []);
 
-  // The model voice turns run on: the chat's own unless a tier is picked in Settings → General → Voice.
+  // The model voice turns run on: the chat's own unless a tier is picked in Settings → Advanced → Voice.
   const { model: modelChoice } = useVoicePrefs();
   useEffect(() => {
     voiceModelRef.current = undefined;

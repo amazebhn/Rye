@@ -75,7 +75,7 @@ import {
 import type { AgentDefinition } from "../agents/store.js";
 import { turnModelFor } from "../agents/turns.js";
 import { readAgentSettings, subagentReminder } from "../agents/settings.js";
-import { readUserProfile, userPromptLine } from "../profile/store.js";
+import { readUserProfile, userPromptLine, userTimeZone } from "../profile/store.js";
 import { UsageStore } from "../usage/store.js";
 import { estimateCost } from "../usage/pricing.js";
 import { isMcpTool, isReadOnlyTool, parseToolName } from "../mcp/client.js";
@@ -232,6 +232,8 @@ Always format your responses in Markdown. Use tables, code blocks, and bullet li
 **Charts:** when numbers over time or across categories are clearer as a picture, add a fenced code block with the language \`chart\` holding one JSON object: \`{"type":"bar","title":"Errors by service","x":"service","y":["errors"],"data":[{"service":"checkout","errors":42}]}\`. \`type\` is bar, line, area or scatter; \`x\` and \`y\` name columns; optional \`"stacked":true\`, \`"horizontal":true\` (bar) and \`"unit":"ms"\`. To plot a stored result, give \`"result_id":"res_…"\` instead of \`data\` so the rows don't pass through the conversation. Use at most 8 series on one scale and keep inline \`data\` under about 50 rows. The UI draws the chart with a table view, so don't repeat the same numbers as a table.
 
 **Diagrams:** to show a flow, sequence, architecture, data model or timeline, add a fenced code block with the language \`mermaid\` (flowchart, sequenceDiagram, erDiagram, stateDiagram-v2, gantt). The UI draws it. Keep labels short and put any label containing punctuation in double quotes.
+
+**Summaries:** to give the headline numbers, what changed, key findings and caveats at a glance, a reply can include a fenced \`ui\` block that the UI draws as a bento of tiles; read \`guide_tool("ui-blocks")\` once before writing your first one.
 
 Be concise — short paragraphs or bullets. Avoid lengthy preambles or restating the question. Lead with the answer.
 
@@ -936,8 +938,10 @@ async function* runAgentTurn(
       systemPrompt += `\n\n### Referenced Resources for ${agent.name}\n${pinnedNotes.join("\n")}`;
     }
   }
-  // Who the agent is talking to (set in Settings). Only changes when the user renames themselves.
-  const userLine = userPromptLine(readUserProfile());
+  // Who the agent is talking to and how they want to be talked to (Settings → Profile). Only changes when the user
+  // changes their profile.
+  const profile = readUserProfile();
+  const userLine = userPromptLine(profile);
   if (userLine) systemPrompt += `\n\n${userLine}`;
   // Who can be tagged. Only changes when the user adds, renames or removes an agent, so the prompt stays stable.
   const others = (teammates ?? []).filter((a) => a.id !== agent?.id);
@@ -1041,6 +1045,9 @@ async function* runAgentTurn(
     ],
     knowledge: knowledgeStore ? knowledgeStore.formatHitsForPrompt(relevantKnowledge) : "",
     voice: turnOptions?.voice === true,
+    // The user's clock: their time zone (Settings → Profile, else the computer's) and 12- or 24-hour form.
+    timeZone: userTimeZone(profile),
+    hour12: profile.timeFormat === "12h",
   });
   const userText = attachTurnContext(userMessage, turnContext);
   const newUserMessage: TaggedMessage = {

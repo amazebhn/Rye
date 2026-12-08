@@ -98,6 +98,10 @@ import { ChatKindRegistry, codeChatKind, kindChatTurn } from "./chat/kinds.js";
 import { codeRoutes } from "./code/routes.js";
 import { createCodeService } from "./code/service.js";
 import { setCodeToolService } from "./tools/code.js";
+import { notesRoutes } from "./notes/routes.js";
+import { NotesService, notesLocation } from "./notes/service.js";
+import { tasksRoutes } from "./tasks/routes.js";
+import { createTasksService } from "./tasks/service.js";
 
 // ---------------------------------------------------------------------------
 // App bootstrap
@@ -956,6 +960,15 @@ app.route("/agents/", agentRoutes(agentStore));
 app.route("/speech/", speechRoutes());
 // The user's name, for greetings and the system prompt.
 app.route("/profile/", profileRoutes());
+// Notes: a folder of Markdown files (`[notes] dir`, else DATA_DIR/notes). Built on the first request, and even
+// then nothing is created (no folder, no notes.db) until a note is written or the folder is already there.
+let notesService: NotesService | null = null;
+app.route("/notes/", notesRoutes(() => (notesService ??= new NotesService({ ...notesLocation(DATA_DIR, settings.notes.dir), watch: true }))));
+// Tasks: todos and reminders (tasks.db). Nothing is created until the first task is; once there is a database the
+// reminder scheduler runs from start-up (tasksService.start() below), so a reminder missed while Rye was stopped
+// goes out then, marked late.
+const tasksService = createTasksService(DATA_DIR, { nativeNotifications: settings.tasks.native_notifications });
+app.route("/tasks/", tasksRoutes(() => tasksService));
 
 // ---------------------------------------------------------------------------
 // Connector status
@@ -1772,6 +1785,8 @@ if (import.meta.main) {
   warmOllamaDecisionModel(getSettings());
   // Closes code-session turns a restart cut off; does nothing for a Rye that never used code sessions.
   codeService.start();
+  // Reminders: picks up tasks.db if there is one; does nothing for a Rye that never made a task.
+  tasksService.start();
   console.log(`Rye agent listening on http://${host}:${port}`);
   Bun.serve({
     fetch: app.fetch,

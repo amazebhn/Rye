@@ -1,49 +1,71 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { useSyncRefresh } from "./sync";
 
-// The user's profile (GET/PUT /profile/), shared by every component in this tab: saving it in
-// Settings updates the greeting at once, and other tabs refetch on the "profile" sync topic.
+// The user's profile (GET/PUT /profile/, Settings → Profile), shared by every component in this tab: saving it updates
+// the greeting and every clock time at once, and other tabs refetch on the "profile" sync topic.
+
+export type TimeFormat = "auto" | "12h" | "24h";
+export type Tone = "default" | "concise" | "detailed" | "friendly" | "formal";
 
 export interface UserProfile {
   name: string;
+  /** An IANA time zone, or "" for this computer's. */
+  timeZone: string;
+  timeFormat: TimeFormat;
+  tone: Tone;
+  /** How agents should talk to the user, in their own words. */
+  toneNote: string;
 }
 
-let profile: UserProfile = { name: "" };
+export const EMPTY_PROFILE: UserProfile = { name: "", timeZone: "", timeFormat: "auto", tone: "default", toneNote: "" };
+
+let profile: UserProfile = EMPTY_PROFILE;
 let loaded = false;
 let inflight: Promise<void> | null = null;
 const listeners = new Set<() => void>();
 
-function set(next: UserProfile) {
-  profile = next;
+function set(next: Partial<UserProfile>) {
+  profile = { ...EMPTY_PROFILE, ...next };
   loaded = true;
   for (const l of listeners) l();
 }
 
 function refresh(): Promise<void> {
   inflight ??= fetch("/profile/")
-    .then((res) => (res.ok ? (res.json() as Promise<UserProfile>) : null))
-    .then((json) => { if (json && typeof json.name === "string") set({ name: json.name }); })
+    .then((res) => (res.ok ? (res.json() as Promise<Partial<UserProfile>>) : null))
+    .then((json) => { if (json && typeof json.name === "string") set(json); })
     .catch(() => {})
     .finally(() => { inflight = null; });
   return inflight;
 }
 
-/** Saves the name; resolves to the profile as stored (trimmed), or throws with the server's message. */
-export async function saveUserName(name: string): Promise<UserProfile> {
+/** Saves part of the profile; resolves to the profile as stored, or throws with the server's message. */
+export async function saveProfile(patch: Partial<UserProfile>): Promise<UserProfile> {
   const res = await fetch("/profile/", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name }),
+    body: JSON.stringify(patch),
   });
   const json = (await res.json().catch(() => ({}))) as Partial<UserProfile> & { error?: string };
   if (!res.ok || typeof json.name !== "string") throw new Error(json.error ?? `HTTP ${res.status}`);
-  set({ name: json.name });
+  set(json);
   return profile;
+}
+
+/** Saves the name; resolves to the profile as stored (trimmed), or throws with the server's message. */
+export function saveUserName(name: string): Promise<UserProfile> {
+  return saveProfile({ name });
 }
 
 function subscribe(listener: () => void) {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
+}
+
+/** The profile as last fetched, for code outside React (formatting a time in a table cell). */
+export function currentProfile(): UserProfile {
+  if (!loaded) void refresh();
+  return profile;
 }
 
 /** The profile, plus whether it has been fetched yet. */

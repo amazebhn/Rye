@@ -48,6 +48,7 @@ import {
 } from "lucide-react";
 import { openAppPath, settingsPath } from "../../utils/routes";
 import { openQuickChat } from "../../utils/quickChat";
+import { clockOptions } from "../../utils/clock";
 
 // Distance from the bottom that still counts as "at the latest message".
 const NEAR_BOTTOM_PX = 80;
@@ -307,6 +308,7 @@ function MessageInfo({
       ...(new Date(meta.startedAt).getFullYear() !== new Date().getFullYear() && { year: "numeric" }),
       hour: "numeric",
       minute: "2-digit",
+      ...clockOptions(),
     }),
   ]);
 

@@ -19,6 +19,8 @@ const CHUNK_KEY_RE = /\((kn_[a-z0-9]+#\d+),/g;
 export interface TurnContextParts {
   now?: Date;
   timeZone?: string;
+  /** The user reads times on a 12-hour clock (Settings → Profile); 24-hour otherwise. */
+  hour12?: boolean;
   /** Short one-off notes, e.g. the outcome of an approval the user just answered. */
   notes?: string[];
   /** Already-formatted knowledge hits (KnowledgeStore.formatHitsForPrompt). */
@@ -38,10 +40,10 @@ export const VOICE_NOTE =
   "don't narrate what you're about to do, since everything you write is spoken as it streams.";
 
 /** "Mon, Nov 23, 2026, 14:03 (America/New_York); UTC 2026-11-23T19:03Z" */
-export function formatNow(now: Date, timeZone: string): string {
+export function formatNow(now: Date, timeZone: string, hour12 = false): string {
   const local = now.toLocaleString("en-US", {
     timeZone,
-    hour12: false,
+    hour12,
     weekday: "short",
     year: "numeric",
     month: "short",
@@ -55,7 +57,7 @@ export function formatNow(now: Date, timeZone: string): string {
 export function buildTurnContext(parts: TurnContextParts): string {
   const now = parts.now ?? new Date();
   const timeZone = parts.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const sections = [`${INTRO}\nCurrent date/time: ${formatNow(now, timeZone)}`];
+  const sections = [`${INTRO}\nCurrent date/time: ${formatNow(now, timeZone, parts.hour12 === true)}`];
   for (const note of parts.notes ?? []) if (note.trim()) sections.push(note.trim());
   if (parts.knowledge?.trim()) sections.push(parts.knowledge.trim());
   if (parts.voice) sections.push(VOICE_NOTE);

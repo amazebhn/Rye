@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { BarChart3, Blocks, Bot, Cpu, Plug, Plus, RotateCcw, ScanSearch, SlidersHorizontal, SquareCode, Wrench, Zap, type LucideIcon } from "lucide-react";
+import { BarChart3, Blocks, Bot, Cpu, Plug, Plus, RotateCcw, ScanSearch, Settings2, SlidersHorizontal, SquareCode, UserRound, Wrench, Zap, type LucideIcon } from "lucide-react";
 import CodeSettingsSection from "../code/CodeSettingsSection";
 import { CodeSetupSection } from "../code/CodeSetup";
 import { useCodeAvailable, useCodeSetup } from "../../utils/codeApi";
@@ -18,7 +18,9 @@ import NotificationsSetting from "./NotificationsSetting";
 import VoiceSetting from "./VoiceSetting";
 import DictationSetting from "./DictationSetting";
 import ShortcutsSetting from "./ShortcutsSetting";
-import { saveUserName, useUserProfile } from "../../utils/profile";
+import ProfileSettings from "./ProfileSettings";
+import CompanionSetting from "./CompanionSetting";
+import SidebarSetting from "./SidebarSetting";
 import type { SettingsPageKey } from "../../utils/routes";
 import ToolsSection, { type ToolFocus } from "./ToolsSection";
 import SidebarButton from "../shell/SidebarButton";
@@ -112,7 +114,7 @@ type SaveStatus = "idle" | "saving" | "saved";
  * because several of them (skills, MCP servers) grow long. To add one: an entry here and a branch
  * in `SettingsPage` below (a list or table page wraps itself in `settings-body settings-body--wide`).
  */
-const ALL_PAGES: { key: SettingsTab; name: string; icon: LucideIcon; soon?: boolean }[] = [
+const ALL_PAGES: { key: SettingsTab; name: string; icon: LucideIcon; soon?: boolean; bottom?: boolean }[] = [
   { key: "general", name: "General", icon: SlidersHorizontal },
   { key: "models", name: "Models", icon: Cpu },
   { key: "search", name: "Search", icon: ScanSearch },
@@ -123,6 +125,9 @@ const ALL_PAGES: { key: SettingsTab; name: string; icon: LucideIcon; soon?: bool
   { key: "code", name: "Code", icon: SquareCode },
   { key: "usage", name: "Usage", icon: BarChart3 },
   { key: "integrations", name: "Integrations", icon: Blocks, soon: true },
+  // Pinned to the bottom of the list, apart from the rest (the user's call): you, and things set once or never.
+  { key: "profile", name: "Profile", icon: UserRound, bottom: true },
+  { key: "advanced", name: "Advanced", icon: Settings2, bottom: true },
 ];
 
 /** The pages on show: Code only while the server has code sessions, or has them but not set up. */
@@ -184,12 +189,12 @@ export default function SettingsPanel({ tab: tabProp, onTabChange, reloadKey = 0
 
       <div className="settings-layout">
         <nav className="settings-nav" aria-label="Settings sections" onKeyDown={onNavKeyDown}>
-          {PAGES.map((page) => (
+          {PAGES.map((page, i) => (
             <button
               key={page.key}
               ref={(el) => { navRefs.current[page.key] = el; }}
               type="button"
-              className={`settings-nav-item${tab === page.key ? " active" : ""}`}
+              className={`settings-nav-item${tab === page.key ? " active" : ""}${page.bottom && !PAGES[i - 1]?.bottom ? " settings-nav-item--bottom" : ""}`}
               aria-current={tab === page.key ? "page" : undefined}
               onClick={() => selectTab(page.key)}
             >
@@ -257,10 +262,21 @@ function SettingsPage({
       return (
         <div className="settings-body settings-body--wide"><IntegrationsSection /></div>
       );
+    case "profile":
+      return (
+        <div className="settings-body"><ProfileSettings onStatus={onStatus} /></div>
+      );
+    case "advanced":
+      return (
+        <div className="settings-body">
+          <CompanionSetting />
+          <DictationSetting />
+          <VoiceSetting />
+        </div>
+      );
     default:
       return (
         <div className="settings-body">
-          <ProfileSection onStatus={onStatus} />
           <section className="settings-section" aria-labelledby="settings-appearance-title">
             <div className="settings-section-head">
               <h3 className="settings-section-title" id="settings-appearance-title">Appearance</h3>
@@ -269,9 +285,8 @@ function SettingsPage({
             <TableSetting />
           </section>
           <NotificationsSetting />
-          <DictationSetting />
-          <VoiceSetting />
           <ShortcutsSetting />
+          <SidebarSetting />
           <FoldersSection {...folderProps} />
         </div>
       );
@@ -742,75 +757,6 @@ const CATEGORIZE_BATCH = 25;
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
-}
-
-const USER_NAME_MAX = 60;
-
-/** The user's name; saves when the field loses focus or on Enter, with the status in the panel header. */
-function ProfileSection({ onStatus }: { onStatus: (status: SaveStatus) => void }) {
-  const profile = useUserProfile();
-  const [draft, setDraft] = useState<string | null>(null);
-  const [status, setStatus] = useState<SaveStatus>("idle");
-  const [error, setError] = useState<string | null>(null);
-  const value = draft ?? profile.name;
-
-  useEffect(() => {
-    if (status !== "saved") return;
-    const timer = window.setTimeout(() => setStatus("idle"), 1800);
-    return () => window.clearTimeout(timer);
-  }, [status]);
-  useEffect(() => { onStatus(status); }, [status, onStatus]);
-  useEffect(() => () => onStatus("idle"), [onStatus]);
-
-  async function save() {
-    if (draft === null) return;
-    if (draft.trim() === profile.name) return setDraft(null);
-    setStatus("saving");
-    setError(null);
-    try {
-      await saveUserName(draft);
-      setDraft(null);
-      setStatus("saved");
-    } catch (err) {
-      setError(errorText(err));
-      setStatus("idle");
-    }
-  }
-
-  return (
-    <section className="settings-section" aria-labelledby="settings-profile-title">
-      <div className="settings-section-head">
-        <h3 className="settings-section-title" id="settings-profile-title">Profile</h3>
-      </div>
-      <div className="settings-task-list">
-        <form
-          className="settings-task settings-profile"
-          onSubmit={(e) => { e.preventDefault(); void save(); }}
-        >
-          <label className="settings-task-text" htmlFor="settings-user-name">
-            <span className="settings-task-name">Your name</span>
-            <span className="settings-task-desc">Rye uses it to greet you and to know who it's talking to.</span>
-          </label>
-          <input
-            id="settings-user-name"
-            className="form-input"
-            value={value}
-            maxLength={USER_NAME_MAX}
-            placeholder={profile.loaded ? "Add your name" : "Loading…"}
-            disabled={!profile.loaded}
-            autoComplete="name"
-            spellCheck={false}
-            aria-invalid={error ? true : undefined}
-            aria-describedby={error ? "settings-user-name-error" : undefined}
-            onChange={(e) => setDraft(e.target.value)}
-            onBlur={() => void save()}
-            onKeyDown={(e) => { if (e.key === "Escape" && draft !== null) { setDraft(null); setError(null); } }}
-          />
-        </form>
-      </div>
-      {error && <p className="settings-decision-status is-missing" id="settings-user-name-error" role="alert">{error}</p>}
-    </section>
-  );
 }
 
 function FoldersSection({ folders, chats, onCreateFolder, onMoveChats }: FolderProps) {
