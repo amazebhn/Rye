@@ -144,6 +144,15 @@ models.setProvider(
   }),
 );
 
+/**
+ * Copilot's /responses treats a tool sent without `strict` as strict, and an MCP schema with optional properties
+ * then fails the whole request ("required property 'anchor' is unsatisfiable", Glean's create_artifact_comment).
+ * With strict mode marked supported, pi-ai sends `strict: false` on every tool.
+ */
+export function copilotCompat(api: "openai-completions" | "openai-responses"): ResolvedModel["compat"] {
+  return api === "openai-responses" ? { ...SHARED.compat, supportsStrictMode: true } : SHARED.compat;
+}
+
 /** pi-ai model definition for a model id, on whichever harness or provider serves it. */
 export async function resolveModel(settings: Settings, id: string): Promise<ResolvedModel> {
   const provider = await providerForModel(settings, id);
@@ -178,6 +187,7 @@ export async function resolveModel(settings: Settings, id: string): Promise<Reso
         "Editor-Plugin-Version": "copilot-chat/0.1.0",
       },
       maxTokens: 16384,
+      compat: copilotCompat(api),
     };
   }
   return {
