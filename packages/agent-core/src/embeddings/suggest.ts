@@ -56,8 +56,11 @@ function preferred(names: string[], order: RegExp[]): string | undefined {
 const DECISION_ORDER = [/clef-flash/i, /clef/i];
 // The model Rye defaults to first, then widely used ones; anything else after.
 const EMBEDDING_ORDER = [/^nomic-embed-text/i, /mxbai-embed/i, /bge-m3/i, /embeddinggemma/i, /snowflake-arctic-embed/i];
-// Rerankers Ollama can score the way Rye asks (the probability of "yes" on the first token).
-const OLLAMA_RERANKERS = [/qwen3-reranker/i];
+// No Ollama model is suggested as a reranker. Measured 2026-12-09 on 12 questions (an answering note, two near misses,
+// one off-topic note each; scratch benchmark through rerankWithOllama/rerankWithDecision): Clef Flash as the decision
+// reranker ranked the answer first 11/12 and let no near miss through; llama3.1:8b and llama3.2 10/12 with 5 near
+// misses; zerank-2 1/12. The Qwen3-Reranker build on ollama.com (dengcao/Qwen3-Reranker-0.6B) has no usable output
+// layer: every token comes back at the same probability, so it has no "yes" to score.
 // Installed models that are rerankers by name, so that one Ollama can't run is named rather than left unmentioned.
 const RERANKER_NAME = /rerank|zerank|cross-encoder|ms-marco/i;
 
@@ -93,12 +96,9 @@ export function suggestLocalModels(input: SuggestInput): LocalModelSuggestions {
     if (problem) out.unusable_rerankers.push({ model: m.name, problem });
   }
 
-  // Reranker: only while it is off. A reranker Ollama can score comes first, then the decision model.
+  // Reranker: only while it is off, and always the decision model (see above for why).
   if (input.rerank.provider === "off") {
-    const ollamaReranker = installed.map((m) => m.name).find((n) => OLLAMA_RERANKERS.some((re) => re.test(n)));
-    if (ollamaReranker) {
-      out.rerank = { provider: "ollama", model: ollamaReranker, why: `${shortModelName(ollamaReranker)} is a reranker Ollama can score.` };
-    } else if (input.decision.provider !== "off") {
+    if (input.decision.provider !== "off") {
       out.rerank = { provider: "decision", why: "Your decision model can check every note against the question in one request." };
     } else if (out.decision) {
       out.rerank = {

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   matchSlashCommands,
+  sentCommandSpan,
   SLASH_COMMANDS,
   slashCommandsFor,
   typedSlash,
@@ -53,5 +54,18 @@ describe("the composer's / menu", () => {
     expect(parseGoalCommand("/goal ")).toEqual({ kind: "show" });
     expect(parseGoalCommand("/goal revenue matches the ledger")).toEqual({ kind: "set", condition: "revenue matches the ledger" });
     expect(parseGoalCommand("/goal clear")).toEqual({ kind: "clear" });
+  });
+
+  test("a sent message colours exactly the commands the server reads as one", () => {
+    expect(sentCommandSpan("/goal revenue matches the ledger")).toEqual({ start: 0, end: 5 });
+    expect(sentCommandSpan("/goal")).toEqual({ start: 0, end: 5 });
+    expect(sentCommandSpan("  /GOAL\nship it")).toEqual({ start: 2, end: 7 });
+    for (const text of ["/goals are nice", "the /goal is", "/sop deploy", "/new", "and/or", "/goal/"]) {
+      expect(sentCommandSpan(text)).toBeNull();
+    }
+    // Whatever is coloured is what the server takes as /goal, and nothing else is.
+    for (const text of ["/goal x", "  /GOAL\nship it", "/goals are nice", "the /goal is", "/goal/"]) {
+      expect(sentCommandSpan(text) !== null).toBe(parseGoalCommand(text) !== null);
+    }
   });
 });

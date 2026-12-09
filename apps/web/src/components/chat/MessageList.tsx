@@ -26,6 +26,8 @@ import TableFrame from "../shared/TableFrame";
 import ResultDataGrid from "../results/ResultDataGrid";
 import AgentAvatar from "../agents/AgentAvatar";
 import AgentHoverCard, { AgentMentionPill, AgentMentionText } from "../agents/AgentHoverCard";
+import { StepContext } from "./stepContext";
+import { sentCommandSpan } from "../../utils/slashCommands";
 import MentionComposer from "./MentionComposer";
 import AttachmentChips from "./AttachmentChips";
 import SelectionActions, { clipRangeTo, type SelectionAction } from "../shared/SelectionActions";
@@ -60,6 +62,23 @@ const NEAR_BOTTOM_PX = 80;
 const WINDOW_MESSAGES = 60;
 /** How close to the top (px) the reader gets before earlier messages are added. */
 const NEAR_TOP_PX = 600;
+
+/**
+ * A sent message's text: a command it starts with ("/goal …") coloured as the composer coloured it, the rest with its
+ * agent pills. Not in a code session (`StepContext`), whose engine reads "/goal" as plain text.
+ */
+function UserMessageText({ text }: { text: string }) {
+  const inCode = React.useContext(StepContext) !== null;
+  const span = inCode ? null : sentCommandSpan(text);
+  if (!span) return <AgentMentionText text={text} />;
+  return (
+    <>
+      {text.slice(0, span.start)}
+      <span className="user-command">{text.slice(span.start, span.end)}</span>
+      <AgentMentionText text={text.slice(span.end)} />
+    </>
+  );
+}
 
 function TypingIndicator() {
   return (
@@ -1390,7 +1409,9 @@ export function Message({
   const isUserMessage = msg.role === "user";
   const { agentById } = useAgents();
   const respondingAgent = !isUserMessage && msg.agentId ? agentById.get(msg.agentId) : undefined;
-  const streaming = isViewingInflight && loading && isLast && !isUserMessage;
+  // A reply finished while its run goes on (`reply_done`: the server is deciding whether another agent follows up)
+  // is drawn as finished: no cursor or typing dots, and its actions show.
+  const streaming = isViewingInflight && loading && isLast && !isUserMessage && !lastMsg.meta?.finishedAt;
   // Nothing visibly moving yet: no text (or only a step's first words, still held back), and no timeline step
   // still showing its spinner.
   const showTyping =
@@ -1526,7 +1547,7 @@ export function Message({
           ) : (
             <>
               {hasFiles && <AttachmentChips sent={msg.attachments} refs={msg.references} className="attachment-chips--message" />}
-              {msg.content.trim() && <div className="user-bubble"><AgentMentionText text={msg.content} /></div>}
+              {msg.content.trim() && <div className="user-bubble"><UserMessageText text={msg.content} /></div>}
               {onEdit && canResubmit && (
                 <div className="message-actions">
                   <button

@@ -3427,6 +3427,11 @@ button.timeline-step-head:hover,
   color: var(--main-accent);
   background-color: color-mix(in srgb, var(--main-accent) 14%, transparent);
 }
+/* The same command in the message once sent (MessageList's `UserMessageText`), looking as it did in the composer. */
+.user-command {
+  color: var(--main-accent);
+  background-color: color-mix(in srgb, var(--main-accent) 14%, transparent);
+}
 
 /* ── Phone width (MOBILE_BREAKPOINT in utils/viewport.ts) ────────────────────
    16px gutters for the header, messages and composer; the name above each message instead of

@@ -542,7 +542,9 @@ app.post("/chat/", async (c) => {
           case "done":
             finalSessionId = ev.session_id;
             ended = true;
-            if (emitDone) await send({ type: "done", session_id: ev.session_id });
+            // With follow-ups possible the stream's `done` waits for the follow-up pick (a decision-model call,
+            // seconds when the model has to load), so the client is told now that this reply is finished.
+            await send({ type: emitDone ? "done" : "reply_done", session_id: ev.session_id });
             break;
           case "error":
             stoppedEarly = true;

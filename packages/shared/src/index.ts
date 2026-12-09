@@ -83,7 +83,9 @@ export type AgentRouting = "chat" | "tag" | "auto" | "continue" | "handoff" | "f
 
 export type SSEEvent = {
   // `tool_pending` (name only): the model began writing a call; the `tool_start` for it follows with the arguments.
-  type: "session" | "agent" | "agent_turn_start" | "token" | "iter_start" | "tool_pending" | "tool_start" | "tool_result" | "subagent" | "goal" | "usage" | "done" | "pause" | "prompt" | "iter_summary" | "error" | "sop_draft" | "env_changed" | "code_status" | "pii" | "tool_pick";
+  // `reply_done`: this reply is finished but the stream isn't: the server is still deciding whether another agent
+  // follows up (a decision-model call), and an `agent_turn_start` or the stream's `done` comes after it.
+  type: "session" | "agent" | "agent_turn_start" | "token" | "iter_start" | "tool_pending" | "tool_start" | "tool_result" | "subagent" | "goal" | "usage" | "reply_done" | "done" | "pause" | "prompt" | "iter_summary" | "error" | "sop_draft" | "env_changed" | "code_status" | "pii" | "tool_pick";
   // On `tool_pick` (before the turn's first step): `content` says why the decision model didn't pick the tool groups
   // and keywords did (Ollama stopped or still loading); the reply's details show it.
   session_id?: string;

@@ -112,3 +112,17 @@ export function matchSlashCommands(commands: SlashCommand[], query: string): Sla
   const byTitle = commands.filter((c) => !seen.has(c) && c.title.toLowerCase().split(/[^a-z]+/).some((w) => w.startsWith(q)));
   return [...byName, ...byAlias, ...byTitle];
 }
+
+/**
+ * A sent command ("/goal …") at the start of a message the user sent, read as the server reads it (`agent/goal.ts`:
+ * leading spaces allowed, any case, then a space or the end): where its "/name" starts and ends, so the sent message
+ * shows it coloured as the composer did. Null for any other message, a list or action command included (those never
+ * stay in a sent message's text).
+ */
+export function sentCommandSpan(text: string, commands: SlashCommand[] = SLASH_COMMANDS): { start: number; end: number } | null {
+  const m = /^(\s*)\/([a-z]+)(?=\s|$)/i.exec(text);
+  if (!m) return null;
+  const name = m[2].toLowerCase();
+  if (!commands.some((c) => c.args && c.name === name)) return null;
+  return { start: m[1].length, end: m[0].length };
+}

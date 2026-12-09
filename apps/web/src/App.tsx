@@ -1605,6 +1605,8 @@ export default function App() {
     // Set by `done` or `error`. A stream that closes without either (a server restart mid-run, a server bug
     // that skips `done`) would otherwise leave the reply unsaved, and it blanks out once the run is gone.
     let streamEnded = false;
+    // The chat's title was asked for (after the first reply's `reply_done` or the stream's `done`, whichever is first).
+    let titled = false;
     let currentPrompt: PendingPrompt | undefined;
     let runError: string | undefined;
     let pauseRounds = 10;
@@ -1875,15 +1877,20 @@ export default function App() {
               // the error into the chat record — otherwise reload shows empty history.
               streamEnded = true;
               saveChat(currentSessionId ?? chatId, localMessages);
-            } else if (event.type === "done") {
-              streamEnded = true;
-              patchMeta(() => ({ finishedAt: Date.now(), status: "done" }));
+            } else if (event.type === "reply_done" || event.type === "done") {
+              // `reply_done`: this reply is finished while the server decides whether another agent follows up, so
+              // it stops looking like it is still being written and is saved now; `done` ends the stream.
+              if (event.type === "done") streamEnded = true;
+              else voiceListener()?.handOff();
+              // A reply already finished by its `reply_done` keeps that time (the follow-up check isn't its work).
+              patchMeta((meta) => ({ finishedAt: meta.finishedAt ?? Date.now(), status: "done" }));
               const msgs = streamPaused ? markLastPaused(localMessages) : localMessages;
               saveChat(currentSessionId!, msgs, currentPrompt);
               // Generate an AI title after the very first exchange (a quick chat gets one when it is saved as a chat)
               const userMsgs = msgs.filter((m) => m.role === "user" && !m.kind);
               const asstMsgs = msgs.filter((m) => m.role === "assistant");
-              if (!turnKind && !chatAgentId && !quick && userMsgs.length === 1) {
+              if (!titled && !turnKind && !chatAgentId && !quick && userMsgs.length === 1) {
+                titled = true;
                 // A message of only files is titled from their names.
                 const first = userMsgs[0];
                 const said =

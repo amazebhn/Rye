@@ -42,9 +42,9 @@ describe("suggestLocalModels", () => {
     expect(s.rerank).toEqual({ provider: "decision", why: expect.any(String) });
   });
 
-  test("a reranker Ollama can score comes before the decision model", () => {
+  test("an installed Qwen3-Reranker isn't suggested over the decision model (the ollama.com build can't score)", () => {
     const s = suggestLocalModels(fresh({ installed: [...INSTALLED, { name: "dengcao/Qwen3-Reranker-0.6B:Q8_0", capabilities: ["completion"] }] }));
-    expect(s.rerank).toMatchObject({ provider: "ollama", model: "dengcao/Qwen3-Reranker-0.6B:Q8_0" });
+    expect(s.rerank).toMatchObject({ provider: "decision", decision_model: "clef-flash:latest" });
   });
 
   test("an embedding model is suggested only when the chosen one isn't installed, nomic first", () => {
