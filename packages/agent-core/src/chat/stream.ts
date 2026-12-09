@@ -95,6 +95,12 @@ export async function forwardAgentTurn(
       case "env_changed":
         await send({ type: "env_changed", env_key: ev.env_key, env_name: ev.env_name });
         break;
+      case "pii":
+        await send({ type: "pii", pii: ev.stats });
+        break;
+      case "tool_pick":
+        await send({ type: "tool_pick", content: ev.reason });
+        break;
       case "done":
         finalSessionId = ev.session_id;
         sawDone = true;

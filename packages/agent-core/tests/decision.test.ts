@@ -16,6 +16,7 @@ import { parseChatAnswers, runChatDecision } from "../src/decision/chat.js";
 import {
   buildDecisionState,
   createDecisionToolGroupSelector,
+  DECISION_RETRY_MS,
   historyDigest,
   picksFromAnswers,
   toolGroupQuestions,
@@ -314,6 +315,70 @@ describe("decision tool-group selector", () => {
     const picked = await selector("chat", () => new Promise<Answers>(() => {}), 50)(input("check the jira ticket"));
     expect(picked).toEqual(["jira"]);
     expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  describe("when the decision model can't answer", () => {
+    const fallbackSelector = (provider: Settings["decision"]["provider"], decide: () => Promise<Answers>, ollama = { warming: () => false, readyAt: () => 0, warm: mock(() => {}) }) => {
+      let clock = 1_000_000;
+      const select = createDecisionToolGroupSelector({
+        settings: () => withDecision({ provider, timeout_ms: 2500 }),
+        decide: decide as never,
+        recordUsage: () => {},
+        now: () => clock,
+        ollama,
+      });
+      return { select, ollama, advance: (ms: number) => (clock += ms) };
+    };
+    const unreachable = () => mock(async (): Promise<Answers> => {
+      throw new Error("ECONNREFUSED: Unable to connect. Is the computer able to access the url?");
+    });
+
+    test("it says why, and isn't asked again for a minute: no wait, the keywords stand in", async () => {
+      const decide = unreachable();
+      const { select, advance } = fallbackSelector("chat", decide);
+      const reasons: string[] = [];
+      const onFallback = (r: string) => reasons.push(r);
+      expect(await select({ ...input("check the jira ticket"), onFallback })).toEqual(["jira"]);
+      expect(await select({ ...input("check the jira ticket"), onFallback })).toEqual(["jira"]);
+      expect(decide).toHaveBeenCalledTimes(1);
+      expect(reasons).toEqual(["the decision model (chat) couldn't be reached", "the decision model (chat) couldn't be reached"]);
+      advance(DECISION_RETRY_MS);
+      await select({ ...input("check the jira ticket"), onFallback });
+      expect(decide).toHaveBeenCalledTimes(2);
+    });
+
+    test("Ollama: a failure loads the model again; while it loads it isn't asked; once loaded it is, at once", async () => {
+      let warming = false;
+      let readyAt = 0;
+      const ollama = { warming: () => warming, readyAt: () => readyAt, warm: mock(() => { warming = true; }) };
+      let fail = true;
+      const decide = mock(async (): Promise<Answers> => {
+        if (fail) throw new Error("timed out after 2500ms");
+        return {};
+      });
+      const { select, advance } = fallbackSelector("ollama", decide, ollama);
+      const reasons: string[] = [];
+      await select({ ...input("hello"), onFallback: (r) => reasons.push(r) });
+      expect(ollama.warm).toHaveBeenCalledTimes(1);
+      await select({ ...input("hello"), onFallback: (r) => reasons.push(r) });
+      expect(reasons).toEqual(["the decision model (ollama) didn't answer in time", "the decision model (ollama) is still loading"]);
+      expect(decide).toHaveBeenCalledTimes(1);
+      // Loaded 5 s later: asked again straight away, well inside the minute.
+      advance(5_000);
+      warming = false;
+      readyAt = 1_000_000 + 5_000;
+      fail = false;
+      await select({ ...input("hello"), onFallback: (r) => reasons.push(r) });
+      expect(decide).toHaveBeenCalledTimes(2);
+      expect(reasons).toHaveLength(2);
+    });
+
+    test("nothing is reported when the decision model is off or skipped on purpose", async () => {
+      const onFallback = mock(() => {});
+      await selector("off", unreachable())({ ...input("hello"), onFallback });
+      await selector("chat", unreachable())({ ...input("hello"), fast: true, onFallback });
+      expect(onFallback).not.toHaveBeenCalled();
+    });
   });
 
   test("no call when every group is already enabled", async () => {

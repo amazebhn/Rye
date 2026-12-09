@@ -43,6 +43,15 @@ export interface LoggedEvent {
   failed: boolean;
 }
 
+/** An event's text columns, as stored: `args` is the arguments' JSON. */
+export interface EventText {
+  id: number;
+  args: string;
+  argsText: string;
+  asked: string;
+  output: string;
+}
+
 interface EventRow {
   id: number;
   session_id: string;
@@ -64,7 +73,7 @@ const oneLine = (text: string, max: number) => {
 const when = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace("T", " ");
 
 /** The argument values that say what a call did, as one searchable line: `query: SELECT …; connection: main`. */
-function argsText(args: Record<string, unknown>): string {
+export function argsText(args: Record<string, unknown>): string {
   return Object.entries(args)
     .filter(([, v]) => v !== undefined && v !== null && v !== "")
     .map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`)
@@ -390,6 +399,29 @@ export class InvestigationLog {
     } finally {
       ro.close();
     }
+  }
+
+  /** One session's events as stored (the text a history tool shows), oldest first. For PII mode's protect pass (pii/migrate.ts). */
+  sessionEventTexts(sessionId: string): EventText[] {
+    return (this.db.query("SELECT id, args, args_text, asked, output FROM events WHERE session_id = ? ORDER BY seq").all(sessionId) as Array<{
+      id: number;
+      args: string;
+      args_text: string;
+      asked: string;
+      output: string;
+    }>).map((r) => ({ id: r.id, args: r.args, argsText: r.args_text, asked: r.asked, output: r.output }));
+  }
+
+  /**
+   * Replaces the text of events (their arguments, the question and the output), in one transaction. Ids, times,
+   * tools and everything else stay as they are; the search index follows through the update trigger.
+   */
+  replaceEventTexts(rows: EventText[]): void {
+    if (rows.length === 0) return;
+    const update = this.db.query("UPDATE events SET args = ?, args_text = ?, asked = ?, output = ? WHERE id = ?");
+    this.db.transaction(() => {
+      for (const r of rows) update.run(r.args, r.argsText, r.asked, r.output, r.id);
+    })();
   }
 
   /** How much is in the log, for a status line. */

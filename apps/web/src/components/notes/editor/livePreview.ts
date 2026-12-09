@@ -1,23 +1,32 @@
 /**
  * Live preview, worked out as plain data: given a note's text, its syntax tree and where the
- * selection is, which marks hide, what is styled, and which lines show their raw Markdown
+ * selection is, which marks hide, what is styled, and what shows its raw Markdown
  * (docs/design/notes.md §5.2). `livePreviewPlugin.ts` turns the result into CodeMirror decorations;
  * nothing here imports CodeMirror, so it is tested on sample documents without a browser
  * (`packages/agent-core/tests/notes-editor.test.ts`).
  *
- * The rules:
+ * The rules, as Obsidian has them (the user asked for this after trying a first version that
+ * revealed a whole line at a time: "the ** would normally have the actual ** formatting … but ###
+ * would inherit that if on the same line. Or the todo/list only needs to show when cursor is on
+ * the -"):
  *
- * - **A line touched by a selection is raw.** Nothing on it is hidden or replaced, so what is edited
- *   is the text itself. A block that only makes sense whole (a fenced code block, a table, front
- *   matter) is raw as a whole while the selection is anywhere in it. An editor without focus has no
- *   raw lines: a note just opened reads as a document.
- * - **Elsewhere the marks hide** (`#`, `**`, `` ` ``, `~~`, `==`, link brackets and addresses, `>`)
- *   or become a widget (a bullet, a checkbox, a rule, a code block's language). Every hidden or
- *   replaced range is reported as one span, which the editor treats as atomic: the cursor steps
- *   over it in one keypress.
- * - **Styles don't depend on rawness.** A heading is heading-sized and bold is bold on the active
- *   line too; only the marks appear and disappear. Line heights therefore never change as the cursor
- *   moves, which is what keeps the view from jumping.
+ * - **What reveals is the construct the selection touches, not its line.** An inline element
+ *   (`**bold**`, `*soft*`, `` `code` ``, `~~gone~~`, `==lit==`, a link, a wikilink, an escape)
+ *   shows its marks while the cursor is inside it or right at its edge; the rest of the line stays
+ *   rendered. Moving along a line reveals each element as the cursor reaches it.
+ * - **A heading's `#`, a quote's `>` and a rule show while the cursor is on their line.**
+ * - **A list's marker and a task's box stay drawn while the item's text is edited.** The raw
+ *   `- [ ] ` shows only while the cursor is in that prefix (before the item's text starts).
+ * - **A block that only makes sense whole** (a fenced code block, a table, front matter) is raw as
+ *   a whole while the selection is anywhere in it.
+ * - **An editor without focus reveals nothing**: a note just opened reads as a document.
+ * - **Hidden marks hide or become a widget** (a bullet, a checkbox, a rule, a code block's
+ *   language). Every hidden or replaced range is one span, which the editor treats as atomic: the
+ *   cursor steps over it in one keypress. No such range ever contains the cursor.
+ * - **Styles don't depend on what is revealed.** Bold stays bold with its `**` showing, a link
+ *   stays a link, a heading stays heading-sized; the marks only appear, muted, in the style of
+ *   what they belong to. Line heights therefore never change as the cursor moves, which is what
+ *   keeps the view from jumping.
  */
 
 import type { SyntaxNode, SyntaxNodeRef, Tree } from "@lezer/common";
@@ -62,7 +71,7 @@ export type Deco =
   | { type: "line"; from: number; class: string; cols?: number };
 
 export interface PreviewOptions {
-  /** Whether the editor has focus (default true). Without it nothing is raw. */
+  /** Whether the editor has focus (default true). Without it nothing is revealed. */
   focused?: boolean;
   /** Only decorate these ranges (the visible ones). Default: the whole document. */
   viewport?: readonly Span[];
@@ -117,33 +126,28 @@ function mergeSpans(spans: Span[]): Span[] {
 }
 
 /**
- * The lines that show raw Markdown: every line a selection touches, widened to the whole of any
- * code block, table or front matter it reaches into. Each span starts at a line's start and ends at
- * a line's end.
+ * The blocks that show raw as a whole: every fenced code block, table, HTML block and the front
+ * matter that a selection reaches into (any of its lines). Each span runs from the block's first
+ * line's start to its last line's end. Nothing while the editor has no focus.
  */
-export function rawSpans(doc: DocLike, tree: Tree, selections: readonly Span[], focused = true): Span[] {
+export function rawBlocks(doc: DocLike, tree: Tree, selections: readonly Span[], focused = true): Span[] {
   if (!focused) return [];
   const front = frontMatterRange(doc);
   const spans: Span[] = [];
   for (const selection of selections) {
-    let from = doc.lineAt(Math.min(selection.from, selection.to)).from;
-    let to = doc.lineAt(Math.max(selection.from, selection.to)).to;
-    if (front && from < front.to) {
-      from = 0;
-      to = Math.max(to, front.to);
-    }
+    const from = doc.lineAt(Math.min(selection.from, selection.to)).from;
+    const to = doc.lineAt(Math.max(selection.from, selection.to)).to;
+    if (front && from < front.to) spans.push({ from: 0, to: doc.lineAt(front.to).to });
     tree.iterate({
       from,
       to,
       enter(node) {
         if (!WHOLE_BLOCKS.has(node.name)) return;
         if (front && node.from < front.to) return false;
-        from = Math.min(from, doc.lineAt(node.from).from);
-        to = Math.max(to, doc.lineAt(node.to).to);
+        spans.push({ from: doc.lineAt(node.from).from, to: doc.lineAt(node.to).to });
         return false;
       },
     });
-    spans.push({ from, to });
   }
   return mergeSpans(spans);
 }
@@ -160,8 +164,13 @@ interface LineInfo {
  * replaced ranges never overlap each other.
  */
 export function livePreview(doc: DocLike, tree: Tree, selections: readonly Span[], options: PreviewOptions = {}): Deco[] {
-  const raw = rawSpans(doc, tree, selections, options.focused ?? true);
-  const isRaw = (from: number, to: number) => raw.some((span) => span.from <= to && span.to >= from);
+  const focused = options.focused ?? true;
+  const selected = focused ? selections.map((s) => ({ from: Math.min(s.from, s.to), to: Math.max(s.from, s.to) })) : [];
+  /** Whether a selection is inside the range or right at one of its edges. */
+  const touches = (from: number, to: number) => selected.some((s) => s.from <= to && s.to >= from);
+  const lineTouched = (line: TextLine) => touches(line.from, line.to);
+  const blocks = rawBlocks(doc, tree, selections, focused);
+  const inRawBlock = (from: number, to: number) => blocks.some((span) => span.from <= to && span.to >= from);
   const front = frontMatterRange(doc);
   const out: Deco[] = [];
   const seen = new Set<string>();
@@ -191,15 +200,16 @@ export function livePreview(doc: DocLike, tree: Tree, selections: readonly Span[
 
   const viewport = options.viewport ?? [{ from: 0, to: doc.length }];
 
-  /** A mark that is syntax only: muted where its construct is raw, hidden elsewhere. */
+  /** A mark that is syntax only: shown, muted, while the selection touches its construct; hidden otherwise. */
   const syntaxMark = (node: SyntaxNodeRef, construct: Span) => {
-    if (isRaw(construct.from, construct.to)) mark(node.from, node.to, "cm-md-mark");
+    if (touches(construct.from, construct.to)) mark(node.from, node.to, "cm-md-mark");
     else hide(node.from, node.to);
   };
 
+  /** A quote's `>` shows while the cursor is on its line. */
   const quoteMark = (node: SyntaxNodeRef) => {
     const line = doc.lineAt(node.from);
-    if (isRaw(line.from, line.to)) mark(node.from, node.to, "cm-md-mark");
+    if (lineTouched(line)) mark(node.from, node.to, "cm-md-mark");
     else hide(node.from, node.to + (line.text[node.to - line.from] === " " ? 1 : 0));
   };
 
@@ -242,24 +252,26 @@ export function livePreview(doc: DocLike, tree: Tree, selections: readonly Span[
     const first = doc.lineAt(listMark.from);
     const box = item.getChild("Task")?.getChild("TaskMarker") ?? null;
     const checked = box ? /[xX]/.test(doc.sliceString(box.from, box.to)) : false;
-    const rawLine = isRaw(first.from, first.to);
     const at = (pos: number) => first.text[pos - first.from];
     const skipSpace = (pos: number) => {
       while (pos < first.to && (at(pos) === " " || at(pos) === "\t")) pos++;
       return pos;
     };
+    // Where the item's own text starts: after the marker and its space, and a task's box and its space.
+    const afterBox = box ? (at(box.to) === " " ? box.to + 1 : box.to) : 0;
+    const contentStart = box ? afterBox : skipSpace(listMark.to);
+    // The marker shows raw only while the cursor is in the prefix itself. At the start of the text, and
+    // anywhere in it, the bullet or the box stays drawn: editing an item doesn't take its marker apart.
+    const rawPrefix = selected.some((s) => s.from < contentStart && s.to >= first.from);
+    const quoteShown = lineTouched(first);
     // A bullet's task is drawn as the checkbox alone; a numbered one keeps its number.
-    const boxOnly = !!box && !ordered && !rawLine;
+    const boxOnly = !!box && !ordered && !rawPrefix;
 
-    let cols = columns(first, listMark.from, rawLine);
-    let contentStart: number;
+    let cols = columns(first, listMark.from, quoteShown);
     if (box) {
-      const afterBox = at(box.to) === " " ? box.to + 1 : box.to;
       if (!boxOnly) cols += listMark.to - listMark.from + columns(first, box.from, true) - columns(first, listMark.to, true);
-      cols += (rawLine ? box.to - box.from : CHECKBOX_COLS) + (afterBox - box.to);
-      contentStart = afterBox;
+      cols += (rawPrefix ? box.to - box.from : CHECKBOX_COLS) + (afterBox - box.to);
     } else {
-      contentStart = skipSpace(listMark.to);
       cols += listMark.to - listMark.from + columns(first, contentStart, true) - columns(first, listMark.to, true);
     }
 
@@ -273,9 +285,9 @@ export function livePreview(doc: DocLike, tree: Tree, selections: readonly Span[
         hide(listMark.from, box!.from);
         widget(box!.from, box!.to, { kind: "checkbox", checked });
       } else {
-        if (!ordered && !rawLine) widget(listMark.from, listMark.to, { kind: "bullet" });
+        if (!ordered && !rawPrefix) widget(listMark.from, listMark.to, { kind: "bullet" });
         else mark(listMark.from, listMark.to, "cm-md-list-mark");
-        if (box && rawLine) mark(box.from, box.to, "cm-md-list-mark");
+        if (box && rawPrefix) mark(box.from, box.to, "cm-md-list-mark");
         else if (box) widget(box.from, box.to, { kind: "checkbox", checked });
       }
     }
@@ -285,7 +297,7 @@ export function livePreview(doc: DocLike, tree: Tree, selections: readonly Span[
     // The item's other lines hang from where its text starts.
     eachLine({ from: first.to + 1, to: item.to }, within, (line) => {
       if (line.from <= first.from || !line.text.trim()) return;
-      const shown = isRaw(line.from, line.to);
+      const shown = lineTouched(line);
       let end = line.from;
       while (end < line.to && /[ \t>]/.test(line.text[end - line.from])) end++;
       const info = lineInfo(line.from);
@@ -321,7 +333,8 @@ export function livePreview(doc: DocLike, tree: Tree, selections: readonly Span[
         const heading = node.node.parent;
         if (!heading) return;
         const line = doc.lineAt(node.from);
-        if (heading.name.startsWith("Setext") || isRaw(line.from, line.to)) {
+        // With the cursor anywhere on the heading's line its `#` shows, in the heading's own size and weight.
+        if (heading.name.startsWith("Setext") || lineTouched(line)) {
           mark(node.from, node.to, "cm-md-mark");
           return;
         }
@@ -363,7 +376,8 @@ export function livePreview(doc: DocLike, tree: Tree, selections: readonly Span[
         return;
       }
       case "Escape":
-        if (!isRaw(node.from, node.to)) hide(node.from, node.from + 1);
+        if (touches(node.from, node.to)) mark(node.from, node.from + 1, "cm-md-mark");
+        else hide(node.from, node.from + 1);
         return;
 
       case "Link": {
@@ -373,7 +387,8 @@ export function livePreview(doc: DocLike, tree: Tree, selections: readonly Span[
         if (!url || marks.length < 2 || marks[1].from <= marks[0].to) return;
         const [open, close] = marks;
         const attrs = { "data-href": doc.sliceString(url.from, url.to) };
-        if (isRaw(node.from, node.to)) {
+        // Revealed, the text is still a link; its brackets and address show muted around it.
+        if (touches(node.from, node.to)) {
           mark(open.from, open.to, "cm-md-mark");
           mark(open.to, close.from, "cm-md-link", attrs);
           mark(close.from, node.to, "cm-md-mark");
@@ -393,7 +408,7 @@ export function livePreview(doc: DocLike, tree: Tree, selections: readonly Span[
         if (parent === "Link" || parent === "Image") return;
         const address = doc.sliceString(node.from, node.to);
         const href = /^[a-z][a-z0-9+.-]*:/i.test(address) ? address : address.includes("@") && !address.includes("/") ? `mailto:${address}` : `https://${address}`;
-        mark(node.from, node.to, `cm-md-link${isRaw(node.from, node.to) ? "" : " cm-md-live"}`, { "data-href": href });
+        mark(node.from, node.to, `cm-md-link${touches(node.from, node.to) ? "" : " cm-md-live"}`, { "data-href": href });
         return;
       }
       case "Image":
@@ -411,10 +426,10 @@ export function livePreview(doc: DocLike, tree: Tree, selections: readonly Span[
         const missing = !!options.linkExists && parts.target !== "" && !options.linkExists(parts.target);
         const cls = `cm-md-wikilink${embed ? " cm-md-embed" : ""}${missing ? " is-unresolved" : ""}`;
         const attrs = { "data-wikilink": `${parts.target}${parts.heading ? `#${parts.heading}` : ""}` };
-        const rawLine = isRaw(node.from, node.to);
-        if (rawLine || embed) {
+        const revealed = touches(node.from, node.to);
+        if (revealed || embed) {
           mark(node.from, innerFrom, "cm-md-mark");
-          mark(innerFrom, innerTo, `${cls}${rawLine ? "" : " cm-md-live"}`, attrs);
+          mark(innerFrom, innerTo, `${cls}${revealed ? "" : " cm-md-live"}`, attrs);
           mark(innerTo, node.to, "cm-md-mark");
         } else {
           // `[[Note|shown text]]` shows only the text.
@@ -445,7 +460,7 @@ export function livePreview(doc: DocLike, tree: Tree, selections: readonly Span[
 
       case "HorizontalRule": {
         const line = doc.lineAt(node.from);
-        if (isRaw(line.from, line.to)) mark(node.from, node.to, "cm-md-mark");
+        if (lineTouched(line)) mark(node.from, node.to, "cm-md-mark");
         else {
           widget(node.from, node.to, { kind: "rule" });
           lineClass(line.from, "cm-md-hr");
@@ -459,7 +474,7 @@ export function livePreview(doc: DocLike, tree: Tree, selections: readonly Span[
         const first = doc.lineAt(node.from);
         const last = doc.lineAt(node.to);
         const close = marks.length > 1 && marks[marks.length - 1].from > first.to ? marks[marks.length - 1] : null;
-        const rawBlock = isRaw(first.from, last.to);
+        const rawBlock = inRawBlock(first.from, last.to);
         eachLine(node, within, (line) => {
           const fence = line.from === first.from || (close !== null && line.from === last.from);
           lineClass(line.from, `cm-md-codeblock${line.from === first.from ? " is-first" : ""}${line.from === last.from ? " is-last" : ""}${fence ? " is-fence" : ""}`);

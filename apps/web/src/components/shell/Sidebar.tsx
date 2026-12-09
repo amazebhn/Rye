@@ -11,6 +11,7 @@ import {
   MoreVertical,
   NotebookPen,
   Pencil,
+  Pin,
   Trash2,
   MessageCircle,
   Share2,
@@ -21,7 +22,6 @@ import {
   ChevronRight,
   Plus,
   Search,
-  Settings as SettingsIcon,
   Shapes,
   X,
 } from "lucide-react";
@@ -32,35 +32,14 @@ import type { ChatFolder, ChatRecord } from "../../utils/types";
 import { kindClient, kindOf, useAvailableKinds, useCreatableKinds, type ChatKindClient } from "../../chat/kinds";
 import { openAppPath } from "../../utils/routes";
 import { useSidebarNotes, useSidebarNotesMode, type SidebarNote } from "../../utils/sidebarNotes";
-import { useCodeSessionList } from "../../utils/codeApi";
-import { ACTIVITY_LABEL } from "../code/codeFormat";
+import { ChatStatusMarks, WorkingSpinner, useCodeActivityByChat } from "./ChatStatus";
 import { useAgents } from "../../contexts/AgentContext";
 import AgentAvatar from "../agents/AgentAvatar";
 import AgentHoverCard from "../agents/AgentHoverCard";
-import StatusBar from "./StatusBar";
-import EnvPicker from "./EnvPicker";
+import UserMenu from "./UserMenu";
+import CodeMenu from "../code/CodeMenu";
+import { SIDEBAR_PAGES, useUnpinnedPages, type SidebarPage } from "../../utils/sidebarNav";
 import Modal, { ModalCancelButton } from "../shared/Modal";
-
-// Every spinner shares the document timeline's origin as its start time, so all of them rotate in phase.
-// Re-applied on every render: reordering the chat list re-inserts the node, which restarts its CSS animation.
-function WorkingSpinner({ label = "Working" }: { label?: string }) {
-  const ref = useRef<HTMLSpanElement>(null);
-  useLayoutEffect(() => {
-    ref.current?.getAnimations().forEach((animation) => {
-      if (animation.startTime !== 0) animation.startTime = 0;
-    });
-  });
-  return (
-    <span
-      ref={ref}
-      className="sidebar-working"
-      role="img"
-      aria-label={label}
-      title={label === "Working" ? undefined : label}
-      onAnimationStart={(e) => e.currentTarget.getAnimations().forEach((animation) => { animation.startTime = 0; })}
-    />
-  );
-}
 
 const COLLAPSED_FOLDERS_KEY = "rye.collapsed-folders";
 const DRAG_TYPE = "application/x-rye-chat";
@@ -361,9 +340,7 @@ interface Props {
   onMoveChats: (ids: string[], folderId: string | null) => Promise<void>;
   activeChatId: string | undefined;
   runningChatIds: ReadonlySet<string>;
-  envKey: string | undefined;
-  onEnvChange: (key: string) => void;
-  activePanel: "home" | "chat" | "sops" | "memory" | "notes" | "agents" | "settings";
+  activePanel: "home" | "chat" | "sops" | "memory" | "notes" | "tasks" | "agents" | "settings";
   onNewChat: () => void;
   onClose: () => void;
   onSwitch: (chat: ChatRecord) => void;
@@ -378,6 +355,8 @@ interface Props {
   onOpenHome?: () => void;
   onOpenSops: () => void;
   onOpenMemory: () => void;
+  /** Tasks: todos and reminders. */
+  onOpenTasks: () => void;
   /** Notes: the Markdown vault and its editor. */
   onOpenNotes: () => void;
   /** One note (its vault path), from the sidebar's recent notes (Settings → General → Sidebar). */
@@ -404,8 +383,6 @@ export default function Sidebar({
   onMoveChats,
   activeChatId,
   runningChatIds,
-  envKey,
-  onEnvChange,
   activePanel,
   onNewChat,
   onClose,
@@ -417,6 +394,7 @@ export default function Sidebar({
   onOpenHome,
   onOpenSops,
   onOpenMemory,
+  onOpenTasks,
   onOpenNotes,
   onOpenNote,
   activeNotePath = null,
@@ -429,6 +407,19 @@ export default function Sidebar({
 }: Props) {
   // The nav items carry no counts (the user's call), so the sidebar doesn't load SOPs or memories.
   const { agentById } = useAgents();
+  // The pages in the user's order, pinned or under "More" (Settings → General → Sidebar).
+  const unpinned = useUnpinnedPages();
+  const pageOpeners: Record<SidebarPage, { Icon: typeof Home; open: (() => void) | undefined }> = {
+    home: { Icon: Home, open: onOpenHome },
+    notes: { Icon: NotebookPen, open: onOpenNotes },
+    tasks: { Icon: Kanban, open: onOpenTasks },
+    agents: { Icon: Bot, open: onOpenAgents },
+    memory: { Icon: Brain, open: onOpenMemory },
+    sops: { Icon: BookOpen, open: onOpenSops },
+  };
+  const pages = SIDEBAR_PAGES.map((p) => ({ ...p, ...pageOpeners[p.key] }));
+  const pinnedPages = pages.filter((p) => !unpinned.has(p.key));
+  const morePages = pages.filter((p) => unpinned.has(p.key));
   // Recent notes, mixed in with the chats or in a section of their own (Settings → General → Sidebar); off by default.
   const notesMode = useSidebarNotesMode();
   const recentNotes = useSidebarNotes(onOpenNote ? notesMode : "off");
@@ -442,9 +433,8 @@ export default function Sidebar({
   const creatingReady = creatingKind !== null && kinds.some((k) => k.id === creatingKind);
   const CreateDialog = creatingKind && creatingReady ? kindClient(creatingKind)?.NewDialog : undefined;
   const SetupDialog = creatingKind && !creatingReady ? kindClient(creatingKind)?.SetupDialog : undefined;
-  // Code sessions' live state, for the row indicators.
-  const codeSessions = useCodeSessionList();
-  const codeByChat = new Map(codeSessions.map((s) => [s.chatId, s]));
+  // Code sessions' live state, for the row indicators (ChatStatusMarks).
+  const codeActivity = useCodeActivityByChat();
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0 });
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -635,22 +625,23 @@ export default function Sidebar({
     return entry.kind === "chat" ? renderChat(entry.chat) : renderNote(entry.note);
   }
 
-  /** A recent note: its icon, its title; opens it on the Notes page. */
+  /** A recent note: its icon, its file name (as the Notes tree shows it); opens it on the Notes page. */
   function renderNote(note: SidebarNote) {
     const isActive = activePanel === "notes" && activeNotePath === note.path;
+    const path = note.path.replace(/\.md$/i, "");
     return (
       <div
         key={`note:${note.path}`}
         className={`sidebar-item sidebar-note${isActive ? " active" : ""}`}
         onClick={() => onOpenNote?.(note.path)}
-        title={note.path.replace(/\.md$/i, "")}
+        title={note.title !== note.name ? `${path} · ${note.title}` : path}
       >
         <span className="sidebar-kind-icon" aria-hidden="true">
           <NotebookPen size={16} />
         </span>
         <span className="sidebar-item-title">
           <span className="attach-sr-only">Note: </span>
-          {note.title}
+          {note.name}
         </span>
       </div>
     );
@@ -662,12 +653,6 @@ export default function Sidebar({
     // A code chat (when the server has code sessions) shows its kind's icon and its session's state.
     const kind = kindOf(chat);
     const KindIcon = kind !== "chat" && kinds.some((k) => k.id === kind) ? kindClient(kind)?.icon : undefined;
-    const activity = kind === "code" ? codeByChat.get(chat.id)?.activity : undefined;
-    const isRunning = runningChatIds.has(chat.id) || activity === "running";
-    // The agent asked a question or needs an approval and is waiting on the user.
-    const isWaiting = (Boolean(chat.pendingPrompt) && !isRunning) || activity === "needs_approval";
-    const isReady = activity === "ready" && !isActive;
-    const isFailed = activity === "error";
     const menuOpen = openMenuId === chat.id;
     const currentFolderId = chat.folderId && folders.some((f) => f.id === chat.folderId) ? chat.folderId : undefined;
     const chatAgent = chat.agentId ? agentById.get(chat.agentId) : undefined;
@@ -700,25 +685,7 @@ export default function Sidebar({
           {KindIcon && <span className="attach-sr-only">{kindClient(kind)?.label}: </span>}
           {chatAgent ? chatAgent.name : chat.title}
         </span>
-        {(isRunning || chat.unread || isWaiting || isReady || isFailed) && (
-          <span className="sidebar-item-indicators">
-            {isRunning && !isWaiting && <WorkingSpinner label={activity ? ACTIVITY_LABEL.running : "Working"} />}
-            {isWaiting ? (
-              <span
-                className="sidebar-unread sidebar-waiting"
-                role="img"
-                aria-label={activity === "needs_approval" ? ACTIVITY_LABEL.needs_approval : "Waiting for you"}
-                title={activity === "needs_approval" ? ACTIVITY_LABEL.needs_approval : "Waiting for you"}
-              />
-            ) : isFailed ? (
-              <span className="sidebar-unread sidebar-failed" role="img" aria-label={ACTIVITY_LABEL.error} title={ACTIVITY_LABEL.error} />
-            ) : isReady && !isRunning ? (
-              <span className="sidebar-unread sidebar-ready" role="img" aria-label={ACTIVITY_LABEL.ready} title={ACTIVITY_LABEL.ready} />
-            ) : (
-              chat.unread && <span className="sidebar-unread" role="img" aria-label="Unread" />
-            )}
-          </span>
-        )}
+        <ChatStatusMarks chat={chat} running={runningChatIds} codeActivity={codeActivity} isActive={isActive} />
         <div
           className={`sidebar-item-menu${menuOpen ? " open" : ""}`}
           onClick={(e) => e.stopPropagation()}
@@ -889,62 +856,65 @@ export default function Sidebar({
         )}
       </div>
 
-      {/* Quick Access */}
+      {/* The pages, in the user's order; the ones unpinned (Settings → General → Sidebar) are under "More". Settings
+          itself is in the profile menu at the foot. */}
       <div className="sidebar-section">
-
-        <button
-          className={`sidebar-nav-item${activePanel === "home" ? " active" : ""}`}
-          onClick={onOpenHome}
-          disabled={!onOpenHome}
-        >
-          <Home size={13} />
-          <span>Home</span>
-        </button>
-
-        <button
-          className={`sidebar-nav-item${activePanel === "agents" ? " active" : ""}`}
-          onClick={onOpenAgents}
-        >
-          <Bot size={13} />
-          <span>Agents</span>
-        </button>
-
-        <button className="sidebar-nav-item" disabled title="Coming soon">
-          <Kanban size={13} />
-          <span>Tasks</span>
-        </button>
-
-        <button
-          className={`sidebar-nav-item${activePanel === "sops" ? " active" : ""}`}
-          onClick={onOpenSops}
-        >
-          <BookOpen size={13} />
-          <span>SOPs</span>
-        </button>
-
-        <button
-          className={`sidebar-nav-item${activePanel === "memory" ? " active" : ""}`}
-          onClick={onOpenMemory}
-        >
-          <Brain size={13} />
-          <span>Memory</span>
-        </button>
-
-        <button
-          className={`sidebar-nav-item${activePanel === "notes" ? " active" : ""}`}
-          onClick={onOpenNotes}
-        >
-          <NotebookPen size={13} />
-          <span>Notes</span>
-        </button>
-
-        <button
-          className={`sidebar-nav-item${activePanel === "settings" ? " active" : ""}`}
-          onClick={onOpenSettings}
-        >
-          <SettingsIcon size={13} />
-          <span>Settings</span>
-        </button>
+        {pinnedPages.map((page) => (
+          <button
+            key={page.key}
+            type="button"
+            className={`sidebar-nav-item${activePanel === page.key ? " active" : ""}`}
+            onClick={page.open}
+            disabled={!page.open}
+          >
+            <page.Icon size={13} />
+            <span>{page.name}</span>
+          </button>
+        ))}
+        {morePages.length > 0 && (
+          <CodeMenu
+            label="More pages"
+            title="More pages"
+            align="left"
+            rootClassName="sidebar-more"
+            triggerClassName={`sidebar-nav-item${morePages.some((p) => p.key === activePanel) ? " active" : ""}`}
+            trigger={
+              <>
+                <MoreHorizontal size={13} />
+                <span>More</span>
+              </>
+            }
+          >
+            {(close) => (
+              <>
+                {morePages.map((page) => (
+                  <button
+                    key={page.key}
+                    type="button"
+                    role="menuitem"
+                    className={`sidebar-dropdown-item${activePanel === page.key ? " is-current" : ""}`}
+                    aria-current={activePanel === page.key ? "page" : undefined}
+                    disabled={!page.open}
+                    onClick={() => { close(); page.open?.(); }}
+                  >
+                    <page.Icon size={15} aria-hidden="true" />
+                    <span>{page.name}</span>
+                  </button>
+                ))}
+                <div className="sidebar-user-sep" role="separator" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="sidebar-dropdown-item"
+                  onClick={() => { close(); onOpenSettings(); }}
+                >
+                  <Pin size={15} aria-hidden="true" />
+                  <span>Choose what's pinned…</span>
+                </button>
+              </>
+            )}
+          </CodeMenu>
+        )}
       </div>
 
       {/* Recent notes in a section of their own (Settings → General → Sidebar → Separate section): the latest few,
@@ -1097,9 +1067,10 @@ export default function Sidebar({
         </div>
       </div>
 
+      {/* Who you are (opening the theme and Settings). The environment and its connections are the chat's, so they
+          are in the chat header (EnvStatus). */}
       <div className="sidebar-footer">
-        <EnvPicker value={envKey} onChange={onEnvChange} />
-        <StatusBar />
+        <UserMenu active={activePanel === "settings"} onOpenSettings={onOpenSettings} />
       </div>
 
       {renamingId && (

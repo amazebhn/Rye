@@ -3,7 +3,7 @@ import { useEffect, useRef } from "react";
 // Cross-tab sync: tabs announce server-side changes over a BroadcastChannel and
 // refetch on focus, so other tabs stay current without a reload.
 
-export type SyncTopic = "chats" | "sops" | "skills" | "memory" | "agents" | "env" | "settings" | "profile" | "usage" | "artifacts" | "code" | "notes" | "tasks";
+export type SyncTopic = "chats" | "sops" | "skills" | "memory" | "agents" | "env" | "settings" | "profile" | "usage" | "artifacts" | "code" | "notes" | "tasks" | "pii";
 
 export type SyncMessage =
   | { kind: "changed"; topic: SyncTopic }
@@ -71,6 +71,8 @@ const MUTATION_TOPICS: [RegExp, SyncTopic][] = [
   [/^\/notes\//, "notes"],
   // Not /tasks/parse: it only reads a line (the quick-add preview, on every keystroke) and changes nothing.
   [/^\/tasks\/(?!parse$)/, "tasks"],
+  // PII mode: its settings and a chat's switch.
+  [/^\/pii\//, "pii"],
 ];
 
 /** Announces every successful API mutation, so each call site doesn't have to. */

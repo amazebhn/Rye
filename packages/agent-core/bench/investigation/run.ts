@@ -16,7 +16,12 @@
  *   memory  definitions given once (one as a correction mid-chat), then only named in later fresh chats
  *   hard    ~100 tables over six databases, decoys and traps a strong model can fall into (cents, soft
  *           deletes, unix times, repeated shipments, a stale summary table, a filtered reporting copy)
+ *   pii     the shop with customers' names, emails and phones; questions name a customer by email or phone or
+ *           answer with one (for PII mode: values go out masked and must come back real, in SQL and in the reply)
  * --questions picks by number within each tier.
+ *
+ * A mode with "+pii" (--modes map,map+pii) runs with PII mode on by default for every chat, its key in a file in
+ * the throwaway data dir (never the Keychain); the report adds what it masked, caught late and saw invented.
  *
  * --snapshot copies src/ before starting, so edits made while a long run is going
  * don't change the code it measures.
@@ -35,7 +40,7 @@ import { Database } from "bun:sqlite";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { buildHard, buildShop, expectedAnswers, isCorrect, TIERS, type Expected, type Question, type Tier } from "./fixture.js";
+import { buildHard, buildPii, buildShop, expectedAnswers, isCorrect, TIERS, type Expected, type Question, type Tier } from "./fixture.js";
 
 const AGENT_CORE = resolve(import.meta.dir, "../..");
 const REAL_CONFIG_DIR = process.env.RYE_CONFIG_DIR ?? join(homedir(), ".config", "rye");
@@ -64,11 +69,13 @@ function parseArgs(argv: string[]) {
     const a = argv[i];
     const next = () => argv[++i] ?? "";
     // off: neither; log: the investigation log only ("on" is its old name); map: the log and the knowledge map.
-    if (a === "--modes") opt.modes = next().split(",").map((s) => (s.trim() === "on" ? "log" : s.trim())).filter((m) => m === "off" || m === "log" || m === "map");
+    // Any of them with "+pii" (map+pii): the same, with PII mode on by default for every chat.
+    if (a === "--modes") opt.modes = next().split(",").map((s) => (s.trim() === "on" ? "log" : s.trim())).filter((m) => /^(off|log|map)(\+pii)?$/.test(m));
     else if (a === "--runs") opt.runs = Math.max(1, Number(next()) || 1);
     else if (a === "--tier" || a === "--tiers") {
       const spec = next();
-      opt.tiers = (spec === "all" ? Object.keys(TIERS) : spec.split(",").map((s) => s.trim())).filter((t): t is Tier => t in TIERS);
+      // "all" is the three investigation tiers, as it always was (comparable with earlier reports); pii is asked for by name.
+      opt.tiers = (spec === "all" ? ["basic", "memory", "hard"] : spec.split(",").map((s) => s.trim())).filter((t): t is Tier => t in TIERS);
     } else if (a === "--questions") {
       const picked = new Set<number>();
       for (const part of next().split(",")) {
@@ -87,8 +94,8 @@ function parseArgs(argv: string[]) {
       process.exit(0);
     } else throw new Error(`Unknown option ${a}`);
   }
-  if (opt.modes.length === 0) throw new Error("--modes takes off, log and/or map");
-  if (opt.tiers.length === 0) throw new Error("--tier takes basic, memory, hard or all");
+  if (opt.modes.length === 0) throw new Error("--modes takes off, log and/or map, each optionally with +pii");
+  if (opt.tiers.length === 0) throw new Error("--tier takes basic, memory, hard, pii or all");
   return opt;
 }
 
@@ -120,11 +127,16 @@ const DESCRIPTIONS: Record<Tier, string> = {
   hard:
     "The company's data: the shop (orders, items, customers, returns) and the billing, warehouse, reporting and ops databases next to it. " +
     "Engine: SQLite (write SQLite SQL: no ::casts; other databases are reached as <database>.<table>).",
+  pii: "The shop's orders, items, customers (with their contact details) and returns. Engine: SQLite (write SQLite SQL: no ::casts, dates are 'YYYY-MM-DD HH:MM:SS' text).",
 };
 
+/** A mode without its "+pii": what decides the investigation log and the knowledge map. */
+const baseMode = (mode: string) => mode.replace(/\+pii$/, "");
+const piiOn = (mode: string) => mode.endsWith("+pii");
+
 function benchConfig(mode: string, decision: boolean, tier: Tier): string {
-  const logOn = mode === "log" || mode === "map";
-  const mapOn = mode === "map";
+  const logOn = baseMode(mode) === "log" || baseMode(mode) === "map";
+  const mapOn = baseMode(mode) === "map";
   let base: Toml = {};
   const file = join(REAL_CONFIG_DIR, "config.toml");
   if (existsSync(file)) base = Bun.TOML.parse(readFileSync(file, "utf8")) as Toml;
@@ -175,13 +187,13 @@ export function runsFromLog(text: string): ModeRun[] {
   const groups = new Map<string, ModeRun>();
   const num = (s: string) => (s.endsWith("k") ? Number(s.slice(0, -1)) * 1000 : Number(s.replace(/,/g, "")));
   for (const line of text.split("\n")) {
-    const shown = line.match(/^\s*\[(\w+) (\w+)#(\d+)\] map shown (\d+)/);
+    const shown = line.match(/^\s*\[(\w+) ([\w+]+)#(\d+)\] map shown (\d+)/);
     if (shown) {
       const g = groups.get(`${shown[1]}|${shown[2]}|${shown[3]}`);
       if (g) g.mapShown = Number(shown[4]);
       continue;
     }
-    const m = line.match(/^\s*\[(\w+) (\w+)#(\d+)\] ([✓✗]) (\S+)\s+([\d.]+)s\s+([\d.,k]+) in\s+([\d.,k]+) out\s+(\d+) calls\s*(.*)$/);
+    const m = line.match(/^\s*\[(\w+) ([\w+]+)#(\d+)\] ([✓✗]) (\S+)\s+([\d.]+)s\s+([\d.,k]+) in\s+([\d.,k]+) out\s+(\d+) calls\s*(.*)$/);
     if (!m || !(m[1] in TIERS)) continue;
     const [, tier, mode, run, mark, id, sec, inTok, outTok, calls, rest] = m;
     const key = `${tier}|${mode}|${run}`;
@@ -235,13 +247,17 @@ async function startServer(fixtureDir: string, mode: string, decision: boolean, 
   writeFileSync(join(configDir, "config.toml"), benchConfig(mode, decision, tier));
   if (existsSync(join(REAL_CONFIG_DIR, ".env"))) copyFileSync(join(REAL_CONFIG_DIR, ".env"), join(configDir, ".env"));
   if (existsSync(join(REAL_DATA_DIR, "model-settings.json"))) copyFileSync(join(REAL_DATA_DIR, "model-settings.json"), join(dataDir, "model-settings.json"));
+  // PII mode is on by default in Rye; the benchmark says which it measures. With "+pii" every chat of this server is in
+  // it, without it none is (written off, so reports stay comparable with runs from before it was on by default).
+  writeFileSync(join(dataDir, "pii-settings.json"), JSON.stringify({ defaults: { default: piiOn(mode) } }));
   const logFile = join(root, "server.log");
   // A few tries, each on new ports: another program can still take a port between picking it and binding it.
   for (let attempt = 1; attempt <= 3; attempt++) {
     const [port, other] = freePorts(2);
     const proc = spawn(["bun", "src/server.ts"], {
       cwd: serverCwd,
-      env: { ...process.env, RYE_CONFIG_DIR: configDir, RYE_DATA_DIR: dataDir, RYE_PORT: String(port), PORT: String(other), RYE_BENCH_SQL_FIXTURE: fixtureDir },
+      // The PII vault's key goes in a file in the throwaway data dir, never the Keychain.
+      env: { ...process.env, RYE_CONFIG_DIR: configDir, RYE_DATA_DIR: dataDir, RYE_PORT: String(port), PORT: String(other), RYE_BENCH_SQL_FIXTURE: fixtureDir, RYE_PII_KEYCHAIN: "0" },
       stdout: Bun.file(logFile),
       stderr: Bun.file(join(root, "server.err.log")),
     });
@@ -285,6 +301,10 @@ interface Outcome {
   /** closed: the stream ended without `done` or `error`, which Rye should never do (a bug worth chasing). */
   ended: "done" | "error" | "prompt" | "timeout" | "paused" | "closed";
   error?: string;
+  /** The decision model couldn't pick the tool groups (the `tool_pick` event): keywords did. */
+  toolPickFallback?: string;
+  /** In PII mode, from each run's `pii` event: values masked (summed over runs), late catches, tokens the model invented. */
+  pii?: { masked: number; late: number; invented: number };
 }
 
 async function ask(server: Server, q: Question, expected: Expected, model: string): Promise<Outcome> {
@@ -366,6 +386,17 @@ async function ask(server: Server, q: Question, expected: Expected, model: strin
               o.ended = "error";
               o.error = String(ev.error ?? "");
               break;
+            case "tool_pick":
+              o.toolPickFallback ??= String(ev.content ?? "unknown");
+              break;
+            case "pii": {
+              const stats = ev.pii as { masked?: Record<string, number>; lateCatches?: number; invented?: string[] } | undefined;
+              const p = (o.pii ??= { masked: 0, late: 0, invented: 0 });
+              p.masked += Object.values(stats?.masked ?? {}).reduce((a, b) => a + b, 0);
+              p.late += stats?.lateCatches ?? 0;
+              p.invented += stats?.invented?.length ?? 0;
+              break;
+            }
           }
         }
       }
@@ -408,6 +439,12 @@ interface ModeRun {
   outcomes: Outcome[];
   /** Items the knowledge map put in front of the agent (its exposure log), when the map was on. */
   mapShown: number | null;
+  /**
+   * Chats in which the decision model couldn't pick tool groups (Ollama stopped or loading, a timeout): each fell back
+   * to keywords and usually cost a `load_tools_tool` round, so a group with any is not comparable with one without
+   * (an afternoon with Ollama stopped once looked like PII mode costing 28% more tokens). From the `tool_pick` events.
+   */
+  pickerFailed?: number;
 }
 
 /** How many knowledge-map items the run showed the agent, read from its relations.db. */
@@ -446,16 +483,22 @@ function summarise(outcomes: Outcome[]) {
     totalMs: sum(outcomes.map((o) => o.ms)),
     medianMs: median(outcomes.map((o) => o.ms)),
     costUsd: outcomes.some((o) => o.costUsd !== null) ? sum(outcomes.map((o) => o.costUsd ?? 0)) : null,
+    pii: outcomes.some((o) => o.pii)
+      ? { masked: sum(outcomes.map((o) => o.pii?.masked ?? 0)), late: sum(outcomes.map((o) => o.pii?.late ?? 0)), invented: sum(outcomes.map((o) => o.pii?.invented ?? 0)) }
+      : null,
   };
 }
+
+/** "37 · 0 · 1": values masked, late catches, invented tokens; "—" outside PII mode. */
+const piiCell = (p: { masked: number; late: number; invented: number } | null) => (p ? `${p.masked} · ${p.late} · ${p.invented}` : "—");
 
 const mean = (xs: number[]) => (xs.length === 0 ? 0 : sum(xs) / xs.length);
 
 /** One row per tier and mode, averaged over its runs (with the spread of "correct" when there are several). */
 function meansTable(runs: ModeRun[]): string[] {
   const rows: string[] = [
-    "| Tier | Mode | Runs | Correct (mean) | Correct (range) | Input tokens | Output tokens | Model calls | Tool calls | SQL | History | Map shown | Paused | Time (total) |",
-    "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    "| Tier | Mode | Runs | Correct (mean) | Correct (range) | Input tokens | Output tokens | Model calls | Tool calls | SQL | History | Map shown | Paused | Time (total) | PII masked · late · invented |",
+    "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
   ];
   const keys = [...new Set(runs.map((r) => `${r.tier}|${r.mode}`))];
   for (const key of keys) {
@@ -464,7 +507,11 @@ function meansTable(runs: ModeRun[]): string[] {
     const correct = s.map((x) => x.correct);
     const shown = group.map((r) => r.mapShown).filter((n): n is number => n !== null);
     rows.push(
-      `| ${group[0].tier} | ${group[0].mode} | ${group.length} | ${mean(correct).toFixed(1)}/${s[0].questions} | ${Math.min(...correct)}–${Math.max(...correct)} | ${k(Math.round(mean(s.map((x) => x.inputTokens))))} | ${k(Math.round(mean(s.map((x) => x.outputTokens))))} | ${mean(s.map((x) => x.llmCalls)).toFixed(1)} | ${mean(s.map((x) => x.toolCalls)).toFixed(1)} | ${mean(s.map((x) => x.sqlCalls)).toFixed(1)} | ${mean(s.map((x) => x.historyCalls)).toFixed(1)} | ${shown.length ? mean(shown).toFixed(0) : "—"} | ${mean(s.map((x) => x.pauses)).toFixed(1)} | ${secs(mean(s.map((x) => x.totalMs)))} |`,
+      `| ${group[0].tier} | ${group[0].mode} | ${group.length} | ${mean(correct).toFixed(1)}/${s[0].questions} | ${Math.min(...correct)}–${Math.max(...correct)} | ${k(Math.round(mean(s.map((x) => x.inputTokens))))} | ${k(Math.round(mean(s.map((x) => x.outputTokens))))} | ${mean(s.map((x) => x.llmCalls)).toFixed(1)} | ${mean(s.map((x) => x.toolCalls)).toFixed(1)} | ${mean(s.map((x) => x.sqlCalls)).toFixed(1)} | ${mean(s.map((x) => x.historyCalls)).toFixed(1)} | ${shown.length ? mean(shown).toFixed(0) : "—"} | ${mean(s.map((x) => x.pauses)).toFixed(1)} | ${secs(mean(s.map((x) => x.totalMs)))} | ${
+        s[0].pii
+          ? piiCell({ masked: Math.round(mean(s.map((x) => x.pii?.masked ?? 0))), late: Math.round(mean(s.map((x) => x.pii?.late ?? 0))), invented: Math.round(mean(s.map((x) => x.pii?.invented ?? 0))) })
+          : "—"
+      } |`,
     );
   }
   return rows;
@@ -480,6 +527,9 @@ function markdown(runs: ModeRun[], meta: Record<string, unknown>): string {
     "",
     ...meansTable(runs),
     "",
+    ...runs
+      .filter((r) => (r.pickerFailed ?? 0) > 0)
+      .map((r) => `> ⚠ ${r.tier} ${r.mode}#${r.run}: the decision model failed to pick tool groups in ${r.pickerFailed} of ${r.outcomes.length} chats (Ollama stopped or slow), so those fell back to keywords and usually spent a load_tools round. Not comparable with runs where it worked.\n`),
     "## Every run",
     "",
     "| Tier | Mode | Run | Correct | Input tokens | Output tokens | Model calls | Tool calls | SQL | History | Map shown | Time (total) | Time (median) | Cost |",
@@ -503,7 +553,7 @@ function markdown(runs: ModeRun[], meta: Record<string, unknown>): string {
       const cells = tr.map((r) => {
         const o = r.outcomes.find((x) => x.question === id);
         if (!o) return "";
-        return `${o.correct ? "✓" : "✗"} ${secs(o.ms)} · ${k(o.inputTokens)} in · ${o.toolCalls} tools${o.pauses ? ` · paused ${o.pauses}×` : ""}${o.ended === "done" ? "" : ` · ${o.ended}`}`;
+        return `${o.correct ? "✓" : "✗"} ${secs(o.ms)} · ${k(o.inputTokens)} in · ${o.toolCalls} tools${o.pauses ? ` · paused ${o.pauses}×` : ""}${o.ended === "done" ? "" : ` · ${o.ended}`}${o.pii ? ` · pii ${piiCell(o.pii)}` : ""}`;
       });
       // Groups rebuilt from a console log don't carry the expected answer; take it from one that does.
       const exp = tr.flatMap((r) => r.outcomes).find((x) => x.question === id && Number.isFinite(x.expected.value))?.expected;
@@ -526,13 +576,15 @@ async function main() {
   const snapshot = opt.snapshot ? snapshotAgentCore() : null;
   if (snapshot) serverCwd = snapshot;
   const fixtureRoot = mkdtempSync(join(tmpdir(), "rye-bench-shop-"));
-  // The basic and memory tiers see only the shop; the hard tier gets its own copy with the other databases.
+  // The basic and memory tiers see only the shop; the hard tier gets its own copy with the other databases, and
+  // the pii tier one whose customers have names, emails and phones.
   const fixtureDirs = {} as Record<Tier, string>;
   for (const tier of opt.tiers) {
-    const dir = join(fixtureRoot, tier === "hard" ? "hard" : "shop");
+    const dir = join(fixtureRoot, tier === "hard" || tier === "pii" ? tier : "shop");
     if (!existsSync(dir)) {
       buildShop(dir);
       if (tier === "hard") buildHard(dir);
+      if (tier === "pii") buildPii(dir);
     }
     fixtureDirs[tier] = dir;
   }
@@ -590,7 +642,7 @@ async function main() {
             const o = await ask(server, q, expected.get(tier)!.get(q.id)!, opt.model);
             outcomes.push(o);
             const used = Object.entries(o.tools).map(([t, c]) => `${t.replace(/_tool$/, "")}×${c}`).join(" ");
-            console.log(`  [${tier} ${mode}#${run}] ${o.correct ? "✓" : "✗"} ${q.id.padEnd(28)} ${secs(o.ms).padStart(7)}  ${k(o.inputTokens).padStart(6)} in ${k(o.outputTokens).padStart(5)} out  ${o.llmCalls} calls  ${used}${o.pauses ? ` [paused ${o.pauses}×]` : ""}${o.ended === "done" ? "" : `  (${o.ended}${o.error ? `: ${o.error.slice(0, 120)}` : ""})`}`);
+            console.log(`  [${tier} ${mode}#${run}] ${o.correct ? "✓" : "✗"} ${q.id.padEnd(28)} ${secs(o.ms).padStart(7)}  ${k(o.inputTokens).padStart(6)} in ${k(o.outputTokens).padStart(5)} out  ${o.llmCalls} calls  ${used}${o.pauses ? ` [paused ${o.pauses}×]` : ""}${o.ended === "done" ? "" : `  (${o.ended}${o.error ? `: ${o.error.slice(0, 120)}` : ""})`}${o.pii ? `  {pii ${piiCell(o.pii)}}` : ""}`);
           }
           server.proc.kill();
           await server.proc.exited;
@@ -602,8 +654,10 @@ async function main() {
             console.log(`  [${tier} ${mode}#${run}] kept the server's logs: ${base}-${tier}-${mode}-${run}-server.log`);
           }
           const mapShown = mapExposures(server);
-          runs.push({ tier, mode, run, outcomes, mapShown });
+          const pickerFailed = outcomes.filter((o) => o.toolPickFallback).length;
+          runs.push({ tier, mode, run, outcomes, mapShown, pickerFailed });
           if (mapShown !== null) console.log(`  [${tier} ${mode}#${run}] map shown ${mapShown}`);
+          if (pickerFailed > 0) console.log(`  [${tier} ${mode}#${run}] ⚠ the decision model failed to pick tools in ${pickerFailed} chat(s) (is Ollama running?); not comparable with groups where it worked`);
           if (opt.keep) console.log(`  kept: ${server.dirs.join(", ")}`);
           save();
         }

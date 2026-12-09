@@ -1,4 +1,4 @@
-import type { ChatKind, PendingPrompt } from "@rye/shared";
+import type { ChatKind, PendingPrompt, PiiTurnStats } from "@rye/shared";
 import type { AttachmentRef, ContextRef } from "./attachments";
 
 export interface StarterPrompt {
@@ -92,6 +92,10 @@ export interface MessageMeta {
   unpricedCalls?: number; // model calls with no pricing entry, so costUsd undercounts
   status?: "done" | "stopped" | "error";
   error?: string; // why the run failed, when status is "error"
+  /** PII mode: what was masked for this reply (the `pii` event); absent for a reply written outside PII mode. */
+  pii?: PiiTurnStats;
+  /** The tools were picked by keyword because the decision model couldn't be asked, and why (the `tool_pick` event). */
+  toolPick?: string;
 }
 
 export interface ArtifactVersion {
@@ -155,12 +159,14 @@ export interface ChatRecord {
 
 /**
  * What to PUT for a chat. A partial chat is saved without a `messages` key, which the server
- * reads as "update the details, keep the messages you have". So is a code chat, always: its
- * messages are written by the server (the run is detached from any tab), never by a client.
+ * reads as "update the details, keep the messages you have". So is a chat of another kind (a code
+ * session, a background run), always: its messages are written by the server (the run is detached
+ * from any tab), never by a client.
  */
 export function chatSaveBody(chat: ChatRecord): Omit<ChatRecord, "partial" | "messageCount" | "messages"> & { messages?: RenderMessage[] } {
   const { partial, messageCount: _count, messages, ...details } = chat;
-  return partial || chat.kind === "code" ? details : { ...details, messages };
+  // Any chat of another kind: a code session's, and a background run's (a task given to an agent).
+  return partial || (chat.kind !== undefined && chat.kind !== "chat") ? details : { ...details, messages };
 }
 
 export interface AgentAvatar {

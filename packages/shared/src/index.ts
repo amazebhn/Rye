@@ -3,6 +3,7 @@
  */
 
 import type { CodeSessionStatus } from "./code";
+import type { PiiTurnStats } from "./pii";
 
 export * from "./code";
 export * from "./voice";
@@ -10,6 +11,8 @@ export * from "./voice-stream";
 export * from "./ui";
 export * from "./notes";
 export * from "./tasks";
+export * from "./run-messages";
+export * from "./pii";
 
 export interface ChatMessage {
   role: "user" | "assistant" | "tool";
@@ -80,8 +83,12 @@ export type AgentRouting = "chat" | "tag" | "auto" | "continue" | "handoff" | "f
 
 export type SSEEvent = {
   // `tool_pending` (name only): the model began writing a call; the `tool_start` for it follows with the arguments.
-  type: "session" | "agent" | "agent_turn_start" | "token" | "iter_start" | "tool_pending" | "tool_start" | "tool_result" | "subagent" | "goal" | "usage" | "done" | "pause" | "prompt" | "iter_summary" | "error" | "sop_draft" | "env_changed" | "code_status";
+  type: "session" | "agent" | "agent_turn_start" | "token" | "iter_start" | "tool_pending" | "tool_start" | "tool_result" | "subagent" | "goal" | "usage" | "done" | "pause" | "prompt" | "iter_summary" | "error" | "sop_draft" | "env_changed" | "code_status" | "pii" | "tool_pick";
+  // On `tool_pick` (before the turn's first step): `content` says why the decision model didn't pick the tool groups
+  // and keywords did (Ollama stopped or still loading); the reply's details show it.
   session_id?: string;
+  /** On `pii` (sent before a run's `done` or `error` while the chat is in PII mode): what was masked for this reply. */
+  pii?: PiiTurnStats;
   /** Code sessions: the event's sequence number in the session's event log (also the SSE frame's `id:`). */
   seq?: number;
   /** Code sessions: when the event was logged (epoch ms), so a view opened later shows real durations. */

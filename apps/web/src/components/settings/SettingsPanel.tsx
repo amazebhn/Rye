@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { BarChart3, Blocks, Bot, Cpu, Plug, Plus, RotateCcw, ScanSearch, Settings2, SlidersHorizontal, SquareCode, UserRound, Wrench, Zap, type LucideIcon } from "lucide-react";
+import { BarChart3, Blocks, Bot, Cpu, Plug, Plus, RotateCcw, ScanSearch, Settings2, ShieldCheck, SlidersHorizontal, SquareCode, UserRound, Wrench, Zap, type LucideIcon } from "lucide-react";
 import CodeSettingsSection from "../code/CodeSettingsSection";
 import { CodeSetupSection } from "../code/CodeSetup";
 import { useCodeAvailable, useCodeSetup } from "../../utils/codeApi";
@@ -19,11 +19,13 @@ import VoiceSetting from "./VoiceSetting";
 import DictationSetting from "./DictationSetting";
 import ShortcutsSetting from "./ShortcutsSetting";
 import ProfileSettings from "./ProfileSettings";
+import PrivacySection from "./PrivacySection";
 import CompanionSetting from "./CompanionSetting";
 import SidebarSetting from "./SidebarSetting";
 import type { SettingsPageKey } from "../../utils/routes";
 import ToolsSection, { type ToolFocus } from "./ToolsSection";
 import SidebarButton from "../shell/SidebarButton";
+import { SuggestionRow, shortModelName, type ModelSuggestions } from "./ModelSuggestion";
 
 // Lazy so recharts only loads when the Usage page is opened.
 const UsageSection = React.lazy(() => import("./UsageSection"));
@@ -56,6 +58,8 @@ interface ModelSettings {
   tiers: Record<Tier, TierInfo>;
   tasks: Record<Task, Tier>;
   decision: DecisionInfo;
+  /** Installed Ollama models that fit what isn't set up yet (absent from an older server). */
+  suggestions?: ModelSuggestions;
   settings_file: string;
   config_file: string;
 }
@@ -122,6 +126,7 @@ const ALL_PAGES: { key: SettingsTab; name: string; icon: LucideIcon; soon?: bool
   { key: "skills", name: "Skills", icon: Zap },
   { key: "mcp", name: "MCP servers", icon: Plug },
   { key: "tools", name: "Tools", icon: Wrench },
+  { key: "privacy", name: "Privacy", icon: ShieldCheck },
   { key: "code", name: "Code", icon: SquareCode },
   { key: "usage", name: "Usage", icon: BarChart3 },
   { key: "integrations", name: "Integrations", icon: Blocks, soon: true },
@@ -261,6 +266,10 @@ function SettingsPage({
     case "integrations":
       return (
         <div className="settings-body settings-body--wide"><IntegrationsSection /></div>
+      );
+    case "privacy":
+      return (
+        <div className="settings-body"><PrivacySection onStatus={onStatus} /></div>
       );
     case "profile":
       return (
@@ -458,6 +467,7 @@ function ModelsPage({ onStatus }: { onStatus: (status: SaveStatus) => void }) {
             <DecisionSection
               decision={data.decision}
               available={data.available}
+              suggestion={data.suggestions?.decision}
               onChange={(patch) => void save("PUT", { decision: patch })}
             />
 
@@ -480,10 +490,13 @@ function ModelsPage({ onStatus }: { onStatus: (status: SaveStatus) => void }) {
 function DecisionSection({
   decision,
   available,
+  suggestion,
   onChange,
 }: {
   decision: DecisionInfo;
   available: string[];
+  /** A decision model installed in Ollama, offered while the decision model is off. */
+  suggestion?: ModelSuggestions["decision"];
   onChange: (patch: { provider?: DecisionProvider; model?: string | null }) => void;
 }) {
   const chatModel = decision.clef_models.includes(decision.model) || decision.ollama_models.includes(decision.model) ? "" : decision.model;
@@ -517,6 +530,15 @@ function DecisionSection({
             </select>
           </div>
         </div>
+
+        {decision.provider === "off" && suggestion && (
+          <SuggestionRow
+            title={`Suggested: ${shortModelName(suggestion.model)}`}
+            why={suggestion.why}
+            action={`Use ${shortModelName(suggestion.model)}`}
+            onUse={() => onChange({ provider: "ollama", model: suggestion.model })}
+          />
+        )}
 
         {decision.provider === "ollama" && (
           <div className="settings-task">

@@ -1,7 +1,7 @@
 /* ```ui blocks in replies (components/chat/UiBlock.tsx): a bento of tiles as one block split by hairline rules (a
    1px gap over the border colour), no gaps, fills or shadows. Three across, two on a narrow reply (a container
    query, so an open sidebar or panel counts), where a tile spanning 2 or more takes the whole row. Status colour
-   only on deltas, the last bars, a route's end point and a caveat's first words. */
+   only on deltas, the last bars, a route's end point, a toned timeline event's dot and a caveat's first words. */
 /* Tiles are data, like charts: the UI font (replies are set in the reading font) with tabular figures. */
 .ui-block { margin: 12px 0; container: ui-block / inline-size; font-family: var(--font-ui); }
 .ui-bento {
@@ -87,6 +87,67 @@
 }
 .ui-step-dot { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--main-fg-faint); background: var(--main-bg); transform: translateY(1px); position: relative; }
 .is-done > .ui-step-dot { background: var(--color-success); border-color: var(--color-success); }
+
+/* Dated events: the when in a fixed muted column, a hairline rail through small solid dots, then the event. Not
+   milestones: no done or hollow state, and a dot takes a colour only when the event has a tone. */
+.ui-timeline {
+  --ui-tl-when: 68px;
+  --ui-tl-dot: 7px;
+  --ui-tl-gap: 10px;
+  --ui-tl-line: 20px;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+/* Specific enough to beat the reply's own list rules (`.md-body ol`, `.md-body li`: an indent and item margins). */
+/* The reply's own list rules (.md-body ol/li: indent, item margins) outrank a bare class, so both lists are reset here. */
+.ui-block .ui-timeline,
+.ui-block .ui-steps { margin: 4px 0 0; padding: 0; }
+.ui-block .ui-timeline li,
+.ui-block .ui-steps li { margin: 0; padding: 0; }
+.ui-timeline li {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--ui-tl-when) var(--ui-tl-dot) minmax(0, 1fr);
+  column-gap: var(--ui-tl-gap);
+  align-items: start;
+  font-size: 13px;
+  line-height: var(--ui-tl-line);
+}
+/* The rail runs from this dot's centre to the next one's, under the dots. */
+.ui-timeline li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: calc(var(--ui-tl-when) + var(--ui-tl-gap) + (var(--ui-tl-dot) - 1px) / 2);
+  top: calc(var(--ui-tl-line) / 2);
+  bottom: calc(-8px - var(--ui-tl-line) / 2);
+  width: 1px;
+  background: var(--main-border);
+}
+/* Without a title the first event sits beside "Ask about this". */
+.ui-timeline:first-child > li:first-child { padding-right: 22px; }
+.ui-timeline-when {
+  font-size: 12px;
+  color: var(--main-fg-muted);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.ui-timeline-dot {
+  position: relative;
+  width: var(--ui-tl-dot);
+  height: var(--ui-tl-dot);
+  margin-top: calc((var(--ui-tl-line) - var(--ui-tl-dot)) / 2);
+  border-radius: 50%;
+  background: var(--main-fg-faint);
+  /* A ring of the tile's background parts the rail round each dot. */
+  outline: 2px solid var(--main-bg);
+}
+.ui-timeline-dot.is-toned { background: var(--ui-status); }
+.ui-timeline-dot.is-toned.is-neutral { background: var(--main-accent); }
+.ui-timeline-body { display: flex; flex-direction: column; min-width: 0; }
+.ui-timeline-label { color: var(--main-fg); }
+.ui-timeline-detail { font-size: 12px; line-height: 18px; color: var(--main-fg-muted); }
 
 /* A small table: ruled rows, numbers right-aligned. */
 .ui-table-wrap { overflow-x: auto; margin-top: 2px; }

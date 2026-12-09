@@ -349,11 +349,16 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
           else target = p.left + treat.offset - (x < p.left + treat.offset ? 1 : -1) * mouthPx;
         }
         const left = target - x;
-        if (Math.abs(left) > 1.5) faceRight = left > 0;
+        // Its steps lag its speed, so it can carry a little past where it meant to stop. Turning back for a few pixels
+        // was a walk in an arc, outward, and at the end of the perch it stepped against the edge, overshot again and
+        // turned again (the user saw it "stuck trying to walk off" by the sidebar): a small overshoot is arriving.
+        const heading = Math.cos(pose.yaw) > 0;
+        const overshot = pose.walk > 0.1 && Math.abs(left) < 10 && (left > 0) !== heading && !treat;
+        if (Math.abs(left) > 1.5 && !overshot) faceRight = left > 0;
         yawTarget = facing(faceRight, animal.walkYaw);
         if (mode.kind !== "walk") {
           // The treat went: it stays where it is.
-        } else if (Math.abs(left) < 1.5) {
+        } else if (Math.abs(left) < 1.5 || overshot) {
           if (treat) {
             faceRight = p.left + treat.offset > x;
             mode = { kind: "eat", treat, biteAt: 0, bites: 0 };
@@ -363,9 +368,12 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
           // setting off again), and its steps shorten as it arrives. A quicker pace is mostly quicker steps and a
           // little longer ones. Its strides shorten too while it is coming round, when its feet have the turn to
           // step as well.
-          travelling = true;
+          // At an end of its perch, facing out over it, it doesn't walk the arc (that would step it off the edge):
+          // it turns where it stands.
+          const atEdge = (x <= p.left + 1 && !heading) || (x >= p.right - 1 && heading);
+          travelling = !atEdge;
           const round = Math.min(1, Math.abs(yawTarget - pose.yaw) / 1.2);
-          gait = Math.min(1.13, Math.pow(mode.pace, 0.3)) * clamp(Math.abs(left) / 16, 0.3, 1) * (1 - 0.55 * round);
+          gait = atEdge ? 0 : Math.min(1.13, Math.pow(mode.pace, 0.3)) * clamp(Math.abs(left) / 16, 0.3, 1) * (1 - 0.55 * round);
           cadence *= Math.pow(mode.pace, 0.7);
         }
       } else if (mode.kind === "idle") {

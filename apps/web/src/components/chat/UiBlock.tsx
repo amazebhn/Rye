@@ -1,12 +1,12 @@
 import React from "react";
 import { MessageSquarePlus } from "lucide-react";
-import { fillRows, parseUiSpec, tileText, type UiTile } from "../../utils/uiSpec";
+import { fillRows, parseUiSpec, tileText, wideOnTwoColumns, type UiTile } from "../../utils/uiSpec";
 import { addContextToChat, quoteRef } from "../../utils/contextRefs";
 import { useArtifactsPanel } from "../artifacts/ArtifactsPanelContext";
 
 /**
- * A ```ui block in a reply: a bento of tiles (headline numbers, a before → after, milestones, findings, a caveat, a
- * small table) drawn by Rye's own components. One block split by hairline rules, like the report kit and the app's
+ * A ```ui block in a reply: a bento of tiles (headline numbers, a before → after, milestones, dated events, findings,
+ * a caveat, a small table) drawn by Rye's own components. One block split by hairline rules, like the report kit and the app's
  * lists (the user picked this over separate soft tiles); status colour only on deltas, bars, end points and a
  * caveat's first words. Each tile but a caveat offers "Ask about this", which adds the tile to the composer as a quote.
  */
@@ -95,6 +95,29 @@ function TileBody({ tile }: { tile: UiTile }) {
           </ol>
         </>
       );
+    case "timeline":
+      // When on the left in a fixed column, a rail of small solid dots, then what happened: unlike steps, nothing
+      // here is done or not, and only an event given a tone has a coloured dot.
+      return (
+        <>
+          {tile.title && <span className="ui-title">{tile.title}</span>}
+          <ol className="ui-timeline">
+            {tile.events.map((ev, i) => (
+              <li key={i}>
+                <span className="ui-timeline-when">{ev.when}</span>
+                <span className={`ui-timeline-dot${ev.tone ? ` is-toned is-${ev.tone}` : ""}`} aria-hidden="true" />
+                <span className="ui-timeline-body">
+                  <span className="ui-timeline-label">
+                    {inline(ev.label)}
+                    {ev.tone && ev.tone !== "neutral" && <span className="attach-sr-only"> ({ev.tone})</span>}
+                  </span>
+                  {ev.detail && <span className="ui-timeline-detail">{inline(ev.detail)}</span>}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </>
+      );
     case "finding":
       return (
         <>
@@ -144,10 +167,11 @@ export default function UiBlock({ source }: { source: string }) {
     );
   }
   const { tiles, dropped } = parsed.spec;
-  // Full rows at three columns and at two (a narrow reply), where milestones, tables and before → after need the width.
+  // Full rows at three columns and at two (a narrow reply), where milestones, timelines, tables and before → after
+  // need the width.
   const spans = tiles.map((t) => t.span);
   const s3 = fillRows(spans, 3);
-  const s2 = fillRows(spans, 2, tiles.map((t) => t.type === "steps" || t.type === "table" || t.type === "route"));
+  const s2 = fillRows(spans, 2, tiles.map(wideOnTwoColumns));
   return (
     <div className="ui-block">
       <div className="ui-bento">

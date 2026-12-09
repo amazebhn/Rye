@@ -33,7 +33,7 @@ import { parseNote, plainLine, type ParsedNote } from "./parse.js";
 import { hashBytes, NoteError, type NotesVault, type VaultFile } from "./vault.js";
 
 /** Bump to rebuild every index from the files (a change to the tables, or to how a note is read). */
-export const INDEX_VERSION = "1";
+export const INDEX_VERSION = "2"; // 2: a title from a heading is read without its marks
 
 const EXCERPTS_PER_NOTE = 3;
 const EXCERPT_CHARS = 200;

@@ -49,7 +49,7 @@ import { expandHtmlKit, themeScript } from "./artifacts/html-kit.js";
 import { ResultExportError, saveResultAsArtifact } from "./tools/artifacts.js";
 import { markdownToDocx } from "./artifacts/docx.js";
 import { getLinkPreview, LinkPreviewError } from "./link-preview/preview.js";
-import { markSessionDeleted } from "./session/lifecycle.js";
+import { isSessionRunning, markSessionDeleted, markSessionRunning } from "./session/lifecycle.js";
 import {
   cancelMcpOAuth,
   completeMcpOAuth,
@@ -84,17 +84,32 @@ import { groupTitle, toolTitle } from "./tools/titles.js";
 import { toolGroupReport } from "./tools/availability.js";
 import { discoverRepos } from "./tools/code-search.js";
 import { enableKnowledgeMap } from "./relations/attach.js";
+import { beginRunPii, enablePii, piiService, withPiiForSession } from "./pii/service.js";
+import { piiRoutes } from "./pii/routes.js";
+import { PiiMigration } from "./pii/migrate.js";
+import { investigationLog } from "./history/log.js";
+import { existsSync as fileExists } from "node:fs";
+import { join as joinPath } from "node:path";
+import { setModelTransportForTests } from "./pii/guard.js";
+import { FAKE_PII_MODEL_ENV, echoModel } from "./pii/fake-model.js";
+import { defaultToolPolicy, toolPolicyOf } from "@rye/shared";
 import { goalStore } from "./agent/goal.js";
-import { DATA_DIR, getSettings, settingsForEnv, settings, CONFIG_FILE, getEffectiveSettings, getActiveEnv, setActiveEnv, setRuntimeModel, MODEL_TIERS, MODEL_SETTINGS_FILE, ModelOverridesSchema, readModelOverrides, writeModelOverrides } from "./config.js";
+import { DATA_DIR, getSettings, settingsForEnv, settings, CONFIG_FILE, getEffectiveSettings, getActiveEnv, getGlobalActiveEnv, setActiveEnv, setRuntimeModel, MODEL_TIERS, MODEL_SETTINGS_FILE, ModelOverridesSchema, readModelOverrides, writeModelOverrides } from "./config.js";
 import type { LlmProvider, ModelOverrides } from "./config.js";
 import { CLEF_MODELS, clefTarget, ollamaDecisionModelsOrEmpty, resolveDecisionModelId, warmOllamaDecisionModel } from "./decision/index.js";
 import { listOllamaModels, probeEmbeddingModel, sameModel } from "./embeddings/models.js";
 import { ollamaRerankProblem } from "./embeddings/rerank.js";
+import { suggestLocalModels } from "./embeddings/suggest.js";
 import { getCopilotBearerToken } from "./copilot-auth.js";
 import { copilotFetch, fetchCopilotModels, readModelsCache, copilotServesChat } from "./copilot-models.js";
 import { fetchOllamaModels } from "./llm-provider.js";
 import { CLAUDE_MODEL_ALIASES, claudeHarnessInfo } from "./harness/claude-sdk.js";
-import { ChatKindRegistry, codeChatKind, kindChatTurn } from "./chat/kinds.js";
+import { ChatKindRegistry, codeChatKind, kindChatTurn, runChatKind } from "./chat/kinds.js";
+import { BackgroundRuns, mayDeleteChat } from "./chat/background.js";
+import { agentTurns } from "./chat/agent-turns.js";
+import { FAKE_TASK_MODEL_ENV, fakeTaskAgent } from "./tasks/fake-agent.js";
+import { refuseForeignWrite } from "./code/routes.js";
+import { lastReplyText, type RunMessage } from "@rye/shared";
 import { codeRoutes } from "./code/routes.js";
 import { createCodeService } from "./code/service.js";
 import { setCodeToolService } from "./tools/code.js";
@@ -102,6 +117,7 @@ import { notesRoutes } from "./notes/routes.js";
 import { NotesService, notesLocation } from "./notes/service.js";
 import { tasksRoutes } from "./tasks/routes.js";
 import { createTasksService } from "./tasks/service.js";
+import { setTaskToolService } from "./tools/tasks.js";
 
 // ---------------------------------------------------------------------------
 // App bootstrap
@@ -132,6 +148,14 @@ setChatStore(chatStore);
 // The knowledge map (relations.db): tables, keys and joins learned from the SQL tools. Only the server turns it
 // on, so tests and scripts calling the SQL tools never write to the data directory.
 enableKnowledgeMap(DATA_DIR);
+
+// PII mode (pii/service.ts, docs/design/pii-mode.md). Like the knowledge map, only the server turns it on, so
+// tests and scripts never read or write a real data dir. Until a chat or an environment is put in PII mode this
+// creates nothing and changes nothing: `pii-vault.db` and `pii-settings.json` appear on first use.
+enablePii(DATA_DIR);
+// RYE_PII_FAKE_MODEL=1 (test-only, ignored unless exactly "1") puts a scripted model below the guard in place of
+// every provider, so PII mode can be looked at in a browser without a model (pii/fake-model.ts). Throwaway data dirs only.
+if (process.env[FAKE_PII_MODEL_ENV] === "1") setModelTransportForTests(echoModel);
 const chatFolderStore = new ChatFolderStore();
 
 // Files attached to messages. Images are described by a local vision model in the background, and those
@@ -321,6 +345,9 @@ app.post("/chat/", async (c) => {
     references?: unknown;
     // The chat the message is for; a chat of another kind (a code session) is handled by its kind.
     chat_id?: unknown;
+    // PII mode as the chat's switch stood when the message was sent, for a chat that has no session yet
+    // (a new chat's first message). Later requests leave it out: the server remembers (pii/service.ts).
+    pii?: unknown;
   }>();
   // Only a chat_id naming a stored chat of another kind answers here; every other request goes on below, unchanged.
   const kindTurn = await kindChatTurn(c, chatStore, chatKinds, body, (id) => (isAttachmentId(id) ? attachmentStore.get(id) : null));
@@ -409,6 +436,9 @@ app.post("/chat/", async (c) => {
   c.header("X-Session-ID", sessionId);
 
   return honoStream(c, (stream) => runWithContext(runCtx, async () => {
+    // The whole request counts as a run in this session (routing and every agent's turn, not only each runAgent),
+    // so PII mode's "protect existing chats" (pii/migrate.ts) leaves the chat alone until it is over.
+    const releaseSession = markSessionRunning(sessionId);
     // Stop in the UI closes this connection; cancel the run rather than keep working unseen.
     stream.onAbort(() => abort.abort());
     const send = async (event: Record<string, unknown>) => {
@@ -503,6 +533,12 @@ app.post("/chat/", async (c) => {
           case "env_changed":
             await send({ type: "env_changed", env_key: ev.env_key, env_name: ev.env_name });
             break;
+          case "pii":
+            await send({ type: "pii", pii: ev.stats });
+            break;
+          case "tool_pick":
+            await send({ type: "tool_pick", content: ev.reason });
+            break;
           case "done":
             finalSessionId = ev.session_id;
             ended = true;
@@ -518,6 +554,9 @@ app.post("/chat/", async (c) => {
     };
 
     try {
+      // PII mode: decide this run's scope before anything is sent to a model (the routing below included). It is
+      // kept on the run's context, where every turn of this request and everything they call finds it.
+      beginRunPii(sessionId, typeof body.pii === "boolean" ? body.pii : undefined);
       // Optional decision-model auto-routing for untagged messages in generic chats
       // Not for voice turns: the decision model can take seconds before the reply starts (explicit tags and
       // agent chats still route).
@@ -628,6 +667,7 @@ app.post("/chat/", async (c) => {
       await send({ type: "error", error: err instanceof Error ? err.message : String(err) });
     } finally {
       clearInterval(heartbeat);
+      releaseSession();
     }
   }));
 });
@@ -683,11 +723,17 @@ app.put("/chat/history/:id", async (c) => {
 app.delete("/chat/history/:id", (c) => {
   const id = c.req.param("id");
   const chat = chatStore.get(id);
+  // A chat the server runs by itself (a task's run) can be deleted only by a tab that was given it: the request
+  // must name its session, which the web app sends for every chat it has. A tab that never heard of the chat
+  // has no way to (chat/background.ts mayDeleteChat).
+  if (!mayDeleteChat(chat, c.req.query("session_id"))) return c.json({ error: "This chat is a background run; deleting it takes its session id.", code: "session_required" }, 409);
   const sessionId = chat?.sessionId || c.req.query("session_id");
   if (sessionId) markSessionDeleted(sessionId);
   const deletedResults = sessionId ? deleteResultsForSession(sessionId) : 0;
   if (sessionId) deleteArtifactsForSession(sessionId);
   if (sessionId) clearSession(sessionId);
+  // PII mode: a deleted chat's switch, tokens and values go with it.
+  if (sessionId) piiService()?.forget(sessionId);
   const removed = chatStore.remove(id);
   return c.json({ status: removed ? "deleted" : "not_found", id, deleted_results: deletedResults });
 });
@@ -710,7 +756,11 @@ app.get("/chat/tools", (c) => {
       repos: discoverRepos(),
       mcpServers: mcpServerList().servers,
     });
-    return c.json({ env: { key, name: key === "default" ? "Default" : base.environments[key]?.name ?? key }, groups });
+    // PII mode: what each group's tools are given in a chat that is in it (values or tokens), with the default,
+    // so the page can show and change it. Settings only; the same in every environment.
+    const piiSettings = piiService()?.settings();
+    const withPolicy = piiSettings ? groups.map((g) => ({ ...g, pii: { policy: toolPolicyOf(piiSettings, g.id), default: defaultToolPolicy(g.id) } })) : groups;
+    return c.json({ env: { key, name: key === "default" ? "Default" : base.environments[key]?.name ?? key }, groups: withPolicy });
   }
   const groups = getToolGroups().map((g) => ({
     id: g.id,
@@ -729,12 +779,19 @@ app.delete("/chat/session/:id", (c) => {
   const deletedResults = deleteResultsForSession(id);
   deleteArtifactsForSession(id);
   clearSession(id);
+  // PII mode: a dropped quick chat's vault goes with it (one saved as a chat keeps its session, so its vault).
+  piiService()?.forget(id);
   return c.json({ status: "cleared", session_id: id, deleted_results: deletedResults });
 });
 
 app.post("/chat/title", async (c) => {
-  const body = await c.req.json<{ user_message: string; assistant_response: string }>();
-  const title = await generateChatTitle(body.user_message, body.assistant_response);
+  const body = await c.req.json<{ user_message: string; assistant_response: string; session_id?: string }>();
+  // PII mode: the title is written for a chat, so it is asked for under that chat's scope (its tokens, its
+  // known values); the title that comes back has its values restored. Without a session id, or outside PII
+  // mode, this is the plain call.
+  const title = await withPiiForSession(typeof body.session_id === "string" ? body.session_id : undefined, () =>
+    generateChatTitle(body.user_message, body.assistant_response),
+  );
   return c.json({ title });
 });
 
@@ -960,6 +1017,26 @@ app.route("/agents/", agentRoutes(agentStore));
 app.route("/speech/", speechRoutes());
 // The user's name, for greetings and the system prompt.
 app.route("/profile/", profileRoutes());
+// PII mode: its settings (Settings → Privacy) and each chat's switch (the chat's ⋯ menu). Names only: connections
+// and MCP servers are listed so their columns and policies can be set, never hosts, credentials or vault values.
+// Chats from before PII mode are scanned and protected here too (pii/migrate.ts): their session files and their
+// calls in the investigation log, never chats.db; history.db is only opened when it already exists.
+const piiMigration = new PiiMigration({
+  service: piiService,
+  sessionsDir: joinPath(DATA_DIR, "sessions"),
+  chats: () => chatStore.summaries(),
+  log: () => (fileExists(joinPath(DATA_DIR, "history.db")) ? investigationLog(DATA_DIR) : null),
+  isRunning: isSessionRunning,
+});
+app.route(
+  "/pii/",
+  piiRoutes({
+    service: piiService,
+    migration: () => piiMigration,
+    connections: (envKey) => listConnections(settingsForEnv(getSettings(), envKey === "default" ? null : envKey)).connections.map((conn) => conn.name),
+    mcpServers: () => mcpServerList().servers.map((s) => s.name),
+  }),
+);
 // Notes: a folder of Markdown files (`[notes] dir`, else DATA_DIR/notes). Built on the first request, and even
 // then nothing is created (no folder, no notes.db) until a note is written or the folder is already there.
 let notesService: NotesService | null = null;
@@ -967,8 +1044,59 @@ app.route("/notes/", notesRoutes(() => (notesService ??= new NotesService({ ...n
 // Tasks: todos and reminders (tasks.db). Nothing is created until the first task is; once there is a database the
 // reminder scheduler runs from start-up (tasksService.start() below), so a reminder missed while Rye was stopped
 // goes out then, marked late.
-const tasksService = createTasksService(DATA_DIR, { nativeNotifications: settings.tasks.native_notifications });
+//
+// Background runs (chat/background.ts): a chat the server runs by itself, with no tab behind it. A task given to
+// Rye or an agent is one (tasks/runs.ts). Each turn is the agent loop itself, on the agent's own model when it has
+// one, in the user's current environment. RYE_TASKS_FAKE_MODEL=1 (test-only, ignored unless exactly "1") puts a
+// scripted run in the loop's place, so the Tasks page can be looked at without a model (tasks/fake-agent.ts).
+const fakeTaskModel = process.env[FAKE_TASK_MODEL_ENV] === "1";
+if (fakeTaskModel) console.warn(`[tasks] ${FAKE_TASK_MODEL_ENV}=1: task runs are scripted (test use only; no model is called).`);
+const backgroundRuns = new BackgroundRuns({
+  chats: chatStore,
+  runTurn: agentTurns({
+    run: fakeTaskModel
+      ? fakeTaskAgent()
+      : ({ sessionId, message, turnId, model, agent }) => runAgent(sessionId, message, sopStore, memoryStore, undefined, skillStore, model, turnId, knowledgeStore, agent),
+    agent: (id) => agentStore.get(id),
+    envKey: () => getGlobalActiveEnv(),
+  }),
+  maxParallel: () => getSettings().tasks.max_parallel,
+  // After a restart, the task's run still says who was working in its chat.
+  context: (chatId) => tasksService.runs?.contextFor(chatId) ?? null,
+});
+// Shown as a plain conversation; a message sent into it (an answer, Continue) is found by its session.
+chatKinds.register(runChatKind(backgroundRuns), { bySession: true });
+// Stop, from the run's own chat. Closing the tab that follows a run never stops it; this does.
+app.post("/chat/runs/:id/stop", (c) => {
+  const refused = refuseForeignWrite(c);
+  if (refused) return refused;
+  return c.json({ stopped: backgroundRuns.stop(c.req.param("id")) });
+});
+const tasksService = createTasksService(DATA_DIR, {
+  nativeNotifications: settings.tasks.native_notifications,
+  agents: () => agentStore.list(),
+  background: backgroundRuns,
+  agentModel: (id) => agentStore.get(id)?.model || undefined,
+  // What a task's links point at, read in for the agent that runs it: a chat's last reply, a note's text.
+  readLink: (link) => {
+    try {
+      if (link.type === "chat") return lastReplyText((chatStore.get(link.ref)?.messages ?? []) as RunMessage[]) || null;
+      if (link.type === "note") return (notesService ??= new NotesService({ ...notesLocation(DATA_DIR, settings.notes.dir), watch: true })).read(link.ref).content;
+    } catch {
+      // A note that moved, a chat that was deleted: the link is named without its text.
+    }
+    return null;
+  },
+});
 app.route("/tasks/", tasksRoutes(() => tasksService));
+// The agent's task tools work on the same list, and link a task made in a chat back to that chat.
+setTaskToolService({
+  tasks: tasksService,
+  chatForSession: (sessionId) => {
+    const chat = chatStore.getBySession(sessionId);
+    return chat ? { id: chat.id, title: chat.title } : undefined;
+  },
+});
 
 // ---------------------------------------------------------------------------
 // Connector status
@@ -978,7 +1106,11 @@ interface ConnectorStatus {
   name: string;
   ok: boolean;
   error?: string;
+  /** False when nothing is set up for it (drawn grey in the chat header's ring, not red). */
+  configured?: boolean;
 }
+
+const NOT_CONFIGURED = "Not configured";
 
 /** One status per SQL connection of the active environment (MySQL and Postgres alike). */
 async function checkDatabases(cfg: ReturnType<typeof getSettings>): Promise<ConnectorStatus[]> {
@@ -987,7 +1119,7 @@ async function checkDatabases(cfg: ReturnType<typeof getSettings>): Promise<Conn
   const label = (name: string, type: "mysql" | "postgres") => (name === LEGACY_MYSQL_NAME ? "MySQL" : `${engineName(type)} · ${name}`);
   const broken: ConnectorStatus[] = problems.map((p) => ({ name: `Database · ${p.name}`, ok: false, error: p.problem }));
   const configured = connections.filter((c) => c.name !== LEGACY_MYSQL_NAME || c.database);
-  if (configured.length === 0 && broken.length === 0) return [{ name: "Databases", ok: false, error: "Not configured" }];
+  if (configured.length === 0 && broken.length === 0) return [{ name: "Databases", ok: false, error: NOT_CONFIGURED, configured: false }];
   const checked = await Promise.all(
     configured.map(async (conn): Promise<ConnectorStatus> => {
       const looksUnresolved = /\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|^[A-Z_][A-Z0-9_]*$/.test(conn.password);
@@ -1027,13 +1159,15 @@ async function checkAWS(cfg: ReturnType<typeof getSettings>["aws"]): Promise<Con
     return { name: "AWS", ok: true };
   } catch (err) {
     console.log(`[checkAWS] ✗ error: ${err instanceof Error ? err.message : String(err)}`);
+    // Nothing named and the default profile didn't answer: AWS isn't set up, rather than broken.
+    if (!usingExplicit && !cfg.profile) return { name: "AWS", ok: false, error: `${NOT_CONFIGURED} (no profile or keys, and the default profile didn't answer)`, configured: false };
     return { name: "AWS", ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
 
 async function checkJira(cfg: ReturnType<typeof getSettings>["jira"]): Promise<ConnectorStatus> {
   console.log(`[checkJira] url=${cfg.url}`);
-  if (!cfg.url || !cfg.email || !cfg.api_token) return { name: "Jira", ok: false, error: "Not configured" };
+  if (!cfg.url || !cfg.email || !cfg.api_token) return { name: "Jira", ok: false, error: NOT_CONFIGURED, configured: false };
   try {
     const auth = Buffer.from(`${cfg.email}:${cfg.api_token}`).toString("base64");
     // const resp = await fetch(`${cfg.url.replace(/\/$/, "")}/rest/api/3/myself`, {
@@ -1049,7 +1183,7 @@ async function checkJira(cfg: ReturnType<typeof getSettings>["jira"]): Promise<C
 }
 
 async function checkGit(cfg: ReturnType<typeof getSettings>["git"]): Promise<ConnectorStatus> {
-  if (!cfg.bitbucket_url || !cfg.bitbucket_token) return { name: "Git/Bitbucket", ok: false, error: "Not configured" };
+  if (!cfg.bitbucket_url || !cfg.bitbucket_token) return { name: "Git/Bitbucket", ok: false, error: NOT_CONFIGURED, configured: false };
   try {
     const resp = await fetch(`${cfg.bitbucket_url.replace(/\/$/, "")}/rest/api/1.0/application-properties`, {
       headers: { Authorization: `Bearer ${cfg.bitbucket_token}`, Accept: "application/json" },
@@ -1093,8 +1227,15 @@ async function checkClaudeHarness(): Promise<ConnectorStatus> {
   }
 }
 
+// `?env=<key>` checks that environment's connections (the chat header shows the chat's own); without it, the active one.
 app.get("/status", async (c) => {
-  const cfg = getEffectiveSettings();
+  const envKey = c.req.query("env")?.trim();
+  let cfg = getEffectiveSettings();
+  if (envKey) {
+    const base = getSettings();
+    if (envKey !== "default" && !base.environments[envKey]) return c.json({ error: `Unknown environment "${envKey}"` }, 404);
+    cfg = settingsForEnv(base, envKey === "default" ? null : envKey);
+  }
   const results = await Promise.allSettled([
     ...(cfg.harness === "claude" ? [checkClaudeHarness()] : []),
     ...cfg.llm_provider.map((p) => checkLLM(cfg, p)),
@@ -1719,6 +1860,14 @@ async function modelSettingsPayload() {
       tool_threshold: cfg.decision.tool_threshold,
     },
     retrieval: await retrievalPayload(cfg, overrides),
+    // Installed Ollama models that fit what isn't set up yet (the decision model, the embedding model, the reranker),
+    // offered on the Models and Search pages with one click; never applied by themselves.
+    suggestions: suggestLocalModels({
+      installed: await listOllamaModels(cfg),
+      decision: { provider: cfg.decision.provider, model: cfg.decision.model },
+      embeddingModel: cfg.ollama.embedding_model,
+      rerank: { provider: cfg.rerank.provider, model: cfg.rerank.model },
+    }),
     settings_file: MODEL_SETTINGS_FILE,
     config_file: CONFIG_FILE,
   };

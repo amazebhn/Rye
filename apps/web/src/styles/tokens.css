@@ -95,6 +95,13 @@
   --env-dot-semi:        #f97316;
   --env-dot-prod:        #ef4444;
 
+  /* Status marks: small dots, rings and arcs (the connection ring, chat rows' waiting/failed dots). Their own tokens,
+     apart from the text colours above, so the dark theme can make them calmer without making status text harder to
+     read (the user found them brighter and more saturated than needed on dark). */
+  --indicator-ok:        var(--color-success);
+  --indicator-fail:      var(--color-danger);
+  --indicator-warn:      var(--main-warning);
+
   /* Typography */
   --font-ui:             'Allo', 'Inter', 'Lato', -apple-system, BlinkMacSystemFont, sans-serif;
 
@@ -137,7 +144,9 @@
  * Dark palette. utils/theme.ts sets data-theme on <html> from the stored preference (system / light / dark).
  * Warm neutral greys to match the light theme. Surfaces get lighter as they rise: sidebar < content < cards < hover.
  * Text tiers are checked against every surface they sit on: fg and muted at 4.5:1 or better, faint and dim at 3:1.
+ * Screen only: paper always gets the light palette (a dark page prints pale text on white; styles/print.css).
  */
+@media screen {
 :root[data-theme="dark"] {
   color-scheme: dark;
 
@@ -176,6 +185,14 @@
   --color-danger-hover:  #f48c86;
   --color-danger-bg:     #3b201f;
   --color-on-danger:     #1d1c1a;
+
+  /* Status marks, calmer than the text colours (still 3:1 or more on every dark surface). */
+  --indicator-ok:        #5f9f84;
+  --indicator-fail:      #c86a62;
+  --indicator-warn:      #c9965a;
+  --env-dot-safe:        #5f9f84;
+  --env-dot-semi:        #c98a52;
+  --env-dot-prod:        #c86a62;
 
   /* Main content area */
   --main-bg:             #1d1c1a;
@@ -252,6 +269,7 @@
 
   --main-warning:        #f0a95a;
   --main-warning-bg:     rgba(230, 150, 60, 0.14);
+}
 }
 
 /*

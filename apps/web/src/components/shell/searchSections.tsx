@@ -1,12 +1,17 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { MessageSquare, MessagesSquare, NotebookPen, PenLine, TextQuote } from "lucide-react";
-import type { NoteSearchHit } from "@rye/shared";
+import { noteName, type NoteSearchHit } from "@rye/shared";
 import type { AgentRecord, ChatRecord } from "../../utils/types";
 import { searchNotes } from "../../utils/notesApi";
 import { useAgents } from "../../contexts/AgentContext";
 import AgentAvatar from "../agents/AgentAvatar";
 import { kindClient, kindOf } from "../../chat/kinds";
+import { ChatStatusMarks, useCodeActivityByChat } from "./ChatStatus";
 import { clockOptions } from "../../utils/clock";
+import { Circle, CircleCheck } from "lucide-react";
+import { formatTaskRef, groupTasks, isClosed, parseTaskRef, taskIsLate, taskWhen } from "@rye/shared";
+import { openAppPath, taskPath } from "../../utils/routes";
+import { useTasks, whenLabelFull } from "../../utils/tasksApi";
 
 /*
  * What the search dialog (ChatSearch.tsx) can find, one "section" per kind of thing.
@@ -146,15 +151,27 @@ interface ChatSectionInput extends SearchInput {
   agentName: (agentId: string) => string | undefined;
   /** Open a chat, at a particular message when a message excerpt was chosen. */
   onOpen: (chatId: string, messageIndex?: number) => void;
+  /** Chats being worked in (here, in another tab, on the server): their rows show the spinner, as in the sidebar. */
+  runningChatIds?: ReadonlySet<string>;
 }
 
+const NONE: ReadonlySet<string> = new Set();
+
 /** Recent chats before anything is typed, then chats and messages matching the query, ranked by the server. */
-export function useChatSection({ query: q, terms, chats, agentName, onOpen }: ChatSectionInput): SearchSection {
+export function useChatSection({ query: q, terms, chats, agentName, onOpen, runningChatIds = NONE }: ChatSectionInput): SearchSection {
   // A chat with a custom agent shows that agent's avatar, not the generic chat icon, and its replies are labelled with the agent's name.
   const { agentById } = useAgents();
   // Another kind of chat (a code session) shows its kind's search icon; search hits don't carry the kind, so it is
   // read from the chat list.
   const kindById = useMemo(() => new Map(chats.map((c) => [c.id, kindOf(c)])), [chats]);
+  // Each row ends with the chat's state, as its sidebar row does (ChatStatusMarks): working, waiting for you, unread…
+  // Hits carry only the id, so the state is read from the chat list.
+  const chatById = useMemo(() => new Map(chats.map((c) => [c.id, c])), [chats]);
+  const codeActivity = useCodeActivityByChat();
+  const marks = (chatId: string) => {
+    const chat = chatById.get(chatId);
+    return chat ? <ChatStatusMarks chat={chat} running={runningChatIds} codeActivity={codeActivity} className="sidebar-item-indicators chat-search-marks" /> : null;
+  };
   const chatIcon = (agentId: string | undefined, chatId: string) => {
     const kind = kindById.get(chatId) ?? "chat";
     const client = kind !== "chat" ? kindClient(kind) : undefined;
@@ -201,6 +218,7 @@ export function useChatSection({ query: q, terms, chats, agentName, onOpen }: Ch
           <div key={chat.id} {...optionProps(`chat:${chat.id}`)} data-kind="chat">
             {chatIcon(chat.agentId, chat.id)}
             <span className="chat-search-title-text">{(chat.agentId && agentName(chat.agentId)) || chat.title}</span>
+            {marks(chat.id)}
             <span className="chat-search-when">{when(chat.updatedAt)}</span>
           </div>
         )),
@@ -229,6 +247,7 @@ export function useChatSection({ query: q, terms, chats, agentName, onOpen }: Ch
           <>
             {chatIcon(hit.agentId, hit.chatId)}
             <span className="chat-search-title-text"><Highlighted text={title} terms={terms} /></span>
+            {marks(hit.chatId)}
             <span className="chat-search-when">{when(hit.updatedAt)}</span>
           </>
         );
@@ -348,6 +367,60 @@ export function useAgentSection({ query: q, terms, onOpenAgent }: AgentSectionIn
   };
 }
 
+// ── Tasks (matched in the browser) ───────────────────────────────────────
+
+const TASK_LIMIT = 8;
+
+/**
+ * Tasks whose title, labels (`#work`) or notes contain every term: open ones first, soonest first.
+ * **A task's number finds it first**: "T-12" (or "t12", "#T-12", or just "12") puts that task at the
+ * top, ahead of tasks that only mention the number. Nothing before a query is typed, and nothing for
+ * someone with no tasks. Opening one shows it in its sheet on the Tasks page.
+ */
+export function useTasksSection({ query: q, terms }: SearchInput): SearchSection {
+  const { tasks, timeZone } = useTasks();
+  const matches = useMemo(() => {
+    if (!q) return [];
+    const now = Date.now();
+    // The whole query as a number: "T-12", or the digits alone.
+    const named = parseTaskRef(q) ?? (/^\d{1,7}$/.test(q.trim()) ? Number(q.trim()) : null);
+    const found = tasks.filter((task) => {
+      if (task.number === named) return false;
+      const text = `${task.title}\n${task.labels.map((l) => `#${l}`).join(" ")}\n${task.notes}`.toLowerCase();
+      // A term that is a reference ("t-12" among other words) names its task, and not T-120.
+      return terms.every((term) => parseTaskRef(term) === task.number || text.includes(term));
+    });
+    const first = named === null ? [] : tasks.filter((task) => task.number === named);
+    // Then the List's own order: overdue, today, …, no date, then done.
+    return [...first, ...groupTasks(found, now, timeZone).flatMap((g) => g.tasks)].slice(0, TASK_LIMIT).map((task) => {
+      const when = taskWhen(task);
+      return { task, when: when ? whenLabelFull(when.at, when.allDay, now, timeZone) : "", late: taskIsLate(task, now, timeZone) };
+    });
+  }, [q, terms, tasks, timeZone]);
+
+  return {
+    id: "tasks",
+    label: "Tasks",
+    summary: matches.length > 0 ? `${matches.length} ${matches.length === 1 ? "task" : "tasks"}` : undefined,
+    options: matches.map(({ task }) => ({ key: `task:${task.id}`, open: () => openAppPath(taskPath(task.id)) })),
+    render: (optionProps) =>
+      matches.map(({ task, when, late }) => {
+        const props = optionProps(`task:${task.id}`);
+        const done = isClosed(task);
+        return (
+          <div key={task.id} {...props} className={`chat-search-task${done ? " is-done" : ""}${props.className ? ` ${props.className}` : ""}`} data-kind="chat">
+            {done ? <CircleCheck size={15} aria-label="Done" /> : <Circle size={15} aria-label="Open" />}
+            <span className="chat-search-title-text"><span className="task-number">{formatTaskRef(task)}</span><Highlighted text={task.title} terms={terms} /></span>
+            {task.labels.slice(0, 2).map((label) => (
+              <span key={label} className="skill-badge skill-badge--muted">#<Highlighted text={label} terms={terms.map((t) => t.replace(/^#/, "")).filter(Boolean)} /></span>
+            ))}
+            {when && <span className={`chat-search-when${late ? " is-late" : ""}`}>{when}</span>}
+          </div>
+        );
+      }),
+  };
+}
+
 // ── Notes (GET /notes/search) ────────────────────────────────────────────
 
 interface NotesSectionInput extends SearchInput {
@@ -398,10 +471,14 @@ export function useNotesSection({ query: q, terms, onOpenNote }: NotesSectionInp
     ),
     render: (optionProps) =>
       hits.map((hit) => {
+        // Its file name, as the Notes tree shows it (the title, a heading or front matter `title`, can be anything).
+        const name = noteName(hit.path);
         const heading = (
           <>
             <NotebookPen size={15} aria-hidden="true" />
-            <span className="chat-search-title-text"><Highlighted text={hit.title} terms={terms} /></span>
+            <span className="chat-search-title-text" title={hit.title !== name ? hit.title : undefined}>
+              <Highlighted text={name} terms={terms} />
+            </span>
             {folderOf(hit.path) && <span className="chat-search-when">{folderOf(hit.path)}</span>}
           </>
         );

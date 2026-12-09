@@ -1,0 +1,994 @@
+/* ── Tasks (components/tasks/) ───────────────────────────────────────────────
+   The Tasks page (a ListPage: quick add, then the List grouped by time), a task opened in its side
+   sheet, Home's Today strip and the reminder / undo notices. One row (`.task-row`) is drawn in all of
+   them. Quiet rows split by hairlines, the app's small tags for labels, plain muted icons for times;
+   colour only where a time has passed. */
+
+.tasks-page { display: flex; flex-direction: column; }
+
+/* ── Quick add ──
+   A framed field the height of a comfortable row, then one row of fixed height that shows how the line
+   reads (the row it will become) or, while the field is empty, a hint. Fixed, so typing moves nothing. */
+.tasks-add { display: flex; flex-direction: column; }
+.tasks-add-field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  box-sizing: border-box;
+  padding: 0 10px 0 12px;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-md);
+  background: var(--main-bg);
+  cursor: text;
+  transition: border-color 0.12s;
+}
+.tasks-add-field:focus-within { border-color: var(--main-accent); }
+.tasks-add-icon { flex-shrink: 0; color: var(--main-fg-faint); }
+.tasks-add-field:focus-within .tasks-add-icon { color: var(--main-fg-muted); }
+.tasks-add-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--main-fg);
+  font: inherit;
+  font-size: 13.5px;
+}
+.tasks-add-input::placeholder { color: var(--main-fg-faint); }
+.tasks-add-key {
+  flex-shrink: 0;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-xs);
+  color: var(--main-fg-faint);
+  visibility: hidden;
+}
+.tasks-add-key.is-shown { visibility: visible; }
+.tasks-add-preview {
+  display: flex;
+  align-items: center;
+  height: 36px;
+  min-width: 0;
+}
+.tasks-add-preview > .task-row { flex: 1; min-width: 0; }
+.tasks-add-hint { padding: 0 12px; color: var(--main-fg-faint); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tasks-add-hint.is-error { color: var(--color-danger); }
+
+/* ── Groups ── */
+.tasks-group { margin-top: 14px; }
+.tasks-add + .tasks-group { margin-top: 6px; }
+.tasks-group-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--main-border);
+  color: var(--main-fg-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+}
+.tasks-group-count { color: var(--main-fg-faint); font-weight: 400; font-variant-numeric: tabular-nums; }
+.tasks-group--overdue > .tasks-group-label { color: var(--color-danger); }
+.tasks-group--overdue .tasks-group-count { color: inherit; opacity: 0.75; }
+/* Done is a disclosure: the same line, as a button. */
+.tasks-group-toggle {
+  width: 100%;
+  border-width: 0 0 1px;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+.tasks-group-toggle:disabled { cursor: default; }
+.tasks-group-toggle:not(:disabled):hover { color: var(--main-fg); }
+.tasks-group-toggle:focus-visible { outline: 2px solid var(--main-accent); outline-offset: -2px; border-radius: var(--radius-sm); }
+.tasks-group-toggle > svg { margin: 0 -2px 0 -3px; transition: transform 0.15s ease; }
+.tasks-group-toggle > svg.is-open { transform: rotate(90deg); }
+
+/* ── A row ── */
+.task-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 37px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--main-border-subtle);
+  transition: background 0.1s;
+}
+.task-row:hover,
+.task-row.is-active { background: var(--main-surface); }
+.task-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  align-self: stretch;
+  padding: 8px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.task-row-main:focus-visible { outline: 2px solid var(--main-accent); outline-offset: -2px; border-radius: var(--radius-sm); }
+.task-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--main-fg);
+  font-size: 13.5px;
+}
+.task-row.is-done .task-title { color: var(--main-fg-faint); text-decoration: line-through; }
+.task-row.is-done .task-chips { opacity: 0.7; }
+/* Its number ("T-12"): faint, at the start of the title's own line, so it adds no line and no height to a row
+   or a card. An inline box (a done task's line-through stops short of it), wide enough for three digits so
+   titles start level with each other. */
+.task-number {
+  display: inline-block;
+  min-width: 2.9em;
+  margin-right: 6px;
+  color: var(--main-fg-faint);
+  font-size: 11.5px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  /* The title's own line height, so the smaller text doesn't change the line's box. */
+  line-height: inherit;
+  vertical-align: baseline;
+}
+.board-card-title .task-number { min-width: 0; }
+/* Just added: a wash of the accent that fades, so the eye finds where the task landed. */
+.task-row.is-fresh { animation: task-row-fresh 1.8s ease-out; }
+@keyframes task-row-fresh {
+  0%, 35% { background: color-mix(in srgb, var(--main-accent) 13%, transparent); }
+  100% { background: transparent; }
+}
+/* The quick-add preview: the row the line will become, not yet a task. */
+.task-row--preview { border-bottom: 0; }
+.task-row--preview:hover { background: none; }
+.task-row--preview .task-row-main { cursor: default; padding: 0; align-self: center; }
+.task-row--preview .task-title { flex: 0 1 auto; color: var(--main-fg-muted); }
+.task-row--preview .task-chips { margin-left: 0; }
+.task-row--preview .task-check { border-style: dashed; cursor: default; }
+.task-preview-plain { flex-shrink: 0; color: var(--main-fg-faint); font-size: 12px; }
+.task-preview-note { flex-shrink: 0; border-color: transparent; background: var(--main-warning-bg); color: var(--main-warning-text); }
+
+/* The checkbox: the box the notes editor draws for "- [ ]", with room round it to press. */
+.task-check {
+  position: relative;
+  flex-shrink: 0;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  box-sizing: border-box;
+  padding: 0;
+  border: 1.5px solid var(--main-fg-faint);
+  border-radius: 5px;
+  background: transparent;
+  cursor: pointer;
+  transition: border-color 0.1s, background 0.1s;
+}
+.task-check::before { content: ""; position: absolute; inset: -9px; }
+.task-check:not(:disabled):hover { border-color: var(--main-fg-muted); }
+.task-check:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 2px; }
+.task-check svg { display: block; width: 100%; height: 100%; fill: none; stroke: var(--main-bg); stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; opacity: 0; }
+.task-check.is-checked { border-color: var(--main-fg-muted); background: var(--main-fg-muted); }
+.task-check.is-checked svg { opacity: 1; }
+.task-check:not(.is-checked):not(:disabled):hover svg { stroke: var(--main-fg-faint); opacity: 1; }
+
+/* Chips: when it's due, when it reminds, its checklist, links and labels. */
+.task-chips { flex-shrink: 0; display: inline-flex; align-items: center; gap: 10px; margin-left: auto; }
+.task-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--main-fg-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.task-chip > svg { flex-shrink: 0; color: var(--main-fg-faint); }
+.task-chip.is-sent { color: var(--main-fg-faint); }
+.task-chip.is-late,
+.task-chip.is-late > svg { color: var(--color-danger); }
+/* Labels sit closer to each other than to the other chips. */
+.task-label + .task-label { margin-left: -4px; }
+
+/* ── A task opened: the side sheet ──
+   A floating card over the page's right edge, on the floating Artifacts card's scale: 8px from the
+   window's top (so its header's rule meets the 55px top bars), everything inset 8px, text 16px in. */
+.task-sheet {
+  --task-sheet-width: clamp(360px, 32vw, 440px);
+  position: fixed;
+  top: 8px;
+  right: 12px;
+  bottom: 12px;
+  z-index: 160;
+  width: var(--task-sheet-width);
+  max-width: calc(100vw - 24px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--sidebar-menu-border);
+  border-radius: var(--radius-2xl);
+  background: var(--sidebar-menu-bg);
+  box-shadow: var(--sidebar-menu-shadow);
+  animation: task-sheet-in 0.14s ease-out;
+}
+:root[data-theme="dark"] .task-sheet {
+  --main-bg: var(--sidebar-menu-bg);
+  --main-surface: var(--sidebar-menu-trigger-bg);
+  --main-surface-alt: var(--sidebar-menu-hover);
+}
+@keyframes task-sheet-in {
+  from { opacity: 0; transform: translateX(6px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .task-sheet { animation: none; }
+  .task-row.is-fresh { animation: none; }
+}
+.task-sheet-head {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 46px;
+  box-sizing: border-box;
+  padding: 8px 8px 8px 16px;
+  border-bottom: 1px solid var(--main-border);
+}
+.task-sheet-head .artifacts-icon-btn { border-radius: var(--radius-md); }
+.task-sheet-state { color: var(--main-fg-muted); font-size: 12.5px; font-weight: 500; }
+/* The task's number: a quiet button (a click copies "T-12"), then a tick in the head's empty stretch. */
+.task-sheet-number {
+  flex-shrink: 0;
+  height: 22px;
+  margin-left: -2px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--main-fg-faint);
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.task-sheet-number:hover { background: var(--main-surface-alt); color: var(--main-fg-muted); }
+.task-sheet-number:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+.task-sheet-copied {
+  flex-shrink: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: -4px;
+  overflow: hidden;
+  color: var(--main-fg-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.task-sheet-copied > svg { flex-shrink: 0; color: var(--main-success); }
+.task-sheet-spacer { flex: 1; }
+.task-sheet-error { color: var(--color-danger); font-size: 12px; }
+.task-sheet-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 8px 20px 16px;
+}
+.task-sheet-title {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 2px 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  background: transparent;
+  color: var(--main-fg);
+  font: inherit;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.task-sheet-title.is-done { color: var(--main-fg-muted); text-decoration: line-through; }
+.task-sheet-title::placeholder { color: var(--main-fg-faint); }
+
+/* The fields: a label column, then the value, each row 30px. */
+.task-fields { display: flex; flex-direction: column; gap: 4px; }
+.task-field { display: grid; grid-template-columns: 84px minmax(0, 1fr); align-items: center; min-height: 30px; }
+.task-field--block { align-items: start; }
+.task-field--block > .task-field-label { height: 30px; }
+.task-field-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--main-fg-muted);
+  font-size: 12.5px;
+}
+.task-field-label > svg { flex-shrink: 0; color: var(--main-fg-faint); }
+.task-when { position: relative; display: flex; align-items: center; min-width: 0; }
+.task-field-input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 28px 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  outline: none;
+  background: transparent;
+  color: var(--main-fg);
+  font: inherit;
+  font-size: 13px;
+  text-overflow: ellipsis;
+}
+.task-field-input::placeholder { color: var(--main-fg-faint); }
+.task-field-input:hover { background: var(--main-surface); }
+.task-field-input:focus { border-color: var(--main-accent); background: var(--main-bg); }
+.task-field-clear {
+  position: absolute;
+  right: 3px;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--main-fg-faint);
+  cursor: pointer;
+  opacity: 0;
+}
+.task-when:hover .task-field-clear,
+.task-field-clear:focus-visible { opacity: 1; }
+.task-field-clear:hover { background: var(--main-surface-alt); color: var(--main-fg); }
+.task-field-clear:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+/* How the typed date reads: a small tag hanging under the field, over what is below it. */
+.task-when-hint {
+  position: absolute;
+  top: calc(100% + 3px);
+  left: 0;
+  z-index: 2;
+  display: none;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 4px 8px;
+  border: 1px solid var(--sidebar-menu-border);
+  border-radius: var(--radius-md);
+  background: var(--sidebar-menu-bg);
+  box-shadow: var(--shadow-popover);
+  color: var(--main-fg);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.task-when-hint.is-shown { display: block; }
+.task-when-hint.is-unread { color: var(--main-fg-muted); }
+.task-field-note { grid-column: 2; margin: 0 0 2px; padding: 0 9px; color: var(--main-fg-faint); font-size: 11.5px; line-height: 1.4; }
+
+.task-labels {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-height: 30px;
+  box-sizing: border-box;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+}
+.task-labels:hover { background: var(--main-surface); }
+.task-labels:focus-within { border-color: var(--main-accent); background: var(--main-bg); }
+.task-label-chip { gap: 2px; padding-right: 3px; }
+.task-label-chip > button {
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--main-fg-faint);
+  cursor: pointer;
+}
+.task-label-chip > button:hover { background: var(--main-surface-alt); color: var(--main-fg); }
+.task-label-chip > button:focus-visible { outline: 2px solid var(--main-accent); }
+.task-labels-input {
+  flex: 1;
+  min-width: 70px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--main-fg);
+  font: inherit;
+  font-size: 13px;
+}
+.task-labels-input::placeholder { color: var(--main-fg-faint); }
+
+.task-links { margin: 0; padding: 6px 8px; list-style: none; display: flex; flex-direction: column; gap: 6px; font-size: 13px; min-width: 0; }
+.task-links li { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.task-links li > a,
+.task-links li > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--main-fg); }
+.task-links li > a { color: var(--main-accent); text-decoration: none; }
+.task-links li > a:hover { text-decoration: underline; }
+
+/* A field whose value is a choice (Status, Assignee): a quiet button the size of the other fields' inputs,
+   opening the app's menu. */
+.task-field > .code-menu { min-width: 0; }
+.task-field-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--main-fg);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.task-field-button > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-field-button.is-empty { color: var(--main-fg-faint); }
+.task-field-button:hover,
+.task-field-button.active { background: var(--main-surface); }
+.task-field-button:focus-visible { outline: none; border-color: var(--main-accent); }
+.task-assignee-menu { top: calc(100% + 4px); min-width: 220px; max-height: 320px; overflow-y: auto; }
+.task-assignee-who { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.task-assignee-who > span:nth-child(2) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-assignee-tag { flex-shrink: 0; color: var(--sidebar-menu-fg-disabled); font-size: 12px; }
+
+/* ── Who a task is for: one small round picture (components/tasks/Assignee.tsx) ── */
+.assignee {
+  flex-shrink: 0;
+  display: inline-grid;
+  place-items: center;
+  width: var(--assignee-size, 16px);
+  height: var(--assignee-size, 16px);
+  border-radius: 50%;
+  overflow: hidden;
+  line-height: 1;
+}
+.assignee > img { display: block; width: 100%; height: 100%; }
+/* You: your initial on a quiet disc (no accent fill: nothing puts text on one). */
+.assignee--me {
+  background: var(--main-surface-alt);
+  box-shadow: inset 0 0 0 1px var(--main-border);
+  color: var(--main-fg-muted);
+  font-size: calc(var(--assignee-size, 16px) * 0.56);
+  font-weight: 600;
+}
+.assignee--gone { color: var(--main-fg-faint); }
+.assignee--none { width: 18px; height: 18px; box-shadow: inset 0 0 0 1px var(--main-border); border-style: dashed; }
+
+/* The notes: the Notes page's live-preview editor (components/shared/LiveMarkdownEditor.tsx) in a quiet frame.
+   A note fills its page and scrolls; here the editor grows with its text and the sheet scrolls, the text is the
+   sheet's size, and headings are a step down from a note's (a 28px heading would shout in a 400px card).
+   These rules are more specific than notes.css's, so they hold whichever stylesheet loads last. */
+.live-md {
+  --notes-font-size: 13.5px;
+  --notes-mono: 'Fira Code', 'Menlo', ui-monospace, monospace;
+  display: flex;
+  min-height: 132px;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-md);
+  background: var(--main-bg);
+  transition: border-color 0.12s;
+}
+.live-md:focus-within { border-color: var(--main-accent); }
+.live-md .notes-editor { flex: 1; min-width: 0; cursor: text; }
+.live-md .notes-editor .cm-editor { height: auto; }
+.live-md .notes-editor .cm-scroller { overflow: visible; scrollbar-gutter: auto; line-height: 1.6; }
+.live-md .notes-editor .cm-content { max-width: none; margin: 0; padding: 9px 12px 14px; }
+.live-md .notes-editor .cm-md-h1 { font-size: 19px; padding: 8px 0 3px; }
+.live-md .notes-editor .cm-md-h2 { font-size: 16.5px; padding: 7px 0 2px; }
+.live-md .notes-editor .cm-md-h3 { font-size: 15px; padding: 6px 0 2px; }
+.live-md .notes-editor .cm-md-h4 { font-size: 14px; padding: 4px 0 1px; }
+/* While the editor's chunk loads: the notes as plain text, in the same box at the same size. */
+.task-notes-loading {
+  display: block;
+  box-sizing: border-box;
+  padding: 9px 12px 14px;
+  color: var(--main-fg);
+  font-size: 13.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.task-activity { margin-top: 2px; }
+.task-activity-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 6px 0 2px;
+  margin-left: -2px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--main-fg-muted);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.task-activity-toggle:hover { color: var(--main-fg); }
+.task-activity-toggle:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+.task-activity-toggle > svg:first-child { transition: transform 0.15s ease; }
+.task-activity-toggle > svg.is-open { transform: rotate(90deg); }
+.task-activity-toggle > svg { color: var(--main-fg-faint); }
+.task-activity-list { margin: 4px 0 0; padding: 0 8px 0 0; list-style: none; }
+.task-activity-list li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+  color: var(--main-fg-muted);
+  font-size: 12px;
+}
+.task-activity-list time { flex-shrink: 0; color: var(--main-fg-faint); font-variant-numeric: tabular-nums; }
+.task-activity-empty { color: var(--main-fg-faint); }
+.task-activity-what { flex: 1; min-width: 0; }
+.task-activity-list li.is-agent .task-activity-what { color: var(--main-fg); }
+/* What an agent said it did or found, under its line. */
+.task-activity-outcome { display: block; margin-top: 2px; color: var(--main-fg-muted); overflow-wrap: anywhere; }
+.task-activity-undo {
+  flex-shrink: 0;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-sm);
+  background: var(--main-bg);
+  color: var(--main-fg-muted);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.task-activity-undo:not(:disabled):hover { background: var(--main-surface); color: var(--main-fg); }
+.task-activity-undo:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+.task-activity-undo:disabled { opacity: 0.5; cursor: default; }
+
+/* ── The Board (components/tasks/TasksBoard.tsx) ──
+   Four columns in the page's frame, each headed like a group of the List (the same label and rule), cards under
+   it. A board is cards by nature, but quiet ones: a hairline frame on the page's background, no shadow until one
+   is picked up. */
+.board { margin-top: 6px; }
+.board-columns { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; align-items: start; }
+.board-column { min-width: 0; display: flex; flex-direction: column; border-radius: var(--radius-md); }
+.board-column-label { padding-left: 4px; padding-right: 4px; }
+.board-cards { display: flex; flex-direction: column; gap: 8px; min-height: 96px; padding: 10px 0 12px; }
+.board-column.is-over { background: color-mix(in srgb, var(--main-accent) 5%, transparent); box-shadow: 0 0 0 6px color-mix(in srgb, var(--main-accent) 5%, transparent); }
+/* Where a dragged card would land. */
+.board-drop { height: 2px; margin: -5px 2px; border-radius: 1px; background: var(--main-accent); }
+.board-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  /* Room to read as a card, not a row: a one-line card is still 88px, with what's under the title at its foot. */
+  min-height: 88px;
+  padding: 14px 14px 13px;
+  /* A faint lift off the page, so a card reads as a thing and not an outline (on a dark page a bare frame looked hollow). */
+  border: 1px solid color-mix(in srgb, var(--main-border) 85%, transparent);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--main-surface) 45%, var(--main-bg));
+  cursor: pointer;
+  transition: border-color 0.1s, background 0.1s;
+}
+.board-card:hover { border-color: var(--main-border); background: color-mix(in srgb, var(--main-surface) 80%, var(--main-bg)); }
+.board-card.is-active { border-color: var(--main-border); background: var(--main-surface); }
+.board-card:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+.board-card[draggable="true"] { cursor: grab; }
+.board-card.is-dragging { opacity: 0.45; }
+/* Box, title, who it's for. The ⋯ sits over the picture's place on hover, so the title row keeps one shape. */
+.board-card-top { position: relative; flex: 1; display: flex; align-items: flex-start; gap: 10px; }
+.board-card-who { flex-shrink: 0; display: inline-flex; margin-top: 0.5px; }
+.board-card-top:not(:has(.board-card-who)) .board-card-title { padding-right: 20px; }
+.board-card-title {
+  flex: 1;
+  min-width: 0;
+  color: var(--main-fg);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+.board-card.is-done .board-card-title { color: var(--main-fg-faint); text-decoration: line-through; }
+.board-card.is-done .task-chips { opacity: 0.7; }
+/* No checkbox on a card: its column is its status, so finishing one is moving it to Done. */
+.board-card .task-chips { margin-left: 0; flex-wrap: wrap; row-gap: 4px; }
+.board-card-flag { align-self: flex-start; }
+/* The card's ⋯ (Move to…): there for the keyboard and touch always, for the mouse on hover. */
+.board-card-menu { position: absolute; top: -3px; right: -5px; }
+.board-card:hover .board-card-who,
+.board-card:focus-within .board-card-who,
+.board-card-top:has(.board-card-more.active) .board-card-who { visibility: hidden; }
+.board-card-more {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--main-fg-faint);
+  cursor: pointer;
+  opacity: 0;
+}
+.board-card:hover .board-card-more,
+.board-card:focus-within .board-card-more,
+.board-card-more.active { opacity: 1; }
+.board-card-more:hover,
+.board-card-more.active { background: var(--main-surface-alt); color: var(--main-fg); }
+.board-card-more:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+.board-card-menu .sidebar-dropdown { top: calc(100% + 4px); min-width: 190px; }
+.board-zero { padding-top: 44px; }
+/* Touch: the ⋯ is always there, beside the picture rather than over it. */
+@media (hover: none) {
+  .board-card-more { opacity: 1; }
+  .board-card-menu { position: static; flex-shrink: 0; margin: -4px -4px -4px -4px; }
+  .board-card .board-card-who { visibility: visible; }
+  .board-card-top:not(:has(.board-card-who)) .board-card-title { padding-right: 0; }
+}
+
+/* ── A task's run (components/tasks/TaskRun.tsx) ──
+   A task given to Rye or an agent is worked on by the server. Its state is one quiet word with a small mark:
+   a spinner while it works, an amber dot when it waits for you (the sidebar's waiting colour), the danger
+   colour only when it failed. No fills: it sits in rows and cards among the other chips. */
+.task-run-chip { color: var(--main-fg-muted); }
+.task-run-chip.is-failed,
+.task-run-chip.is-failed > svg { color: var(--color-danger); }
+.task-run-spinner { width: 10px; height: 10px; }
+.task-run-dot { flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--main-warning); }
+.task-waiting-badge { border-color: color-mix(in srgb, var(--main-warning) 45%, var(--main-border)); color: var(--main-warning-text); }
+
+/* On a card: a ruled line under the chips. Its head is one row of fixed height, so a run moving from Queued to
+   Running to its end changes words, not the card's height; what it asked or found adds up to two lines. */
+.task-run-line { display: flex; flex-direction: column; gap: 4px; margin: 0 -2px 0 0; padding-top: 8px; border-top: 1px solid var(--main-border); }
+.task-run-head { display: flex; align-items: center; gap: 8px; min-height: 22px; }
+.task-run-state {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--main-fg-muted);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.task-run-state > svg { flex-shrink: 0; color: var(--main-fg-faint); }
+.task-run-time { color: var(--main-fg-faint); font-weight: 400; font-variant-numeric: tabular-nums; }
+.task-run-line.is-waiting .task-run-state { color: var(--main-warning-text); }
+.task-run-line.is-failed .task-run-state,
+.task-run-line.is-failed .task-run-state > svg { color: var(--color-danger); }
+.task-run-words {
+  margin: 0;
+  color: var(--main-fg-muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+.task-run-line.is-done .task-run-words { color: var(--main-fg); }
+.board-card.is-done .task-run-line.is-done .task-run-words { color: var(--main-fg-muted); }
+.task-run-actions { flex-shrink: 0; display: inline-flex; align-items: center; gap: 2px; }
+.task-run-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--main-fg-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.task-run-btn:hover:not(:disabled) { background: var(--main-surface-alt); color: var(--main-fg); }
+.task-run-btn:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+.task-run-btn:disabled { opacity: 0.5; cursor: default; }
+.task-run-btn > svg { flex-shrink: 0; }
+
+/* In the opened task: the runs, newest first. A row opens that run's chat. */
+.task-runs { margin: 4px 0 2px; padding: 8px 0 4px; border-top: 1px solid var(--main-border); }
+.task-runs-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 26px; padding: 0 8px; }
+.task-runs-head .task-field-label { width: auto; }
+.task-runs-empty { margin: 2px 8px 6px; color: var(--main-fg-faint); font-size: 12.5px; }
+.task-runs-list { margin: 2px 0 0; padding: 0; list-style: none; }
+.task-runs-item + .task-runs-item { border-top: 1px solid var(--main-border); }
+.task-runs-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--main-fg);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.task-runs-row:hover { background: var(--main-surface-alt); }
+.task-runs-row:focus-visible { outline: 2px solid var(--main-accent); outline-offset: -2px; }
+.task-runs-state { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-runs-state > svg { flex-shrink: 0; color: var(--main-fg-faint); }
+.task-runs-item.is-failed .task-runs-state,
+.task-runs-item.is-failed .task-runs-state > svg { color: var(--color-danger); }
+.task-runs-item.is-waiting .task-runs-state { color: var(--main-warning-text); }
+.task-runs-meta { flex-shrink: 0; margin-left: auto; color: var(--main-fg-faint); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.task-runs-chat { flex-shrink: 0; color: var(--main-fg-faint); }
+.task-runs-outcome { margin: 0 8px 8px 8px; color: var(--main-fg-muted); font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; }
+
+/* A chat that is a task's run says so in its header: "Task: <title>", which opens the task. The title gives
+   way to it (the pill keeps its size until the title is down to nothing). */
+.chat-header-title.chat-header-title--extra { display: flex; align-items: center; min-width: 0; }
+.chat-header-title--extra > .chat-header-title-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.chat-header-task {
+  flex-shrink: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  max-width: 320px;
+  margin-left: 10px;
+  padding: 0 9px;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-pill);
+  background: none;
+  color: var(--main-fg-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  animation: chat-header-in 0.2s ease backwards;
+}
+.chat-header-task:hover { background: var(--main-surface); color: var(--main-fg); }
+.chat-header-task:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+.chat-header-task > svg { flex-shrink: 0; color: var(--main-fg-faint); }
+.chat-header-task > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) { .chat-header-task { animation: none; } }
+
+/* The page's toolbar answers to its own width (list-page.css makes .list-head a container): in a narrow frame
+   the filters shrink, and Open / Done, which the Done group's own disclosure also covers, gives way first. */
+.list-filter.tasks-filter { width: 128px; }
+@container list-head (max-width: 720px) {
+  .list-filter.tasks-filter { width: 112px; }
+  .list-filter.tasks-filter--show { display: none; }
+}
+@container list-head (max-width: 480px) {
+  .list-filter.tasks-filter .list-filter-icon { display: none; }
+  .list-filter.tasks-filter { width: 96px; }
+}
+/* A frame too narrow for four columns of cards: the columns keep a readable width and the board scrolls inside
+   itself, never the page. */
+@media (min-width: 768px) and (max-width: 1100px) {
+  .board-columns { grid-template-columns: repeat(4, minmax(200px, 1fr)); overflow-x: auto; padding-bottom: 8px; }
+}
+
+/* ── A task named in a chat: "T-12" ──
+   In a reply (components/tasks/TaskRefPill.tsx): a small tag in the UI font that opens the task. It sits in a
+   line of the reply's text, so it is no taller than that line and moves nothing. */
+.task-ref-pill {
+  display: inline-block;
+  margin: 0 1px;
+  padding: 0 6px;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-pill);
+  background: var(--main-surface);
+  color: var(--main-fg);
+  font-family: var(--font-ui);
+  font-size: 0.82em;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  white-space: nowrap;
+  vertical-align: baseline;
+  cursor: pointer;
+  transition: border-color 0.1s, background 0.1s;
+}
+.task-ref-pill:hover { border-color: color-mix(in srgb, var(--main-accent) 45%, var(--main-border)); background: var(--main-surface-alt); }
+.task-ref-pill:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+.task-ref-pill.is-done { color: var(--main-fg-muted); }
+/* In the composer: the suggestions under "#" or "T-" (the @agent suggestions' list, one line each: number,
+   title, where it stands), the number on a task's chip, and the "#" beside "Task" in the + menu, which says
+   what to type instead, the way a menu shows a shortcut. */
+.attach-menu-item-typed {
+  flex-shrink: 0;
+  min-width: 18px;
+  box-sizing: border-box;
+  padding: 0 5px;
+  border: 1px solid var(--sidebar-menu-border);
+  border-radius: var(--radius-sm);
+  color: var(--main-fg-muted);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 16px;
+  text-align: center;
+}
+.mention-task { gap: 0; min-height: 30px; }
+.mention-task .task-number { flex-shrink: 0; }
+.mention-task-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.mention-task.is-done .mention-task-title { color: var(--main-fg-muted); }
+.mention-task-status { flex-shrink: 0; margin-left: 10px; color: var(--main-fg-faint); font-size: 11.5px; white-space: nowrap; }
+.attachment-task-number { color: var(--main-fg-muted); font-variant-numeric: tabular-nums; }
+.attach-picker-label .task-number { min-width: 2.6em; }
+
+/* ── Notices: a reminder that came due, "Deleted · Undo" ──
+   The folder toast's card, in the window's bottom right corner; above the folder toast when both show. */
+.task-toast-region {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 600;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+.task-toast-region > * { pointer-events: auto; }
+body:has(.folder-toast-region .folder-toast) .task-toast-region,
+body:has(.notify-nudge-region .folder-toast) .task-toast-region { bottom: 140px; }
+/* In a chat the composer is docked at the foot, and a reminder stays up until it is answered: it sits above the
+   composer rather than over the Send button. */
+body:has(.input-bar-wrap:not(.input-bar-wrap--hero):not(.input-bar-wrap--compact)) .task-toast-region { bottom: 152px; }
+.task-toast { grid-template-columns: auto 1fr auto; padding-bottom: 14px; }
+.task-toast-title { font-weight: 600; overflow-wrap: anywhere; }
+.task-toast-detail { font-variant-numeric: normal; overflow-wrap: anywhere; }
+.task-toast-close { align-self: start; margin: -4px -4px 0 0; width: 24px; height: 24px; display: inline-grid; place-items: center; padding: 0; border-radius: var(--radius-sm); }
+.task-toast .folder-toast-actions { grid-column: 2 / -1; }
+
+/* ── Home: the Today strip (components/tasks/HomeToday.tsx) ──
+   Under the composer. Its height is known before its tasks are (--home-today-rows, remembered from
+   last time), so the starter prompts below don't jump when they arrive. */
+.home-today { display: flex; flex-direction: column; margin: -8px 0; }
+.home-today.is-loading { min-height: calc(32px + var(--home-today-rows, 0) * 37px); }
+.home-today-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--main-border);
+}
+.home-today-title { margin: 0; color: var(--main-fg-muted); font: inherit; font-size: 12px; font-weight: 500; }
+.home-today-overdue { color: var(--color-danger); font-size: 12px; }
+.home-today-all {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 6px;
+  margin-right: -6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--main-fg-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.home-today-all:hover { background: var(--main-surface); color: var(--main-fg); }
+.home-today-all:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+
+/* The search dialog's task rows: the tick is the task's state, the time sits where a chat's date does. */
+.chat-search-list [data-kind="chat"].chat-search-task { font-weight: 500; }
+.chat-search-task.is-done .chat-search-title-text { color: var(--main-fg-faint); text-decoration: line-through; }
+.chat-search-task .chat-search-when.is-late { color: var(--color-danger); }
+
+/* ── Phone width (MOBILE_BREAKPOINT in utils/viewport.ts) ──
+   Fields at 16px (iOS zooms into anything smaller), rows a little taller with the chips under the
+   title, bigger boxes to tick, and the opened task as a full-screen sheet. */
+@media (max-width: 767px) {
+  .tasks-add-field { height: 44px; }
+  .tasks-add-input { font-size: 16px; }
+  .tasks-add-key { display: none; }
+  /* Room for the preview row at its two-line height (title, then chips), so typing still moves nothing. */
+  .tasks-add-preview { height: auto; min-height: 64px; }
+  .tasks-add-hint { white-space: normal; padding: 0 4px; }
+  .tasks-group-label { padding-left: 4px; padding-right: 4px; }
+  .task-row { min-height: 44px; padding: 0 4px; gap: 12px; }
+  .task-row-main { flex-wrap: wrap; row-gap: 3px; column-gap: 8px; padding: 10px 0; }
+  .task-title { flex: 1 1 100%; white-space: normal; overflow-wrap: anywhere; font-size: 15px; line-height: 1.35; }
+  .task-chips { margin-left: 0; flex-wrap: wrap; row-gap: 3px; }
+  .task-row--preview .task-title { flex: 1 1 100%; }
+  .task-check { width: 20px; height: 20px; border-radius: 6px; }
+  .task-check::before { inset: -12px; }
+
+  .task-sheet {
+    inset: 0;
+    width: auto;
+    max-width: none;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+    animation: none;
+  }
+  .task-sheet-head { height: 55px; padding: 12px 12px 12px 8px; }
+  .task-sheet-head .artifacts-icon-btn { width: 36px; height: 36px; }
+  .task-sheet-body { padding: 16px 16px 24px; }
+  .task-sheet-title { font-size: 19px; }
+  .task-field { grid-template-columns: 92px minmax(0, 1fr); min-height: 40px; }
+  .task-field-label { font-size: 14px; }
+  .task-field-input { height: 40px; font-size: 16px; }
+  .task-field-clear { opacity: 1; width: 32px; height: 32px; }
+  .task-labels { min-height: 40px; }
+  .task-labels-input { height: 28px; font-size: 16px; }
+  .task-field-button { height: 40px; font-size: 16px; }
+  .live-md { --notes-font-size: 16px; min-height: 160px; }
+  .task-notes-loading { font-size: 16px; }
+
+  /* The Board: one column at a time, picked from a row of four; cards move with their menu. */
+  .board-picker { display: flex; margin: 2px 0 4px; padding: 2px; }
+  .board-picker .sop-diff-tab { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 34px; padding: 0 4px; font-size: 13px; white-space: nowrap; }
+  .board-picker-count { color: var(--main-fg-faint); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+  .board-columns { grid-template-columns: minmax(0, 1fr); }
+  .board-cards { min-height: 160px; }
+  .board-card { padding: 14px; }
+  .board-card-title { font-size: 15px; }
+  .board-card-more { width: 32px; height: 32px; opacity: 1; }
+
+  .task-toast-region { left: 16px; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); }
+  .task-toast-region .folder-toast { width: auto; max-width: none; }
+
+  .home-today { margin: 0; }
+  /* Rows are taller here, and taller still when their chips wrap under the title. */
+  .home-today.is-loading { min-height: calc(33px + var(--home-today-rows, 0) * 52px); }
+  .home-today-head { padding: 0 4px; }
+}

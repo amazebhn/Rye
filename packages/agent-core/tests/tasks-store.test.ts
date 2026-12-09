@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
-import { checklistProgress, dayKey, groupTasks, taskGroup, taskIsLate, zoneParts, zonedEpoch, type Task } from "@rye/shared";
+import { checklistItems, checklistProgress, dayKey, findTaskRefs, formatTaskRef, groupTasks, parseTaskRef, suggestTasks, taskGroup, taskIsLate, toggleChecklistItem, typedTaskRef, zoneParts, zonedEpoch, type Task } from "@rye/shared";
 import { DONE_KEEP_MS, TaskError, cleanLabel, describeReminderTime } from "../src/tasks/service.js";
 import { DELETED_KEEP_MS, SCHEMA_VERSION, TaskStore } from "../src/tasks/store.js";
 import { DAY, HOUR, MINUTE, NY, tasks, wall } from "./tasks-test-utils.js";
@@ -102,6 +102,20 @@ describe("where a task sits in the List", () => {
     expect(checklistProgress("Just words.\n- a plain item")).toBeNull();
     expect(checklistProgress("- [ ] one\n- [x] two\n  * [X] three\n1. [ ] four")).toEqual({ done: 2, total: 4 });
     expect(checklistProgress("```\n- [ ] in code\n```\n- [x] real")).toEqual({ done: 1, total: 1 });
+
+    const notes = "Before the trip:\n- [ ] book flights\n- [x] renew passport\n```\n- [ ] in code\n```\n1. [ ] pack";
+    expect(checklistItems(notes)).toEqual([
+      { line: 1, checked: false, text: "book flights" },
+      { line: 2, checked: true, text: "renew passport" },
+      { line: 6, checked: false, text: "pack" },
+    ]);
+    // Ticking one changes only its box; a line that isn't an item is left alone.
+    expect(toggleChecklistItem(notes, 1)).toBe(notes.replace("- [ ] book flights", "- [x] book flights"));
+    expect(toggleChecklistItem(notes, 2)).toBe(notes.replace("- [x] renew", "- [ ] renew"));
+    expect(toggleChecklistItem(notes, 6)).toBe(notes.replace("1. [ ] pack", "1. [x] pack"));
+    expect(toggleChecklistItem(notes, 0)).toBe(notes);
+    expect(toggleChecklistItem(notes, 4)).toBe(notes);
+    expect(toggleChecklistItem(notes, 99)).toBe(notes);
   });
 });
 
@@ -149,7 +163,7 @@ describe("tasks: the store", () => {
     expect(store.columns("tasks")).toEqual(expect.arrayContaining([
       "id", "title", "notes", "status", "assignee", "due_at", "due_all_day", "remind_at", "reminded_at", "remind_late", "remind_via",
       "start_at", "repeat_rule", "if_missed", "next_run_at", "labels", "links", "created_by", "position", "created_at", "updated_at",
-      "completed_at", "deleted_at",
+      "completed_at", "deleted_at", "number",
     ]));
     expect(store.columns("task_activity")).toEqual(["id", "task_id", "at", "actor", "action", "changes"]);
     store.close();
@@ -278,6 +292,210 @@ describe("tasks: the store", () => {
     expect(service.list({ q: "nothing like it" }).tasks).toEqual([]);
     // Labels count every task that isn't deleted, most used first.
     expect(service.list().labels).toEqual([{ label: "home", count: 2 }, { label: "garden", count: 1 }, { label: "money", count: 1 }]);
+  }));
+});
+
+describe("tasks: numbers (T-12)", () => {
+  test("a reference is read from T-12, t12 and #T-12, and nothing else", () => {
+    expect(formatTaskRef(12)).toBe("T-12");
+    expect(formatTaskRef({ number: 7 })).toBe("T-7");
+    for (const [text, number] of [["T-12", 12], ["t-12", 12], ["t12", 12], ["T12", 12], ["#T-12", 12], ["#t12", 12], ["  T-3 ", 3], ["T-007", 7], ["T-1234567", 1234567]] as const) {
+      expect(parseTaskRef(text)).toBe(number);
+    }
+    for (const text of ["", "12", "#12", "T-", "T-0", "T-00", "T--12", "T 12", "T-12a", "aT-12", "T-12 now", "TT-12", "T-12345678", "T-1.5", "T-−1", "task 12", "##T-12"]) {
+      expect(parseTaskRef(text)).toBeNull();
+    }
+  });
+
+  test("references in running text: whole words written T-12", () => {
+    const found = (text: string) => findTaskRefs(text).map((r) => text.slice(r.start, r.end));
+    expect(findTaskRefs("See T-12 and (T-3), then T-40.")).toEqual([
+      { number: 12, start: 4, end: 8 },
+      { number: 3, start: 14, end: 17 },
+      { number: 40, start: 25, end: 29 },
+    ]);
+    expect(found("T-1")).toEqual(["T-1"]);
+    expect(found("**T-12**: done; T-13, T-14/T-15")).toEqual(["T-12", "T-13", "T-14", "T-15"]);
+    // Not a task: lower case in prose, part of a longer word or code, a range of numbers, T-0.
+    expect(found("t-12 t12 ST-12 UT-12 T-12a T-12_x T-12-3 xT-12 T-0 T- 12 T-12345678 T-shirt -T-12 _T-12")).toEqual([]);
+  });
+
+  test("a task being typed in a message: # at the start of a word, or T-", () => {
+    // "#" opens the list at once; what follows on the line narrows it.
+    expect(typedTaskRef("#")).toEqual({ via: "#", query: "", length: 1 });
+    expect(typedTaskRef("where are we on #")).toEqual({ via: "#", query: "", length: 1 });
+    expect(typedTaskRef("#12")).toEqual({ via: "#", query: "12", length: 3 });
+    expect(typedTaskRef("is #T-12")).toEqual({ via: "#", query: "T-12", length: 5 });
+    expect(typedTaskRef("see (#invoice")).toEqual({ via: "#", query: "invoice", length: 8 });
+    expect(typedTaskRef("#wire fee")).toEqual({ via: "#", query: "wire fee", length: 9 });
+    expect(typedTaskRef("#12 ")).toEqual({ via: "#", query: "12 ", length: 4 });
+    expect(typedTaskRef("line one\n#in")).toEqual({ via: "#", query: "in", length: 3 });
+    // The number itself is the second way in.
+    expect(typedTaskRef("T-")).toEqual({ via: "T-", query: "", length: 2 });
+    expect(typedTaskRef("is t-1")).toEqual({ via: "T-", query: "1", length: 3 });
+    expect(typedTaskRef("see (T-12")).toEqual({ via: "T-", query: "12", length: 4 });
+    expect(typedTaskRef("# Heading\nT-3")).toEqual({ via: "T-", query: "3", length: 3 });
+    // Code that is closed again is not in the way.
+    expect(typedTaskRef("run `ls` then #4")).toEqual({ via: "#", query: "4", length: 2 });
+    expect(typedTaskRef("```\nx = 1\n```\n#4")).toEqual({ via: "#", query: "4", length: 2 });
+
+    const never = [
+      // A Markdown heading: "#" then a space, at any level.
+      "# ", "# Heading", "## ", "##", "### Plan", "text\n# ",
+      // Not the start of a word, or part of an address or an entity.
+      "C#", "issue#3", "a_#x", "https://rye.dev/#top", "&#39", "#a#b",
+      // Inside code: an open backtick, an open fence.
+      "`#12", "see `x #in", "```\n#12", "```sql\nSELECT 1 -- #1", "``` \n`a` T-1",
+      // Gone on too long to be a task, or just not one.
+      `#${"x".repeat(41)}`, "", "T", "T-12 ", "T-12a", "ST-1", "the-T-1", "T-shirt", "x_T-1", "T--", "T-12345678", "12",
+    ];
+    for (const text of never) expect(typedTaskRef(text)).toBeNull();
+  });
+
+  test("the tasks offered for what is typed: open ones, a number, or words of a title", tasks((t) => {
+    const service = t.service();
+    const titles = ["Buy stamps", "Call the bank about the wire fee #money", "Renew the passport", "Send the invoices #money", "Reconcile the invoice ledger", "Plan the 2026 budget"];
+    for (const line of titles) service.create({ line });
+    for (const letter of "abcdefg") service.create({ title: `Chore ${letter}` });
+    service.update(service.getByNumber(2).id, { dueAt: wall("2026-12-08"), dueAllDay: true });
+    service.update(service.getByNumber(3).id, { status: "done" });
+    const list = service.list().tasks;
+    const offered = (query: string, limit?: number) => suggestTasks(list, query, t.clock.now, NY, limit).map((task) => task.number);
+    const sorted = (query: string) => offered(query).sort((a, b) => a - b);
+
+    // Nothing to narrow by ("#", "T-", "#T-"): the open tasks in the List's order (due today first), at most 8.
+    expect(offered("")[0]).toBe(2);
+    expect(offered("")).toHaveLength(8);
+    expect(offered("", 20)).toHaveLength(12);
+    expect(offered("", 20)).not.toContain(3);
+    expect(offered("T-", 20)).toEqual(offered("", 20));
+    // A number: exactly it, then the numbers that start with it, lowest first; a done task is found by its number.
+    expect(offered("1")).toEqual([1, 10, 11, 12, 13]);
+    expect(offered("T-1")).toEqual([1, 10, 11, 12, 13]);
+    expect(offered("12")).toEqual([12]);
+    expect(offered("t12")).toEqual([12]);
+    expect(offered(" T-12 ")).toEqual([12]);
+    expect(offered("3")).toEqual([3]);
+    expect(offered("1", 2)).toEqual([1, 10]);
+    expect(offered("0")).toEqual([]);
+    expect(offered("14")).toEqual([]);
+    // Bare digits are also words of a title; "T-…" is only ever a number.
+    expect(offered("2026")).toEqual([6]);
+    expect(offered("T-2026")).toEqual([]);
+    // Words: each starts a word of the title, in any order; labels count; open ones before done.
+    expect(sorted("invoice")).toEqual([4, 5]);
+    expect(offered("inv led")).toEqual([5]);
+    expect(offered("wire fee")).toEqual([2]);
+    expect(offered("fee wire ")).toEqual([2]);
+    expect(offered("BANK")).toEqual([2]);
+    expect(sorted("money")).toEqual([2, 4]);
+    expect(offered("pass")).toEqual([3]);
+    expect(offered("the").at(-1)).toBe(3);
+    expect(offered("chore")).toHaveLength(7);
+    expect(offered("chore", 3)).toHaveLength(3);
+    // Not the middle of a word, and every word must be there.
+    expect(offered("voice")).toEqual([]);
+    expect(offered("wire zzz")).toEqual([]);
+    expect(offered("1 priority")).toEqual([]);
+  }));
+
+  test("numbers are given in order and found again", tasks((t) => {
+    const service = t.service();
+    const a = service.create({ title: "A" });
+    const b = service.create({ title: "B" }, "agent-7");
+    const c = service.create({ line: "c tomorrow" });
+    expect([a.number, b.number, c.number]).toEqual([1, 2, 3]);
+    expect(service.list().tasks.map((task) => task.number)).toEqual([3, 2, 1]);
+    expect(service.get(b.id).number).toBe(2);
+    expect(service.getByNumber(2).title).toBe("B");
+    expect(service.find({ number: 3 })?.id).toBe(c.id);
+    expect(service.find({ number: 9 })).toBeNull();
+    expect(() => service.getByNumber(9)).toThrow("There is no task T-9.");
+    // A change never touches it, and it isn't a field a caller can set.
+    expect(service.update(b.id, { title: "B2", status: "done" }).number).toBe(2);
+    expect(() => service.update(b.id, { number: 5 })).toThrow("Unknown field: number.");
+    expect(() => service.create({ title: "D", number: 1 })).toThrow("Unknown field: number.");
+  }));
+
+  test("a number is never given out twice, not after a delete, a purge, or the ids starting over", tasks((t) => {
+    const service = t.service();
+    const a = service.create({ title: "A" });
+    const b = service.create({ title: "B" });
+    const c = service.create({ title: "C" });
+    // Deleted: its number is not free, and it is not found by it.
+    service.remove(c.id);
+    expect(service.find({ number: 3 })).toBeNull();
+    expect(() => service.getByNumber(3)).toThrow("There is no task T-3.");
+    expect(service.create({ title: "D" }).number).toBe(4);
+    // Restored: the same number as before.
+    expect(service.restore(c.id).number).toBe(3);
+
+    // The newest task deleted and purged for good: the next one still doesn't get its number.
+    const e = service.create({ title: "E" });
+    expect(e.number).toBe(5);
+    service.remove(e.id);
+    t.clock.now += DELETED_KEEP_MS + HOUR;
+    service.scheduler.tick();
+    expect(() => service.restore(e.id)).toThrow("There is no deleted task with that id.");
+    expect(service.create({ title: "F" }).number).toBe(6);
+
+    // Even if the database handed an id out again, the number would be new: it is counted apart from the rows.
+    const f = service.getByNumber(6);
+    service.remove(f.id);
+    t.clock.now += DELETED_KEEP_MS + HOUR;
+    service.scheduler.tick();
+    service.close();
+    const raw = new Database(t.dbPath);
+    raw.exec("DELETE FROM sqlite_sequence WHERE name = 'tasks'");
+    expect((raw.query("SELECT value FROM meta WHERE key = 'last_task_number'").get() as { value: string }).value).toBe("6");
+    raw.close();
+    const again = t.service();
+    const g = again.create({ title: "G" });
+    // E's old id comes round again (E and F are gone for good), but not E's number, nor F's.
+    expect(g.id).toBe(e.id);
+    expect(g.number).toBe(7);
+    expect(again.list().tasks.map((task) => task.number).sort()).toEqual([1, 2, 3, 4, 7]);
+    expect([a.number, b.number]).toEqual([1, 2]);
+  }));
+
+  test("tasks from before numbers get theirs by when they were made, deleted ones too, once", tasks((t) => {
+    const first = t.service();
+    for (const title of ["Third made", "First made", "Deleted, second made", "Fourth made"]) first.create({ title });
+    first.remove(3);
+    first.close();
+    // What an earlier build left: no number column, no count.
+    const raw = new Database(t.dbPath);
+    raw.exec("DROP INDEX idx_tasks_number");
+    raw.exec("ALTER TABLE tasks DROP COLUMN number");
+    raw.exec("DELETE FROM meta");
+    const at = t.clock.now;
+    for (const [id, created] of [[1, at + 3000], [2, at + 1000], [3, at + 2000], [4, at + 3000]]) raw.query("UPDATE tasks SET created_at = ? WHERE id = ?").run(created, id);
+    raw.close();
+
+    const service = t.service();
+    // Oldest first; two made at the same moment go by id.
+    const numbers = () => Object.fromEntries(service.list().tasks.map((task) => [task.title, task.number]));
+    expect(numbers()).toEqual({ "First made": 1, "Third made": 3, "Fourth made": 4 });
+    expect(service.restore(3)).toMatchObject({ title: "Deleted, second made", number: 2 });
+    expect(service.create({ title: "New" }).number).toBe(5);
+    const store = new TaskStore(t.dbPath);
+    expect(store.schemaVersion()).toBe(SCHEMA_VERSION);
+    expect(store.columns("tasks")).toContain("number");
+    expect(store.meta("last_task_number")).toBe("5");
+    store.close();
+    service.close();
+
+    // Opening again changes nothing.
+    const later = t.service();
+    expect(Object.fromEntries(later.list().tasks.map((task) => [task.title, task.number]))).toEqual({
+      "First made": 1, "Deleted, second made": 2, "Third made": 3, "Fourth made": 4, New: 5,
+    });
+    // A row written without one (an older build still running beside this one) is numbered at the next open.
+    later.close();
+    const beside = new Database(t.dbPath);
+    beside.query("INSERT INTO tasks (title, created_at, updated_at) VALUES ('From the old build', ?, ?)").run(at + 9000, at + 9000);
+    beside.close();
+    expect(t.service().list().tasks.find((task) => task.title === "From the old build")?.number).toBe(6);
   }));
 });
 

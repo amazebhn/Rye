@@ -8,10 +8,11 @@ import { clefDecide, clefTarget, resolveClefModel } from "./clef.js";
 import { chatDecide, resolveChatDecisionModelId } from "./chat.js";
 import { ollamaDecide, resolveOllamaDecisionModel } from "./ollama.js";
 import type { Answers, DecideOptions, Questions } from "./types.js";
+import { ambientScope } from "../pii/service.js";
 
 export * from "./types.js";
 export { CLEF_MODELS, clefTarget } from "./clef.js";
-export { listOllamaDecisionModels, ollamaDecisionModelsOrEmpty, warmOllamaDecisionModel } from "./ollama.js";
+export { listOllamaDecisionModels, ollamaDecisionModelsOrEmpty, ollamaDecisionReadyAt, ollamaDecisionWarming, warmOllamaDecisionModel } from "./ollama.js";
 
 export async function decide(
   state: unknown,
@@ -23,8 +24,13 @@ export async function decide(
   switch (settings.decision.provider) {
     case "ollama":
       return ollamaDecide(settings, state, questions, opts);
-    case "clef":
-      return clefDecide(settings, state, questions, opts);
+    case "clef": {
+      // PII mode: Clef is a hosted endpoint that doesn't go through `models`, so what it is sent is
+      // tokenized here (the "chat" backend is covered by the models guard, Ollama stays on the machine).
+      // Its answers are numbers and option ids, so there is nothing to restore.
+      const pii = ambientScope();
+      return pii ? clefDecide(settings, pii.tokenizeDeep(state), pii.tokenizeDeep(questions), opts) : clefDecide(settings, state, questions, opts);
+    }
     case "chat":
       return chatDecide(settings, state, questions, opts);
     default:

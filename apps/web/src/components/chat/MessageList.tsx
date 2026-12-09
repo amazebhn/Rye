@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom";
 import React, {
   useCallback,
   useEffect,
@@ -8,7 +9,7 @@ import React, {
 } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type { PendingPrompt } from "@rye/shared";
+import { mergePiiStats, piiMaskedLine, type PendingPrompt, type PiiTurnStats } from "@rye/shared";
 import type { MessageMeta, RenderMessage } from "../../utils/types";
 import { isDenial, permissionOutcome } from "../../utils/approval";
 import { formatModelName } from "../../utils/modelNames";
@@ -28,6 +29,9 @@ import AgentHoverCard, { AgentMentionPill, AgentMentionText } from "../agents/Ag
 import MentionComposer from "./MentionComposer";
 import AttachmentChips from "./AttachmentChips";
 import SelectionActions, { clipRangeTo, type SelectionAction } from "../shared/SelectionActions";
+import { ListPlus } from "lucide-react";
+import { addAsTask, AddAsTaskButton, TaskSourceContext } from "../tasks/addAsTask";
+import { remarkTaskRefs, TASK_REF_ATTR, TaskRefPill } from "../tasks/TaskRefPill";
 import type { QuoteSource } from "../../utils/attachments";
 import { addContextToChat, quoteRef } from "../../utils/contextRefs";
 import { useAgents } from "../../contexts/AgentContext";
@@ -207,6 +211,22 @@ const ROUTED_LABELS: Record<NonNullable<MessageMeta["routed"]>, string> = {
   "follow-up": "Added a reply (Settings → Agents)",
 };
 
+/**
+ * A reply's PII-mode rows for its details card: how many values were hidden from the model, by type; how many were
+ * caught late (masked from then on, but the model had seen them); tokens the model wrote that Rye never issued; and
+ * anything sent unchecked under "send and warn".
+ */
+function piiRows(pii: PiiTurnStats): Array<[string, string]> {
+  const rows: Array<[string, string]> = [];
+  rows.push(["PII mode", pii.local ? "Not masked: the model runs on this machine" : piiMaskedLine(pii) || "Nothing needed masking"]);
+  if (!pii.local) {
+    rows.push(["Late catches", pii.lateCatches === 0 ? "0" : `${pii.lateCatches} (masked now; the model saw ${pii.lateCatches === 1 ? "it" : "them"} once)`]);
+    rows.push(["Invented tokens", pii.invented.length === 0 ? "0" : `${pii.invented.length}: ${pii.invented.slice(0, 3).join(", ")}${pii.invented.length > 3 ? "…" : ""}`]);
+  }
+  if (pii.warnings.length > 0) rows.push(["Warnings", pii.warnings.join(" ")]);
+  return rows;
+}
+
 function MessageInfo({
   meta,
   toolCallCount,
@@ -299,6 +319,10 @@ function MessageInfo({
     rows.push(["Environment", meta.env === "default" ? "Default" : meta.env]);
   if (meta.status && meta.status !== "done")
     rows.push(["Status", STATUS_LABELS[meta.status]]);
+  // The decision model couldn't pick this reply's tools, so keywords did (the agent may have loaded some itself).
+  if (meta.toolPick) rows.push(["Tools", `Picked by keyword: ${meta.toolPick}`]);
+  // PII mode: what was kept from the model for this reply (docs/design/pii-mode.md §10).
+  if (meta.pii) rows.push(...piiRows(meta.pii));
   rows.push([
     "Sent",
     // Year only when it isn't this year, to keep the value short.
@@ -374,6 +398,7 @@ function mergeMeta(segments: RenderMessage[]): MessageMeta | undefined {
     costUsd: sum("costUsd"),
     unpricedCalls: sum("unpricedCalls"),
     status: last.status,
+    pii: metas.reduce<PiiTurnStats | undefined>((all, m) => (m.pii ? mergePiiStats(all, m.pii) : all), undefined),
   };
 }
 
@@ -794,6 +819,12 @@ export default function MessageList({
   afterReply,
   assistantName,
 }: Props) {
+  // In a chat that offers it (TaskSourceContext, set by App), a selection can also become a task linked to the chat.
+  const taskSource = React.useContext(TaskSourceContext);
+  const quoteActions = useMemo<SelectionAction<QuoteSource>[]>(
+    () => (taskSource ? [...QUOTE_ACTIONS, { id: "add-as-task", label: "Add as task", icon: ListPlus, onSelect: (sel) => void addAsTask(sel.text, taskSource) }] : QUOTE_ACTIONS),
+    [taskSource],
+  );
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   // Whether growing content should keep the view pinned to the bottom.
@@ -853,6 +884,35 @@ export default function MessageList({
     pinAfterRenderRef.current = true;
     setShownFrom({ chatId, from: Math.max(0, messageCountRef.current - WINDOW_MESSAGES), to: null, sized: true });
     return true;
+  }, [chatId]);
+
+  // Printing gets the whole chat, not the window on screen: every message is drawn before the browser lays the page
+  // out for paper (flushSync: the browser doesn't wait for React), and the window and the reader's place come back after.
+  useEffect(() => {
+    let saved: { from: number; to: number | null; fromBottom: number } | null = null;
+    const before = () => {
+      const el = scrollRef.current;
+      if (!el || (fromRef.current === 0 && toRef.current === null)) return;
+      saved = { from: fromRef.current, to: toRef.current, fromBottom: el.scrollHeight - el.scrollTop };
+      flushSync(() => setShownFrom({ chatId, from: 0, to: null, sized: true }));
+    };
+    const after = () => {
+      if (!saved) return;
+      const { from, to, fromBottom } = saved;
+      saved = null;
+      flushSync(() => setShownFrom({ chatId, from, to, sized: true }));
+      const el = scrollRef.current;
+      if (el) {
+        el.scrollTop = el.scrollHeight - fromBottom;
+        lastScrollTopRef.current = el.scrollTop;
+      }
+    };
+    window.addEventListener("beforeprint", before);
+    window.addEventListener("afterprint", after);
+    return () => {
+      window.removeEventListener("beforeprint", before);
+      window.removeEventListener("afterprint", after);
+    };
   }, [chatId]);
 
   const showJump = useCallback((visible: boolean) => {
@@ -1147,7 +1207,7 @@ export default function MessageList({
       {enableQuoteActions && (
         <SelectionActions
           containerRef={contentRef}
-          actions={QUOTE_ACTIONS}
+          actions={quoteActions}
           clip={clipToReply}
           describe={quoteLabel ? (range) => { const s = describeReplySelection(range); return s && { ...s, label: quoteLabel }; } : describeReplySelection}
           label="Reply selection"
@@ -1180,6 +1240,9 @@ const ANSWER_COMPONENTS: Components = {
   span: ({ children, node: _node, ...props }) => {
     const slug = (props as Record<string, unknown>)["data-agent-mention"];
     if (typeof slug === "string") return <ReplyMention slug={slug}>{children}</ReplyMention>;
+    // "T-12": a pill that opens the task, when there is one with that number.
+    const taskNumber = (props as Record<string, unknown>)[TASK_REF_ATTR];
+    if (typeof taskNumber === "string") return <TaskRefPill number={Number(taskNumber)}>{children}</TaskRefPill>;
     return <span {...props}>{children}</span>;
   },
 };
@@ -1250,7 +1313,7 @@ function AssistantSegment({
         {(!failure || answer) && (
           <ChartSessionContext.Provider value={sessionId}>
           <ReactMarkdown
-            remarkPlugins={[remarkGfm, remarkTableTitles, remarkAgentMentions]}
+            remarkPlugins={[remarkGfm, remarkTableTitles, remarkAgentMentions, remarkTaskRefs]}
             components={ANSWER_COMPONENTS}
           >
             {narrating || held ? "" : answer + (streaming && !showTyping ? "▋" : "")}
@@ -1493,6 +1556,8 @@ export function Message({
             <Copy size={14} />
           </button>
         )}
+        {/* The whole reply as a task linked to this chat; draws nothing where the chat doesn't offer it (TaskSourceContext). */}
+        {!isUserMessage && !streaming && replyMarkdown(msgs) && <AddAsTaskButton text={() => replyMarkdown(msgs)} />}
         {onRetry && lastMsg.meta?.status !== "error" && (
           <button
             type="button"

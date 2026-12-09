@@ -114,6 +114,18 @@ function normalizePendingPrompt(raw: unknown): PendingPrompt | undefined {
   return { id, type: type as PromptType, question, options, ...(raw.multiSelect === true ? { multiSelect: true } : {}) };
 }
 
+/**
+ * What a client save may not change on a chat the server runs in the background (kind `run`,
+ * chat/background.ts): besides its messages, the session it runs in, the question it is waiting on
+ * (the run sets and clears it), and how recent it is (a tab saving an older copy, e.g. marking it
+ * read, must not turn the clock back). A tab's copy can be a step behind the run; these are the
+ * fields where being behind would lose something.
+ */
+function serverOwned(kind: ChatKind | undefined, parsed: ChatHistoryRecord, stored: ChatHistoryRecord | null): Partial<ChatHistoryRecord> {
+  if (kind !== "run" || !stored) return {};
+  return { sessionId: stored.sessionId, pendingPrompt: stored.pendingPrompt, updatedAt: Math.max(parsed.updatedAt, stored.updatedAt) };
+}
+
 export function normalizeChat(raw: unknown): ChatHistoryRecord | null {
   if (!isObject(raw)) return null;
 
@@ -673,7 +685,7 @@ export class ChatStore {
     // A chat of another kind (a code session) has its messages written by the server only.
     const detailsOnly = kind.kind !== undefined || !(isObject(raw) && Array.isArray(raw.messages));
     const stored = detailsOnly ? this.get(parsed.id) : null;
-    const chat = { ...parsed, ...(stored ? { messages: stored.messages } : {}), ...this.folderFields(parsed.id), ...kind };
+    const chat = { ...parsed, ...(stored ? { messages: stored.messages } : {}), ...serverOwned(kind.kind, parsed, stored), ...this.folderFields(parsed.id), ...kind };
     this.db.transaction(() => this.write(chat))();
     return chat;
   }
@@ -711,6 +723,26 @@ export class ChatStore {
   }
 
   /**
+   * Replace a stored chat's messages from the server (a background run writing its reply as it goes;
+   * chat/background.ts), with the details that go with them. Only for a chat that exists and wasn't
+   * deleted: a run can't bring back a chat the user removed. `updatedAt` always moves forward, so a
+   * tab holding an older copy takes this one.
+   */
+  setServerMessages(id: string, messages: unknown[], patch: { pendingPrompt?: PendingPrompt | null; unread?: boolean } = {}, updatedAt = Date.now()): ChatHistoryRecord | null {
+    const stored = this.get(id);
+    if (!stored || this.isDeleted(id)) return null;
+    const chat: ChatHistoryRecord = {
+      ...stored,
+      messages,
+      updatedAt: Math.max(updatedAt, stored.updatedAt + 1),
+      ...(patch.pendingPrompt !== undefined ? { pendingPrompt: patch.pendingPrompt ?? undefined } : {}),
+      ...(patch.unread !== undefined ? { unread: patch.unread ? true : undefined } : {}),
+    };
+    this.db.transaction(() => this.write(chat))();
+    return chat;
+  }
+
+  /**
    * Called by `remove` with the stored chat when it is of another kind, before it is deleted: for a
    * code chat the kind archives its session (never deletes work). Set by the server.
    */
@@ -731,7 +763,7 @@ export class ChatStore {
         const kind = this.kindFields(parsed.id);
         // Server-written messages (a code chat's) are kept, whatever the client sent.
         const stored = kind.kind !== undefined ? this.get(parsed.id) : null;
-        const chat = { ...parsed, ...(stored ? { messages: stored.messages } : {}), ...this.folderFields(parsed.id), ...kind };
+        const chat = { ...parsed, ...(stored ? { messages: stored.messages } : {}), ...serverOwned(kind.kind, parsed, stored), ...this.folderFields(parsed.id), ...kind };
         this.write(chat);
         saved.push(chat);
       }

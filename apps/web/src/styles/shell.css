@@ -309,6 +309,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A chat's state (ChatStatusMarks), between its title and when it was active, as at the end of its sidebar row. */
+.chat-search-marks { margin-left: 0; }
 .chat-search-when {
   flex-shrink: 0;
   color: var(--main-fg-faint);
@@ -1072,181 +1074,75 @@
 
 .sidebar-footer {
   flex-shrink: 0;
-  padding: 6px 4px 8px;
+  padding: 6px 0 8px;
   border-top: 1px solid var(--color-border);
   display: flex;
-  flex-direction: column;
+  align-items: center;
   gap: 2px;
 }
 
-/* ── Status bar ──────────────────────────────────────────────────────────── */
+/* ── Profile menu (UserMenu): who you are, opening the theme and Settings ─── */
 
-.status-bar {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 12px;
-  min-height: 18px;
-}
-
-.status-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  cursor: default;
-  opacity: 0.7;
-}
-
-.status-bar-loading {
-  font-size: 11px;
-  color: var(--color-fg-faint);
-  font-family: inherit;
-}
-
-.status-dot.ok  { background: var(--color-success); }
-.status-dot.err { background: var(--color-danger); }
-
-.status-tooltip {
-  position: fixed;
-  /* The hover-card layer (with .message-info-card): over floating panels and the phone drawer. */
-  z-index: 400;
-  transform: translateY(-100%);
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  padding: 8px 10px;
-  min-width: 200px;
-  max-width: 320px;
-  box-shadow: var(--shadow-popover);
-  pointer-events: none;
-}
-
-.status-tooltip-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 7px;
-  padding: 3px 0;
-}
-
-.status-tooltip-name {
-  color: var(--color-fg-light);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.status-tooltip-error {
-  color: var(--color-fg-dim);
-  font-size: 11px;
-  font-family: monospace;
-  word-break: break-all;
-  margin-left: 4px;
-}
-
-/* ── Environment picker ─────────────────────────────────────────────────── */
-
-.env-picker {
-  position: relative;
-  padding: 2px 4px;
-}
-
-.env-picker-btn {
-  width: 100%;
+.code-menu.sidebar-user { flex: 1; min-width: 0; display: flex; }
+.sidebar-user-btn {
+  box-sizing: border-box;
+  width: calc(100% - 16px);
+  min-width: 0;
+  min-height: 36px;
+  margin: 0 8px;
+  padding: 0 8px;
   display: flex;
   align-items: center;
   gap: 8px;
+  border: 0;
+  border-radius: var(--radius-md);
   background: none;
-  border: none;
-  border-radius: var(--radius-xs);
-  padding: 5px 8px;
-  cursor: pointer;
-  font-family: inherit;
-  font-size: 13px;
   color: var(--color-fg-light);
+  font-family: var(--font-ui);
+  font-size: 13.5px;
   text-align: left;
+  cursor: pointer;
   transition: background 0.08s;
 }
-
-.env-picker-btn:hover {
-  background: var(--color-surface);
-}
-
-.env-picker-label {
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.env-picker-caret {
-  color: var(--color-fg-faint);
-  font-size: 10px;
+.sidebar-user-btn:hover,
+.sidebar-user-btn.active,
+.sidebar-user-btn.is-current { background: var(--color-surface); color: var(--color-fg); }
+.sidebar-user-disc {
+  width: 22px;
+  height: 22px;
   flex-shrink: 0;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-}
-
-.env-picker-caret > svg {
-  height: 1rem;
-}
-
-.env-picker-dropdown {
-  position: absolute;
-  bottom: calc(100% + 2px);
-  left: 10px;
-  right: 10px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  overflow: hidden;
-  z-index: 50;
-  box-shadow: var(--shadow-popover);
-  max-height: 220px;
-  overflow-y: auto;
-}
-
-.env-picker-item {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  width: 100%;
-  text-align: left;
-  padding: 6px 10px;
-  background: none;
-  border: none;
-  cursor: pointer;
-  font-family: inherit;
-  font-size: 11px;
-  color: var(--color-fg-muted);
-}
-
-.env-picker-item:hover {
-  background: var(--color-border-subtle);
+  justify-content: center;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--color-fg) 10%, transparent);
   color: var(--color-fg);
+  font-size: 11px;
+  font-weight: 600;
 }
+.sidebar-user-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar-user-caret { flex-shrink: 0; color: var(--color-fg-faint); }
+.sidebar-user-menu.code-menu-pop--left { left: 8px; width: 240px; }
+.sidebar-user-heading { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A menu row's text, and a row opening a submenu (SubmenuRow: Theme ▸, Environment ▸): its label keeps its width and
+   the current choice after it gives way, ending in "…". */
+.submenu-row-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.submenu-row .submenu-row-label { flex: 0 0 auto; }
+.submenu-row-value { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; color: var(--main-fg-muted); font-size: 12px; }
+.submenu-row-chevron { flex-shrink: 0; color: var(--main-fg-muted); }
+.submenu-row.is-open { background: var(--sidebar-menu-hover); }
+/* The submenu: placed against the window by SubmenuRow (a sidebar or a scrolling menu would clip it), over the menus'
+   layer, scrolling when taller than its room (SubmenuRow sets the height it may take). */
+.sidebar-dropdown.submenu { position: fixed; z-index: 510; width: 170px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
+.submenu .sidebar-dropdown-item > svg.is-hidden { visibility: hidden; }
+.sidebar-user-sep { height: 1px; margin: 4px 6px; background: var(--sidebar-menu-border); }
 
-.env-picker-item.active {
-  color: var(--color-accent);
-}
+/* "More": the pages unpinned in Settings → General → Sidebar, as a nav row opening the app's menu under it. */
+.code-menu.sidebar-more { display: flex; width: 100%; margin-top: 1px; }
+.sidebar-more .code-menu-pop--left { left: 8px; width: 220px; }
+.sidebar-dropdown-item.is-current { background: var(--sidebar-menu-hover); font-weight: 500; }
 
-.env-picker-item-name {
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.env-picker-item-overrides {
-  font-size: 10px;
-  color: var(--color-fg-faint);
-  flex-shrink: 0;
-}
-
-.env-picker-check {
-  color: var(--color-accent);
-  flex-shrink: 0;
-}
+/* ── Environment dot (EnvStatus's menu in the chat header) ──────────────── */
 
 .env-dot {
   width: 7px;
@@ -1320,6 +1216,8 @@
      the gap so the nav text still lines up with agent chat names. */
   .sidebar--drawer .sidebar-nav-item { min-height: 40px; font-size: 16px; gap: 6px; }
   .sidebar--drawer .sidebar-nav-item > svg { width: 18px; height: 18px; }
+  .sidebar--drawer .sidebar-user-btn { min-height: 44px; font-size: 16px; }
+  .sidebar--drawer .sidebar-user-disc { width: 26px; height: 26px; font-size: 12.5px; }
   .sidebar--drawer .sidebar-item { min-height: 40px; }
   .sidebar--drawer .sidebar-item-title { font-size: 16px; }
   .sidebar--drawer .sidebar-folder-toggle { min-height: 40px; font-size: 16px; }

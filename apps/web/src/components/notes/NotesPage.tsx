@@ -24,6 +24,7 @@ import { useIsMobile } from "../../utils/viewport";
 import type { CompletionData } from "./editor/completions";
 import type { LinkClick } from "./editor/livePreviewPlugin";
 import NoteEditor, { type NoteEditorHandle, type OutlineEntry } from "./editor/NoteEditor";
+import NotePrint from "./NotePrint";
 import NoteSide from "./NoteSide";
 import { NoteSession, type SaveState } from "./noteSession";
 import NotesTree, { type NotesSort } from "./NotesTree";
@@ -131,6 +132,8 @@ export default function NotesPage({ path, focus = null, onNavigate }: NotesPageP
   const [folderName, setFolderName] = useState("");
 
   const editorRef = useRef<NoteEditorHandle>(null);
+  /** What prints: the editor's text as it is now, saved or not (NotePrint). */
+  const printText = useCallback(() => editorRef.current?.getDoc() ?? null, []);
   const sessionRef = useRef<NoteSession | null>(null);
   const navigateRef = useRef(onNavigate);
   useEffect(() => {
@@ -777,6 +780,7 @@ export default function NotesPage({ path, focus = null, onNavigate }: NotesPageP
       <div className="notes-columns">
         <div className="notes-body">
         {bar}
+        {ready && <NotePrint getText={printText} />}
         {ready ? (
           <NoteEditor
             key={readyKey}

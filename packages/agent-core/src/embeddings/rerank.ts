@@ -19,6 +19,7 @@
 
 import { getSettings, type Settings } from "../config.js";
 import { decide, type Questions } from "../decision/index.js";
+import { piiActive, piiMasked } from "../pii/service.js";
 
 /** Relevance of each passage to the query, 0 to 1, in the order given. Null when reranking isn't available. */
 export type RerankFn = (query: string, passages: string[]) => Promise<number[] | null>;
@@ -155,7 +156,8 @@ export async function rerankWithDecision(
   const notes: Record<string, string> = {};
   const questions: Questions = {};
   passages.forEach((passage, i) => {
-    notes[`note_${i + 1}`] = passage.slice(0, PASSAGE_CHARS);
+    // PII mode: masked before it is cut, so the decision model is never sent half a value (a no-op otherwise).
+    notes[`note_${i + 1}`] = piiMasked(passage).slice(0, PASSAGE_CHARS);
     // A focused proposition per note, naming the note: decision models answer each question against the whole state.
     questions[`note_${i + 1}`] = { type: "noul", instructions: `Does note_${i + 1} contain information that helps answer the user's message?` };
   });
@@ -179,6 +181,16 @@ export async function rerankWithDecision(
 
 const sigmoid = (x: number) => 1 / (1 + Math.exp(-x));
 
+/** Whether a URL names this machine (localhost or a loopback address). */
+export function isThisMachine(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    return host === "localhost" || host.endsWith(".localhost") || host === "::1" || /^127\.\d+\.\d+\.\d+$/.test(host);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Rerank with a server that speaks the common /v1/rerank protocol
  * (`{model, query, documents}` → `{results: [{index, relevance_score}]}`).
@@ -189,6 +201,9 @@ export async function rerankWithServer(query: string, passages: string[], using:
   if (!base) return null;
   if (passages.length === 0) return [];
   const url = /\/rerank$/.test(base) ? base : `${base}/v1/rerank`;
+  // PII mode: the query and the passages only go to a rerank server on this machine; any other is skipped
+  // (search carries on unranked, as when the server is down).
+  if (piiActive() && !isThisMachine(url)) return null;
   const model = (using.model ?? cfg.rerank.model).trim();
   try {
     const res = await (using.fetch ?? fetch)(url, {

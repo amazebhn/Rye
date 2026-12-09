@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useKeepInView } from "../../utils/keepInView";
 
 const ITEMS = "[role=menuitem]:not(:disabled), [role=menuitemradio]:not(:disabled)";
 
@@ -14,6 +15,9 @@ export default function CodeMenu({
   triggerClassName = "artifacts-icon-btn",
   menuClassName = "",
   align = "right",
+  above = false,
+  rootClassName = "",
+  onOpenChange,
   children,
 }: {
   label: string;
@@ -22,14 +26,29 @@ export default function CodeMenu({
   triggerClassName?: string;
   menuClassName?: string;
   align?: "left" | "right";
+  /** Opens over its trigger instead of under it (a trigger at the foot of a column). */
+  above?: boolean;
+  /** A class on the wrapper round trigger and menu (to let it fill a row). */
+  rootClassName?: string;
+  /** Told when the menu opens or closes (to refresh what it shows). */
+  onOpenChange?: (open: boolean) => void;
   children: (close: () => void) => React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const close = useCallback(() => setOpen(false), []);
+  // A menu opened from a trigger near an edge (the environment pill after a long title, a narrow window) is moved back
+  // inside the window rather than running past it.
+  useKeepInView(menuRef, open);
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
+  const wasOpen = useRef(false);
 
   useEffect(() => {
+    if (wasOpen.current !== open) onOpenChangeRef.current?.(open);
+    wasOpen.current = open;
     if (!open) return;
     const menu = rootRef.current?.querySelector<HTMLElement>("[role=menu]");
     menu?.querySelector<HTMLElement>(ITEMS)?.focus();
@@ -44,7 +63,11 @@ export default function CodeMenu({
         return;
       }
       if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-      const items = Array.from(rootRef.current?.querySelectorAll<HTMLElement>(ITEMS) ?? []);
+      // ↑/↓ keep to the menu that has focus: the main one, or a submenu inside it (SubmenuRow), never moving between.
+      const focused = document.activeElement as HTMLElement | null;
+      const scope = (focused && rootRef.current?.contains(focused) ? focused.closest<HTMLElement>("[role=menu]") : null)
+        ?? rootRef.current?.querySelector<HTMLElement>("[role=menu]");
+      const items = Array.from(scope?.querySelectorAll<HTMLElement>(ITEMS) ?? []).filter((el) => el.closest("[role=menu]") === scope);
       if (items.length === 0) return;
       e.preventDefault();
       const at = items.indexOf(document.activeElement as HTMLElement);
@@ -60,7 +83,7 @@ export default function CodeMenu({
   }, [open]);
 
   return (
-    <div className="code-menu" ref={rootRef}>
+    <div className={`code-menu ${rootClassName}`} ref={rootRef}>
       <button
         ref={buttonRef}
         type="button"
@@ -74,7 +97,7 @@ export default function CodeMenu({
         {trigger}
       </button>
       {open && (
-        <div className={`sidebar-dropdown code-menu-pop code-menu-pop--${align} ${menuClassName}`} role="menu" aria-label={label}>
+        <div ref={menuRef} className={`sidebar-dropdown code-menu-pop code-menu-pop--${align}${above ? " code-menu-pop--above" : ""} ${menuClassName}`} role="menu" aria-label={label}>
           {children(close)}
         </div>
       )}

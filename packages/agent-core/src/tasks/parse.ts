@@ -19,10 +19,13 @@
  * only where they can't be a word ("sat down" is not Saturday), a bare number is never a time
  * unless "at" leads it at the end of the line or beside the date.
  *
- * **Later phases plug in here.** `@agent` (the assignee) and "every …" (a repeat rule) are not read
- * yet: an `@name` is left in the title, and an "every …" phrase is fenced off whole
- * (`repeatPhrase`) so "every friday 9am" isn't mistaken for a reminder this Friday. Phase 4 turns
- * that fenced phrase into the rule; phase 3 adds a reader for `@name` beside `readLabel`.
+ * **Who it is for.** `@me`, `@rye` and a custom agent's `@tag` (the agents are passed in,
+ * `ParseContext.assignees`) set the assignee; the first one counts, and an `@name` that is nobody's
+ * tag stays in the title as a word.
+ *
+ * **A later phase plugs in here.** "every …" (a repeat rule) is not read yet: the phrase is fenced
+ * off whole (`repeatPhrase`) so "every friday 9am" isn't mistaken for a reminder this Friday, and
+ * stays in the title. Phase 4 turns that fenced phrase into the rule.
  */
 
 import { zoneParts, zonedEpoch, type TaskParse, type TaskWhen } from "@rye/shared";
@@ -32,6 +35,11 @@ export interface ParseContext {
   now: number;
   /** IANA zone the user's times are in. */
   timeZone: string;
+  /**
+   * The custom agents a line can give a task to with `@tag`: each agent's tag (no "@") and id.
+   * `@me` and `@rye` are always read. Left out, no other `@name` is.
+   */
+  assignees?: ReadonlyArray<{ tag: string; id: string }>;
 }
 
 /** A reminder for a day with no time of day goes out in the morning. */
@@ -180,6 +188,16 @@ class Reader {
     const m = /^#([\p{L}\p{N}][\p{L}\p{N}_-]*)$/u.exec(this.tokens[i].word);
     if (!m || !/\p{L}/u.test(m[1])) return null;
     return m[1].toLowerCase();
+  }
+
+  // ── Who it is for ─────────────────────────────────────────────────────────
+
+  /** `@me`, `@rye`, or a custom agent's `@tag`: who the task is given to. Any other `@name` is just a word. */
+  readAssignee(i: number): string | null {
+    const m = /^@([a-z0-9][a-z0-9._-]*)$/.exec(this.tokens[i].word);
+    if (!m) return null;
+    if (m[1] === "me" || m[1] === "rye") return m[1];
+    return this.ctx.assignees?.find((a) => a.tag.toLowerCase() === m[1])?.id ?? null;
   }
 
   // ── "every …" (phase 4's seam) ────────────────────────────────────────────
@@ -412,6 +430,8 @@ class Reader {
 interface LineRead {
   reader: Reader;
   labels: Array<{ label: string; index: number }>;
+  /** The first `@tag` that names someone; a second one is left in the title. */
+  assignee: { id: string; index: number } | null;
   date: DateRead | null;
   time: TimeRead | null;
   /** Tokens consumed besides the date and time: connectors and "remind me (to)". */
@@ -440,6 +460,16 @@ function readLine(line: string, ctx: ParseContext): LineRead {
     const label = reader.readLabel(i);
     if (label !== null) {
       labels.push({ label, index: i });
+      reader.take(i, i + 1);
+    }
+  }
+
+  let assignee: LineRead["assignee"] = null;
+  for (let i = 0; i < tokens.length && !assignee; i++) {
+    if (reader.word(i) === undefined) continue;
+    const id = reader.readAssignee(i);
+    if (id !== null) {
+      assignee = { id, index: i };
       reader.take(i, i + 1);
     }
   }
@@ -498,7 +528,7 @@ function readLine(line: string, ctx: ParseContext): LineRead {
     }
   }
 
-  return { reader, labels, date, time, consumed, remind, due };
+  return { reader, labels, assignee, date, time, consumed, remind, due };
 }
 
 /** The moment the date and time read name, and whether it is a whole day. */
@@ -582,6 +612,11 @@ export function parseTaskLine(line: string, ctx: ParseContext): TaskParse {
     pieces.push({ kind: "label", ...span, text: `#${label}` });
     ranges.push(span);
   }
+  if (read.assignee) {
+    const span = spanText(text, tokens, read.assignee.index, read.assignee.index + 1);
+    pieces.push({ kind: "assignee", ...span, text: tokens[read.assignee.index].word });
+    ranges.push(span);
+  }
   pieces.sort((a, b) => a.start - b.start);
 
   // "remind me friday to water the plants": with the day gone, the "to" that joined them goes too.
@@ -595,6 +630,7 @@ export function parseTaskLine(line: string, ctx: ParseContext): TaskParse {
     dueAllDay,
     remindAt,
     labels: [...new Set(labels.map((l) => l.label))],
+    assignee: read.assignee?.id ?? null,
     past,
     read: pieces,
   };
@@ -609,7 +645,7 @@ export function parseWhen(text: string, field: "due" | "remind", ctx: ParseConte
   const cleaned = text.replace(/[\u0000-\u001f\u007f]/g, " ");
   const read = readLine(cleaned, ctx);
   const when = resolve(read, ctx);
-  if (!when || read.labels.length > 0) return null;
+  if (!when || read.labels.length > 0 || read.assignee) return null;
   const ranges = [read.date, read.time]
     .filter((part): part is DateRead | TimeRead => part !== null)
     .map((part) => spanText(cleaned, read.reader.tokens, part.from, part.to));

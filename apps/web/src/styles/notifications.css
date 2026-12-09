@@ -6,14 +6,14 @@
    ring is an outline with an offset, so the gap shows whatever the row's background is. */
 .sidebar-unread.sidebar-waiting {
   margin: 0 4px;
-  background: var(--main-warning);
-  outline: 1.5px solid var(--main-warning);
+  background: var(--indicator-warn);
+  outline: 1.5px solid var(--indicator-warn);
   outline-offset: 2px;
   animation: sidebar-waiting-pulse 1.8s ease-in-out infinite;
 }
 @keyframes sidebar-waiting-pulse {
-  0%, 100% { outline-color: var(--main-warning); }
-  50% { outline-color: color-mix(in srgb, var(--main-warning) 20%, transparent); }
+  0%, 100% { outline-color: var(--indicator-warn); }
+  50% { outline-color: color-mix(in srgb, var(--indicator-warn) 20%, transparent); }
 }
 @media (prefers-reduced-motion: reduce) {
   .sidebar-unread.sidebar-waiting { animation: none; }

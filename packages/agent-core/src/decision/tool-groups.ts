@@ -7,6 +7,7 @@ import type { Message } from "@earendil-works/pi-ai";
 import { getSettings, type Settings } from "../config.js";
 import { stripTurnContext } from "../agent/turn-context.js";
 import { getRunContext } from "../run-context.js";
+import { piiMasked } from "../pii/service.js";
 import { UsageStore } from "../usage/store.js";
 import {
   defaultToolGroupSelector,
@@ -15,7 +16,7 @@ import {
   type ToolGroupSelectionInput,
   type ToolGroupSelector,
 } from "../tools/groups.js";
-import { decide } from "./index.js";
+import { decide, ollamaDecisionReadyAt, ollamaDecisionWarming, warmOllamaDecisionModel } from "./index.js";
 import type { Answers, DecisionUsage, Questions } from "./types.js";
 
 const USER_MESSAGE_MAX_CHARS = 4000;
@@ -27,8 +28,9 @@ function log(level: "info" | "warn", msg: string) {
   console[level](`[${new Date().toISOString()}] [decision] [${level.toUpperCase()}] ${msg}`);
 }
 
+// PII mode: text is masked before it is cut (piiMasked), so what the decision model is sent never holds half a value.
 const clip = (text: string, max: number) => {
-  const flat = text.replace(/\s+/g, " ").trim();
+  const flat = piiMasked(text).replace(/\s+/g, " ").trim();
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 };
 
@@ -61,7 +63,7 @@ export function buildDecisionState(input: ToolGroupSelectionInput, enabled: stri
   const history = historyDigest(input.history);
   return {
     context: "A production-support agent investigates this user message with tools (logs, infra, databases, code, tickets).",
-    user_message: input.userMessage.slice(0, USER_MESSAGE_MAX_CHARS),
+    user_message: piiMasked(input.userMessage).slice(0, USER_MESSAGE_MAX_CHARS),
     ...(history ? { recent_history: history } : {}),
     enabled_tool_groups: enabled,
   };
@@ -136,14 +138,39 @@ export interface DecisionSelectorDeps {
   decide?: typeof decide;
   settings?: () => Settings;
   recordUsage?: (usage: DecisionUsage, sessionId: string) => void;
+  now?: () => number;
+  /** The Ollama decision model's warm-up (decision/ollama.ts); injected in tests. */
+  ollama?: { warming: () => boolean; readyAt: () => number; warm: (settings: Settings) => void };
 }
 
-/** Previously enabled ∪ keyword picks ∪ decision picks; on timeout/error the decision part is just skipped. */
+/**
+ * After the decision model fails to answer, it isn't asked again for this long: each message would otherwise wait the
+ * whole timeout first and then still pay for the fallback. A warm-up that loads it again ends the pause at once.
+ */
+export const DECISION_RETRY_MS = 60_000;
+
+/** What a failure says in the reply's details ("the decision model (ollama) couldn't be reached"). */
+function failureReason(provider: string, err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/timed out/i.test(msg)) return `the decision model (${provider}) didn't answer in time`;
+  if (/ECONNREFUSED|Unable to connect|fetch failed|ENOTFOUND|network/i.test(msg)) return `the decision model (${provider}) couldn't be reached`;
+  return `the decision model (${provider}) failed: ${msg.slice(0, 120)}`;
+}
+
+/**
+ * Previously enabled ∪ keyword picks ∪ decision picks. When the decision model can't be asked (it failed a moment
+ * ago, or Ollama is still loading it) or fails now, the keyword picks stand in, without waiting, and the caller is
+ * told (`onFallback`).
+ */
 export function createDecisionToolGroupSelector(deps: DecisionSelectorDeps = {}): ToolGroupSelector {
   const keyword = deps.keyword ?? defaultToolGroupSelector;
   const decideFn = deps.decide ?? decide;
   const loadSettings = deps.settings ?? getSettings;
   const record = deps.recordUsage ?? recordDecisionUsage;
+  const now = deps.now ?? Date.now;
+  const ollama = deps.ollama ?? { warming: ollamaDecisionWarming, readyAt: ollamaDecisionReadyAt, warm: warmOllamaDecisionModel };
+  /** The last failure, for which provider and why; cleared by an answer or a warm-up that loaded the model since. */
+  let down: { provider: string; at: number; reason: string } | null = null;
 
   return async (input) => {
     const keywordPicks = await keyword(input);
@@ -155,7 +182,17 @@ export function createDecisionToolGroupSelector(deps: DecisionSelectorDeps = {})
     const candidates = input.availableGroups.filter((g) => !enabled.includes(g.id));
     if (candidates.length === 0) return enabled;
 
-    const started = Date.now();
+    // Not worth asking right now: say why and use the keywords at once.
+    if (provider === "ollama" && ollama.warming()) {
+      input.onFallback?.(`the decision model (${provider}) is still loading`);
+      return enabled;
+    }
+    if (down && down.provider === provider && now() - down.at < DECISION_RETRY_MS && !(provider === "ollama" && ollama.readyAt() > down.at)) {
+      input.onFallback?.(down.reason);
+      return enabled;
+    }
+
+    const started = now();
     try {
       const { questions, groupByQuestion } = toolGroupQuestions(candidates);
       const answers = await withTimeout(
@@ -169,11 +206,19 @@ export function createDecisionToolGroupSelector(deps: DecisionSelectorDeps = {})
         getRunContext()?.signal,
       );
       const picks = picksFromAnswers(answers, groupByQuestion, tool_threshold);
-      log("info", `${provider} picked [${picks.join(", ")}] of ${candidates.length} candidate group(s) in ${Date.now() - started}ms`);
+      down = null;
+      log("info", `${provider} picked [${picks.join(", ")}] of ${candidates.length} candidate group(s) in ${now() - started}ms`);
       return unionSelection(enabled, picks);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      log("warn", `${provider} failed after ${Date.now() - started}ms, using keyword selection: ${msg}`);
+      // Stopped by the user: not the decision model's failure.
+      if (getRunContext()?.signal?.aborted) return enabled;
+      const reason = failureReason(provider, err);
+      down = { provider, at: now(), reason };
+      log("warn", `${provider} failed after ${now() - started}ms, using keyword selection (not asking again for ${DECISION_RETRY_MS / 1000}s): ${msg}`);
+      // Load it again in the background, so it is ready by a later message (a warm-up that succeeds ends the pause).
+      if (provider === "ollama") ollama.warm(settings);
+      input.onFallback?.(reason);
       return enabled;
     }
   };

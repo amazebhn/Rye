@@ -11,6 +11,7 @@ import { storeOrInline } from "../results/query.js";
 import { benchFixtureDriver } from "../db/fixture-driver.js";
 import { joinsLine, knowledgeMap, noteForDescribe, noteForQuery, type CallInfo } from "../relations/attach.js";
 import { scopeOf } from "../relations/map.js";
+import { piiOnSqlDescribe, piiOnSqlRows } from "../pii/columns.js";
 
 export const SQL_QUERY_TOOL = "sql_query_tool";
 export const SQL_SCHEMA_TOOL = "sql_schema_tool";
@@ -79,6 +80,9 @@ export async function sqlQuery(
     const rows = await driver(conn).query(conn, query, args.database);
     const note = mapNote((map) => noteForQuery(map, { connection: conn.name, database: args.database ?? conn.database ?? null, query, rows: rows.length }, { sessionId, ...call }));
     if (rows.length === 0) return `(no rows)${note}`;
+    // PII mode: values in columns that hold personal data become known to the chat's vault, so the guard masks
+    // them wherever they go. The rows the user sees are untouched. Does nothing outside PII mode.
+    piiOnSqlRows({ connection: conn.name, database: args.database ?? conn.database ?? null, query, rows });
     return storeOrInline({ sessionId, source, label: query, columns: Object.keys(rows[0]), rows }) + note;
   } catch (err) {
     if (err instanceof QueryTimeoutError) {
@@ -129,6 +133,8 @@ export async function sqlSchema(
     if (args.table) {
       const columns = await driver(conn).describe(conn, args.table, args.database);
       if (!columns) return `Table '${args.table}' not found on ${where(conn)}.`;
+      // PII mode: classify the table's columns once, by name and type (pii/columns.ts). Nothing outside PII mode.
+      piiOnSqlDescribe({ connection: conn.name, database: args.database ?? conn.database ?? null, table: args.table, columns });
       const lines = [`Schema for table: ${args.table} (${where(conn)})`, ""];
       for (const col of columns) {
         lines.push(`  ${col.name}: ${col.type} ${col.nullable ? "NULL" : "NOT NULL"}${col.key ? ` [${col.key}]` : ""}${col.default != null ? ` DEFAULT ${col.default}` : ""}`);

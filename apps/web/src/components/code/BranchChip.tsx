@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
-import { Archive, ArrowDownUp, Check, CircleDollarSign, Copy, ExternalLink, FileDiff, GitBranch, ShieldCheck, ShieldOff, SquareTerminal, X } from "lucide-react";
+import { Archive, ArrowDownUp, Check, CircleDollarSign, Copy, ExternalLink, FileDiff, GitBranch, Shield, ShieldCheck, ShieldOff, SquareTerminal, X } from "lucide-react";
+import { usePiiOverview } from "../../utils/pii";
 import type { CodePolicyResponse, CodeSessionDetail, CodeSessionStatus } from "@rye/shared";
 import { codeApi } from "../../utils/codeApi";
 import Modal from "../shared/Modal";
@@ -133,6 +134,27 @@ function CommandsRow({ count, onOpen }: { count?: number; onOpen: () => void }) 
 }
 
 /**
+ * PII mode's switch as a code session shows it: there, off, and not to be turned on, with why. A code chat has no ⋯
+ * menu, so it sits with the session's other rows. Shown only where the server has PII mode.
+ */
+function PiiUnavailableRow() {
+  const { available } = usePiiOverview();
+  if (!available) return null;
+  return (
+    <>
+      <button type="button" role="menuitemcheckbox" aria-checked={false} className="sidebar-dropdown-item" disabled aria-describedby="code-pii-why">
+        <Shield size={17} aria-hidden="true" />
+        <span>PII mode</span>
+        <span className="settings-switch chat-header-pii-switch" aria-hidden="true" />
+      </button>
+      <p className="code-pii-note" id="code-pii-why">
+        Not available in a code session: the coding agent reads the repository itself, which Rye can’t filter.
+      </p>
+    </>
+  );
+}
+
+/**
  * The header's branch chip: the session's branch, short, with a dot when the base has moved on. It opens
  * the session's details (repo, branch ← base, ahead/behind, files, checks, cost, sandbox) with Commands,
  * Open in editor and Continue in terminal under them; on a phone, the details and Commands as a sheet.
@@ -177,6 +199,9 @@ export default function BranchChip({
                 <CommandsRow count={commands.count} onOpen={() => { setSheet(false); commands.onOpen(); }} />
               </div>
             )}
+            <div className="code-facts-actions">
+              <PiiUnavailableRow />
+            </div>
           </Modal>
         )}
       </>
@@ -201,6 +226,7 @@ export default function BranchChip({
               {detail.resumeCommand && <ResumeRow command={detail.resumeCommand} />}
             </>
           )}
+          <PiiUnavailableRow />
         </>
       )}
     </CodeMenu>

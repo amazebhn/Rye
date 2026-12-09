@@ -2,14 +2,23 @@
 // Forgiving like the chart parser: a tile that doesn't fit is dropped with a short reason, the rest are drawn, and
 // only a block with nothing usable fails.
 
-import { UI_LIMITS, UI_STATUSES, UI_TILE_TYPES, type UiStatus, type UiTileType } from "@rye/shared";
+import { UI_LIMITS, UI_STATUSES, UI_TILE_TYPES, UI_TIMELINE_MIN_SPAN, type UiStatus, type UiTileType } from "@rye/shared";
 
 export type Span = 1 | 2 | 3;
+
+export interface UiTimelineEvent {
+  when: string;
+  label: string;
+  detail?: string;
+  /** Only when the agent gave one: it colours the event's dot. */
+  tone?: UiStatus;
+}
 
 export type UiTile =
   | { type: "highlight"; span: Span; label: string; value: string; delta?: string; status: UiStatus; note?: string; bars?: number[] }
   | { type: "route"; span: Span; label?: string; from: { value: string; label?: string }; to: { value: string; label?: string }; status: UiStatus }
   | { type: "steps"; span: Span; title?: string; items: Array<{ text: string; done: boolean }> }
+  | { type: "timeline"; span: Span; title?: string; events: UiTimelineEvent[] }
   | { type: "finding"; span: Span; title: string; text: string; source?: string }
   | { type: "callout"; span: Span; tone: UiStatus; lead?: string; text: string }
   | { type: "table"; span: Span; title?: string; columns: string[]; rows: string[][]; source?: string };
@@ -66,6 +75,22 @@ function tile(raw: unknown, index: number): UiTile | string {
       if (items.length === 0) return `steps ${index + 1} has no items`;
       return { type, span: s, title: str(raw.title, 80), items };
     }
+    case "timeline": {
+      // An event without a when or a label is left out, like an empty step; the rest are drawn in the agent's order.
+      const events = (Array.isArray(raw.events) ? raw.events : [])
+        .map((ev): UiTimelineEvent | null => {
+          if (!isRecord(ev)) return null;
+          const when = str(ev.when, 40);
+          const label = str(ev.label, 200);
+          if (!when || !label) return null;
+          const tone = (UI_STATUSES as readonly string[]).includes(String(ev.tone)) ? (ev.tone as UiStatus) : undefined;
+          return { when, label, detail: str(ev.detail, 240), tone };
+        })
+        .filter((ev): ev is UiTimelineEvent => ev !== null)
+        .slice(0, UI_LIMITS.events);
+      if (events.length === 0) return `timeline ${index + 1} has no events with a "when" and a "label"`;
+      return { type, span: Math.max(s, UI_TIMELINE_MIN_SPAN) as Span, title: str(raw.title, 80), events };
+    }
     case "finding": {
       const title = str(raw.title, 120);
       const text = str(raw.text);
@@ -114,7 +139,8 @@ export function parseUiSpec(source: string): ParsedUi {
 /**
  * The columns each tile covers in a grid `cols` wide, with every row filled: a tile that doesn't fit what is left of
  * its row starts the next one, and the tile before it stretches over the gap; the last tile fills the last row.
- * Order is kept (the agent's order is the reading order). `wide` tiles take a whole row.
+ * Order is kept (the agent's order is the reading order). `wide` tiles take a whole row. (A timeline's span is at
+ * least 2 already, from the parser.)
  */
 export function fillRows(spans: number[], cols: number, wide: boolean[] = []): number[] {
   const out = spans.map((s, i) => (wide[i] ? cols : Math.max(1, Math.min(s, cols))));
@@ -130,6 +156,10 @@ export function fillRows(spans: number[], cols: number, wide: boolean[] = []): n
   return out;
 }
 
+/** Tiles that take the whole row of a two-column (narrow) block: they need the width. */
+export const wideOnTwoColumns = (t: UiTile): boolean =>
+  t.type === "steps" || t.type === "table" || t.type === "route" || t.type === "timeline";
+
 /** A tile as plain text: what "Ask about this" quotes. */
 export function tileText(t: UiTile): string {
   switch (t.type) {
@@ -139,6 +169,8 @@ export function tileText(t: UiTile): string {
       return `${t.label ? `${t.label}: ` : ""}${t.from.value}${t.from.label ? ` (${t.from.label})` : ""} → ${t.to.value}${t.to.label ? ` (${t.to.label})` : ""}`;
     case "steps":
       return [t.title, ...t.items.map((it) => `${it.done ? "✓" : "○"} ${it.text}`)].filter(Boolean).join("\n");
+    case "timeline":
+      return [t.title, ...t.events.map((ev) => `${ev.when} · ${ev.label}${ev.detail ? `: ${ev.detail}` : ""}`)].filter(Boolean).join("\n");
     case "finding":
       return `${t.title}. ${t.text}${t.source ? ` (${t.source})` : ""}`;
     case "callout":

@@ -5,14 +5,17 @@
  * against it, so the two can't drift (tests/ui-blocks.test.ts).
  */
 
-export const UI_TILE_TYPES = ["highlight", "route", "steps", "finding", "callout", "table"] as const;
+export const UI_TILE_TYPES = ["highlight", "route", "steps", "timeline", "finding", "callout", "table"] as const;
 export type UiTileType = (typeof UI_TILE_TYPES)[number];
 
 export const UI_STATUSES = ["good", "bad", "warn", "neutral"] as const;
 export type UiStatus = (typeof UI_STATUSES)[number];
 
 /** Limits the web app enforces (and the guide states). */
-export const UI_LIMITS = { tiles: 9, bars: 40, steps: 8, tableRows: 10, tableColumns: 5, text: 400 } as const;
+export const UI_LIMITS = { tiles: 9, bars: 40, steps: 8, events: 8, tableRows: 10, tableColumns: 5, text: 400 } as const;
+
+/** The fewest columns (of 3) a timeline covers: in one column its dates leave its events too little room. */
+export const UI_TIMELINE_MIN_SPAN = 2;
 
 export interface UiTileDoc {
   /** One line: what the tile is for. */
@@ -47,6 +50,13 @@ export const UI_CATALOG: Record<UiTileType, UiTileDoc> = {
     fields: {
       "title?": 'a heading ("How I got here")',
       items: 'up to 8 of {"text": "…", "done?": true} — done items are filled, the rest hollow',
+    },
+  },
+  timeline: {
+    use: "dated events in order (what happened when); at least 2 columns wide",
+    fields: {
+      "title?": "a heading",
+      events: 'up to 8 of {"when": "Mar 3" or "09:41", "label": "…", "detail?": "…", "tone?": "good | bad | warn | neutral"}, oldest first; tone colours the event\'s dot',
     },
   },
   finding: {

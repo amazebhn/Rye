@@ -29,6 +29,7 @@ import { gitTools, gitLog, gitBlame } from "./git.js";
 import { memoryTools, rememberFact, forgetFact, listMemories } from "./memory.js";
 import { knowledgeTools, searchKnowledge, getKnowledge, saveKnowledge, deleteKnowledge } from "./knowledge.js";
 import { agentTools, listAgentsTool, readAgentTool, saveAgentTool } from "./agents.js";
+import { runTaskTool, taskTools } from "./tasks.js";
 import { SPAWN_SUBAGENTS_TOOL, SUBAGENT_RESULTS_TOOL, subagentTools, subagentsUnavailable } from "./subagent.js";
 import { readAgentSettings } from "../agents/settings.js";
 
@@ -58,6 +59,7 @@ import { getMcpToolDefs, isMcpTool, callMcpTool } from "../mcp/client.js";
 import { ADD_MCP_SERVER_TOOL_NAME, mcpManagerTools } from "./mcp-manager.js";
 import { getSettings, getActiveEnv } from "../config.js";
 import { getRunContext } from "../run-context.js";
+import { currentPiiScope } from "../pii/service.js";
 import { skillTools, loadSkill, saveSkill, readSkillFile } from "./skills.js";
 import { artifactTools, writeArtifact, readArtifact, WRITE_ARTIFACT_TOOL_NAME, READ_ARTIFACT_TOOL_NAME } from "./artifacts.js";
 import { guideTools, readGuide, GUIDE_TOOL_NAME } from "./guides.js";
@@ -165,6 +167,7 @@ const STATIC_TOOLS: Tool[] = [
   ...memoryTools,
   ...knowledgeTools,
   ...agentTools,
+  ...taskTools,
   ...subagentTools,
   ...askUserTools,
   ...customToolManagerTools,
@@ -345,6 +348,8 @@ export interface SopDraftEvent {
 
 export interface ToolExecutionContext {
   sessionId?: string;
+  /** The custom agent this turn runs as, if one does: who a task tool's changes are logged under. */
+  agentId?: string;
   /** Minted by the agent loop from a user approval; run_skill_script_tool refuses without it. */
   scriptApproval?: ScriptApprovalToken;
   /** How many characters one result may take (agent/tool-output.ts `resultCharLimit` for the model in use). */
@@ -380,11 +385,14 @@ const NEVER_SHORTENED = new Set([
 function fitResult(name: string, args: Record<string, unknown>, result: string, context: ToolExecutionContext): string {
   if (NEVER_SHORTENED.has(name)) return result;
   const sessionId = context.sessionId;
-  return capToolResult(
-    result,
-    context.maxResultChars ?? DEFAULT_RESULT_CHARS,
-    sessionId ? (text) => saveTextResult(name, JSON.stringify(args), text, sessionId).id : undefined,
-  );
+  const max = context.maxResultChars ?? DEFAULT_RESULT_CHARS;
+  const store = sessionId ? (text: string) => saveTextResult(name, JSON.stringify(args), text, sessionId).id : undefined;
+  // PII mode: an output too long to show whole is masked before it is cut, so the cut never falls inside a value
+  // (a piece of one would reach the model unrecognised), and the values are put back in what the user sees and in
+  // the stored whole. Outside PII mode, and for output that fits, this is the plain call.
+  const pii = result.length > max ? currentPiiScope() : null;
+  if (pii) return pii.restore(capToolResult(pii.tokenize(result), max, store ? (text) => store(pii.restore(text)) : undefined));
+  return capToolResult(result, max, store);
 }
 
 /** Drain and return all pending draft events (called by agent loop after each tool call). */
@@ -598,6 +606,15 @@ export async function executeTool(
     case "read_agent_tool":
       if (!_agentStore) return "Agent store not initialised.";
       result = readAgentTool(_agentStore, args as { agent?: string });
+      break;
+
+    // Tasks: made and changed as the agent running this turn (tools/tasks.ts).
+    case "list_tasks_tool":
+    case "read_task_tool":
+    case "create_task_tool":
+    case "update_task_tool":
+    case "complete_task_tool":
+      result = runTaskTool(name, args, { agentId: context.agentId, sessionId: context.sessionId });
       break;
 
     // Subagents

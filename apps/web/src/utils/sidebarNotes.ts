@@ -3,12 +3,14 @@
  * by time, or a section of their own. The user asked for notes to be openable from the sidebar "mixed in with chats",
  * with a setting "to have combine or separate".
  *
- * Which notes: the ones worked on lately, by the later of when the file last changed (here, in Obsidian, anywhere) and
- * when it was last opened in this browser; the last 30 days, at most 20. Nothing is fetched while it's off, so a Rye
+ * Which notes: the ones worked on lately, by when the file last changed (here, in Obsidian, anywhere); in the separate
+ * section also by when it was last opened in this browser. Mixed in with the chats, a note only counts once something
+ * is written in it, so opening a note never adds it there. The last 30 days, at most 20. Nothing is fetched while it's off, so a Rye
  * that doesn't use notes never touches the vault.
  */
 
 import { useCallback, useEffect, useState } from "react";
+import { noteName } from "@rye/shared";
 import { fetchNotesTree, subscribeNotesEvents } from "./notesApi";
 import { useSyncRefresh } from "./sync";
 
@@ -28,8 +30,11 @@ const MAX_NOTES = 20;
 
 export interface SidebarNote {
   path: string;
+  /** The file's name without `.md`: what the row shows, as the Notes tree does. */
+  name: string;
+  /** Front matter `title`, else the first heading, else the file name: the row's tooltip when it differs. */
   title: string;
-  /** When it was last worked on: changed or opened, whichever is later. */
+  /** When it was last worked on: when the file changed, or (in its own section) when it was opened here, whichever is later. */
   at: number;
 }
 
@@ -101,10 +106,13 @@ export function useSidebarNotes(mode: SidebarNotesMode): SidebarNote[] {
     if (!enabled) return;
     fetchNotesTree()
       .then((tree) => {
-        const opened = readOpened();
+        // Mixed in with the chats, only notes that were written in count (an empty new note doesn't), so reading
+        // a note never puts it among the chats (the user: "so it doesn't pollute"). Its own section also lists notes opened lately.
+        const opened = mode === "separate" ? readOpened() : {};
         const now = Date.now();
         const recent = tree.notes
-          .map((n) => ({ path: n.path, title: n.title, at: Math.max(n.mtime, opened[n.path] ?? 0) }))
+          .filter((n) => mode === "separate" || n.size > 0)
+          .map((n) => ({ path: n.path, name: noteName(n.path), title: n.title, at: Math.max(n.mtime, opened[n.path] ?? 0) }))
           .filter((n) => now - n.at <= WINDOW_MS)
           .sort((a, b) => b.at - a.at)
           .slice(0, MAX_NOTES);
@@ -113,7 +121,7 @@ export function useSidebarNotes(mode: SidebarNotesMode): SidebarNote[] {
       .catch(() => {
         // No notes server (or vault) yet: nothing to show.
       });
-  }, [enabled]);
+  }, [enabled, mode]);
 
   useEffect(() => {
     if (!enabled) {

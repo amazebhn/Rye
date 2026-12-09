@@ -17,17 +17,34 @@ import { codeErrorResponse, CodeError } from "../code/runner.js";
 import type { CodeService } from "../code/service.js";
 import type { ChatKindServer, ChatKindTurnInput } from "../code/types.js";
 import type { Attachment } from "./attachments.js";
+import { BackgroundRunError, type BackgroundRuns } from "./background.js";
 import type { ChatHistoryRecord, ChatStore } from "./store.js";
 
-/** `ChatKindTurnInput` plus the client's turn id (the user message's id) and the excerpts the user pointed at. */
-export type KindTurnInput = ChatKindTurnInput & { turnId?: string; quotes?: QuoteRef[] };
+/**
+ * `ChatKindTurnInput` plus the client's turn id (the user message's id), the excerpts the user
+ * pointed at, and whether the message is Continue after the tool-round limit.
+ */
+export type KindTurnInput = ChatKindTurnInput & { turnId?: string; quotes?: QuoteRef[]; continue?: boolean };
 
 export class ChatKindRegistry {
   private readonly kinds = new Map<ChatKind, ChatKindServer>();
+  private readonly bySession = new Set<ChatKind>();
 
-  register(kind: ChatKindServer): void {
+  /**
+   * `bySession`: the web app shows this kind as a plain conversation and sends into it as into any
+   * chat, naming its session and no `chat_id`; such a kind's chat is found by its session too.
+   */
+  register(kind: ChatKindServer, options: { bySession?: boolean } = {}): void {
     if (kind.id === "chat") throw new Error("The plain chat kind is server.ts's own path; it isn't registered.");
     this.kinds.set(kind.id, kind);
+    if (options.bySession) this.bySession.add(kind.id);
+  }
+
+  /** The chat of a `bySession` kind that has this session; null for every other session. */
+  chatForSession(chats: Pick<ChatStore, "getBySession">, sessionId: unknown): ChatHistoryRecord | null {
+    if (this.bySession.size === 0 || typeof sessionId !== "string" || !sessionId || sessionId.length > 128) return null;
+    const chat = chats.getBySession(sessionId);
+    return chat?.kind && this.bySession.has(chat.kind) && this.kinds.has(chat.kind) ? chat : null;
   }
 
   get(id: ChatKind | undefined): ChatKindServer | undefined {
@@ -70,8 +87,40 @@ export function codeChatKind(service: Pick<CodeService, "enabled" | "runner">): 
   };
 }
 
+/**
+ * The `run` kind (chat/background.ts): a chat the server runs by itself, such as a task given to
+ * an agent. A message here is an answer to its question, Continue, or a follow-up; the stream is
+ * that turn, followed live. Closing the stream ends the following, never the turn: Stop is
+ * `POST /chat/runs/:id/stop`.
+ */
+export function runChatKind(runs: Pick<BackgroundRuns, "send" | "follow" | "stop">): ChatKindServer {
+  return {
+    id: "run",
+    async *run(chat, input, ctx) {
+      const turn = input as KindTurnInput;
+      try {
+        runs.send(chat.id, { message: turn.message, ...(turn.turnId ? { turnId: turn.turnId } : {}), ...(turn.continue ? { continue: true } : {}) });
+      } catch (err) {
+        if (err instanceof BackgroundRunError) throw new CodeError(err.message, err.code);
+        throw err;
+      }
+      for await (const event of runs.follow(chat.id, ctx.signal)) yield event as SSEEvent;
+    },
+    // Deleted by the user: whatever was working in it stops (it would only find its chat gone).
+    onRemove(chat) {
+      runs.stop(chat.id);
+    },
+  };
+}
+
 interface ChatTurnBody {
   chat_id?: unknown;
+  /** How a `bySession` kind's chat (a background run) is found: the web app sends into it as into a plain chat. */
+  session_id?: unknown;
+  /** Continue after the tool-round limit. */
+  continue?: unknown;
+  /** An edit or retry of an earlier message: only a plain chat can be rewound. */
+  rewind?: unknown;
   message?: unknown;
   turn_id?: unknown;
   model?: unknown;
@@ -87,19 +136,21 @@ interface ChatTurnBody {
  */
 export async function kindChatTurn(
   c: Context,
-  chats: Pick<ChatStore, "kindFields" | "get">,
+  chats: Pick<ChatStore, "kindFields" | "get" | "getBySession">,
   kinds: ChatKindRegistry,
   body: ChatTurnBody,
   resolveAttachment: (id: string) => Attachment | null,
 ): Promise<Response | null> {
-  const kind = kinds.forChat(chats, body.chat_id);
-  if (!kind) return null;
-  const chat = chats.get(body.chat_id as string);
-  if (!chat) return null;
+  const named = kinds.forChat(chats, body.chat_id);
+  const chat = named ? chats.get(body.chat_id as string) : kinds.chatForSession(chats, body.session_id);
+  const kind = named ?? kinds.get(chat?.kind);
+  if (!kind || !chat) return null;
   const fail = (err: unknown) => {
     const { status, body: errBody } = codeErrorResponse(err);
     return c.json(errBody, status as 400);
   };
+  // The server wrote this chat's messages; a client can't take some back and say something else in their place.
+  if (!named && body.rewind !== undefined) return fail(new CodeError("A background run's messages can't be edited or retried. Send a new message instead.", "invalid"));
   let attachments: Attachment[] = [];
   if (body.attachments !== undefined) {
     if (!Array.isArray(body.attachments) || body.attachments.length > 10 || !body.attachments.every((x) => typeof x === "string")) {
@@ -118,6 +169,7 @@ export async function kindChatTurn(
     ...(quotes.length ? { quotes } : {}),
     ...(typeof body.model === "string" && body.model ? { model: body.model } : {}),
     ...(typeof body.turn_id === "string" && body.turn_id ? { turnId: body.turn_id } : {}),
+    ...(body.continue === true ? { continue: true } : {}),
   };
   const ctrl = new AbortController();
   const events = kind.run(chat, input, { signal: ctrl.signal })[Symbol.asyncIterator]();

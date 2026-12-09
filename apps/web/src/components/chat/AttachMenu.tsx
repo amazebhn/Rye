@@ -1,42 +1,32 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { BookOpen, ChevronRight, Info, Paperclip, Plus, Search, Wrench } from "lucide-react";
-import { ATTACHMENT_ACCEPT, refKey, type ContextRef } from "../../utils/attachments";
-import { openAppPath, sopPath, toolPath } from "../../utils/routes";
+import { BookOpen, ChevronRight, Info, Kanban, Paperclip, Plus, Search, Wrench } from "lucide-react";
+import { formatTaskRef, groupTasks, isClosed, parseTaskRef, TASK_STATUS_LABELS } from "@rye/shared";
+import { ATTACHMENT_ACCEPT, refKey, taskRef, type ContextRef } from "../../utils/attachments";
+import { openAppPath, sopPath, taskPath, toolPath } from "../../utils/routes";
+import { useTasksWhen } from "../../utils/tasksApi";
+import { readRecentRefs, recordRecentRef, useRefOptions, type RefKind, type RefOption } from "../../utils/refOptions";
 
-interface SopRow { id: number; title: string; description?: string }
-interface ToolGroupRow { id: string; title?: string; description: string; tools: Array<{ name: string; title?: string; description: string }> }
+type Kind = RefKind;
+type Option = RefOption;
 
-type Kind = "sop" | "tool";
+/** Each kind's words. */
+const KIND_TEXT: Record<Kind, { noun: string; choose: string; search: string; none: string; failed: string; rest: string }> = {
+  sop: { noun: "SOP", choose: "Choose an SOP", search: "Search SOPs", none: "No SOPs yet. Create one from the SOPs page.", failed: "Couldn't load SOPs.", rest: "All SOPs" },
+  tool: { noun: "tool", choose: "Choose a tool", search: "Search tools", none: "No tools available.", failed: "Couldn't load tools.", rest: "All tools" },
+  task: { noun: "task", choose: "Choose a task", search: "Search tasks", none: "No tasks yet. Add one on the Tasks page.", failed: "Couldn't load tasks.", rest: "All tasks" },
+};
+
+/** Where an option's ⓘ goes: its own page. */
+const detailsPath = (ref: Option["ref"]): string =>
+  ref.type === "sop" ? sopPath(ref.id) : ref.type === "task" ? taskPath(ref.id) : toolPath(ref.name);
 
 const POPOUT_WIDTH = 360;
 const POPOUT_MAX_HEIGHT = 380;
 
-/** The last few SOPs or tools picked, newest first, kept in this browser. */
-const RECENT_LIMIT = 4;
-const recentKey = (kind: Kind) => `rye-recent-${kind}s`;
-
-function readRecentRefs(kind: Kind): string[] {
-  try {
-    const parsed = JSON.parse(window.localStorage.getItem(recentKey(kind)) ?? "[]") as unknown;
-    return Array.isArray(parsed) ? parsed.filter((k): k is string => typeof k === "string").slice(0, RECENT_LIMIT) : [];
-  } catch {
-    return [];
-  }
-}
-
-function recordRecentRef(kind: Kind, key: string): void {
-  try {
-    const next = [key, ...readRecentRefs(kind).filter((k) => k !== key)].slice(0, RECENT_LIMIT);
-    window.localStorage.setItem(recentKey(kind), JSON.stringify(next));
-  } catch {
-    // Private mode or storage full: recents just aren't remembered.
-  }
-}
-
 /**
  * The composer's "+" button: a small menu of things to add to a message. "Upload files" opens
- * the file picker; "Use an SOP" and "Use a tool" open a searchable list beside the menu
- * (on hover, click, Enter or →). More entries go in the same menu.
+ * the file picker; "Use an SOP", "Use a tool" and "Use a task" open a searchable list beside the
+ * menu (on hover, click, Enter or →). More entries go in the same menu.
  */
 export default function AttachMenu({
   onFiles,
@@ -186,7 +176,7 @@ export default function AttachMenu({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label="Add to message"
-        title="Add files, an SOP or a tool"
+        title={onRef ? "Add files, an SOP, a tool or a task" : "Add files"}
       >
         <Plus size={15} strokeWidth={2.25} />
       </button>
@@ -214,9 +204,11 @@ export default function AttachMenu({
           )}
           {onRef &&
             ([
-              ["sop", BookOpen, "SOP", "Have Rye follow a runbook", "Use an SOP"],
-              ["tool", Wrench, "Tool", "Point Rye at a specific tool", "Use a tool"],
-            ] as const).map(([kind, Icon, label, hint, spoken]) => (
+              ["sop", BookOpen, "SOP", "Have Rye follow a runbook", "Use an SOP", ""],
+              ["tool", Wrench, "Tool", "Point Rye at a specific tool", "Use a tool", ""],
+              // The key that does the same while typing a message, shown like a menu's shortcut.
+              ["task", Kanban, "Task", "Point Rye at one of your tasks, or type # in your message", "Use a task", "#"],
+            ] as const).map(([kind, Icon, label, hint, spoken, typed]) => (
               <button
                 key={kind}
                 type="button"
@@ -238,6 +230,7 @@ export default function AttachMenu({
                 <span className="attach-menu-item-text">
                   <span>{label}</span>
                 </span>
+                {typed && <kbd className="attach-menu-item-typed" aria-hidden="true" title={`Or type ${typed} in your message`}>{typed}</kbd>}
                 <ChevronRight size={16} className="attach-menu-item-chevron" aria-hidden="true" />
               </button>
             ))}
@@ -287,17 +280,7 @@ export default function AttachMenu({
   );
 }
 
-interface Option {
-  /** An SOP or a tool (quotes come from text selections, not from this menu). */
-  ref: Exclude<ContextRef, { type: "quote" }>;
-  label: string;
-  /** A tool's code name, shown small after its title. */
-  sub?: string;
-  detail: string;
-  section?: string;
-}
-
-/** A searchable list of SOPs or tools. */
+/** A searchable list of SOPs, tools or tasks. */
 function Picker({
   kind,
   picked,
@@ -310,39 +293,32 @@ function Picker({
   picked: ContextRef[];
   onPick: (ref: ContextRef) => void;
   onBack: () => void;
-  /** Open an SOP's or tool's own page (the ⓘ). */
+  /** Open an SOP's, tool's or task's own page (the ⓘ). */
   onOpenDetails: (path: string) => void;
   searchRef: React.RefObject<HTMLInputElement>;
 }) {
-  const [options, setOptions] = useState<Option[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { options: fetched, error: fetchError } = useRefOptions(kind === "task" ? null : kind);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const listRef = useRef<HTMLUListElement>(null);
   const pickedKeys = useMemo(() => new Set(picked.map(refKey)), [picked]);
+  const words = KIND_TEXT[kind];
 
-  useEffect(() => {
-    let live = true;
-    const load = kind === "sop"
-      ? fetch("/sop/").then((r) => r.json()).then((rows: SopRow[]) =>
-          rows.map((s): Option => ({ ref: { type: "sop", id: s.id, title: s.title }, label: s.title, detail: s.description ?? "" })),
-        )
-      : fetch("/chat/tools").then((r) => r.json()).then((data: { groups: ToolGroupRow[] }) =>
-          data.groups.flatMap((g) =>
-            g.tools.map((t): Option => ({
-              ref: { type: "tool", name: t.name, group: g.id },
-              label: t.title ?? t.name,
-              ...(t.title ? { sub: t.name } : {}),
-              detail: t.description,
-              section: g.title ?? g.id,
-            })),
-          ),
-        );
-    load
-      .then((rows) => { if (live) setOptions(rows); })
-      .catch(() => { if (live) setError(kind === "sop" ? "Couldn't load SOPs." : "Couldn't load tools."); });
-    return () => { live = false; };
-  }, [kind]);
+  // Tasks come from the tab's own list (asked for here if nothing has yet): open ones in the Tasks page's
+  // order, then the done ones it still shows.
+  const taskList = useTasksWhen(kind === "task");
+  const taskOptions = useMemo((): Option[] | null => {
+    if (kind !== "task" || !taskList.loaded) return null;
+    return groupTasks(taskList.tasks, Date.now(), taskList.timeZone).flatMap((g) => g.tasks).map((task) => ({
+      ref: taskRef(task),
+      label: task.title,
+      sub: formatTaskRef(task),
+      detail: TASK_STATUS_LABELS[task.status],
+      section: isClosed(task) ? "Done" : "Open",
+    }));
+  }, [kind, taskList]);
+  const options = kind === "task" ? taskOptions : fetched;
+  const error = kind === "task" ? (taskList.failed && taskList.tasks.length === 0 ? words.failed : null) : fetchError;
 
   // The last few picked, kept in this browser, shown first (like recent models in the model picker).
   const [recent] = useState(() => readRecentRefs(kind));
@@ -350,7 +326,13 @@ function Picker({
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!options) return [];
-    if (q) return options.filter((o) => `${o.label} ${o.sub ?? ""} ${o.detail} ${o.section ?? ""}`.toLowerCase().includes(q));
+    if (q) {
+      // A task's number as typed ("T-12", "t12", "12") finds exactly that task, first.
+      const named = kind === "task" ? (parseTaskRef(q) ?? (/^\d{1,7}$/.test(q) ? Number(q) : null)) : null;
+      const isNamed = (o: Option) => o.ref.type === "task" && o.ref.number === named;
+      const found = options.filter((o) => !isNamed(o) && `${o.label} ${o.sub ?? ""} ${o.detail} ${o.section ?? ""}`.toLowerCase().includes(q));
+      return [...options.filter(isNamed), ...found];
+    }
     const byKey = new Map(options.map((o) => [refKey(o.ref), o]));
     const recentOptions = recent.flatMap((key) => {
       const o = byKey.get(key);
@@ -361,9 +343,9 @@ function Picker({
     // Not listed twice; SOPs have no groups of their own, so the rest gets a heading.
     const rest = options
       .filter((o) => !recentKeys.has(refKey(o.ref)))
-      .map((o) => (o.section ? o : { ...o, section: "All SOPs" }));
+      .map((o) => (o.section ? o : { ...o, section: words.rest }));
     return [...recentOptions, ...rest];
-  }, [options, query, recent]);
+  }, [options, query, recent, kind, words]);
 
   // Only the arrow keys scroll the list to the highlighted row; the pointer moving over rows must not.
   const scrollToActive = useRef(false);
@@ -397,11 +379,10 @@ function Picker({
     }
   };
 
-  const noun = kind === "sop" ? "SOP" : "tool";
   let lastSection: string | undefined;
 
   return (
-    <div className="attach-picker" role="dialog" aria-label={kind === "sop" ? "Choose an SOP" : "Choose a tool"}>
+    <div className="attach-picker" role="dialog" aria-label={words.choose}>
       <div className="attach-picker-search">
         <Search size={13} aria-hidden="true" />
         <input
@@ -409,8 +390,8 @@ function Picker({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={onKey}
-          placeholder={kind === "sop" ? "Search SOPs…" : "Search tools…"}
-          aria-label={kind === "sop" ? "Search SOPs" : "Search tools"}
+          placeholder={`${words.search}…`}
+          aria-label={words.search}
           aria-controls={`attach-picker-list-${kind}`}
           aria-activedescendant={shown[active] ? `attach-picker-${kind}-${active}` : undefined}
         />
@@ -420,7 +401,7 @@ function Picker({
       ) : options === null ? (
         <p className="attach-picker-empty">Loading…</p>
       ) : shown.length === 0 ? (
-        <p className="attach-picker-empty">{options.length === 0 ? (kind === "sop" ? "No SOPs yet. Create one from the SOPs page." : "No tools available.") : `No ${noun} matches "${query.trim()}".`}</p>
+        <p className="attach-picker-empty">{options.length === 0 ? words.none : `No ${words.noun} matches "${query.trim()}".`}</p>
       ) : (
         <ul className="attach-picker-list" id={`attach-picker-list-${kind}`} role="listbox" ref={listRef}>
           {shown.map((o, i) => {
@@ -443,14 +424,17 @@ function Picker({
                     if (!already) choose(o.ref);
                   }}
                 >
-                  <span className={`attach-picker-label${kind === "tool" && !o.sub ? " is-code" : ""}`}>{o.label}</span>
+                  <span className={`attach-picker-label${kind === "tool" && !o.sub ? " is-code" : ""}`}>
+                    {kind === "task" && o.sub && <span className="task-number">{o.sub}</span>}
+                    {o.label}
+                  </span>
                   {/* The code name isn't shown (it squeezed titles); it is still searchable, and on the tool's ⓘ page. */}
                   {o.detail && <span className="attach-sr-only">{`: ${o.detail}`}</span>}
                   {already && <span className="attach-picker-picked">Added</span>}
-                  {/* Details live on its own page (Settings → Tools, or the SOP), not in this list. */}
+                  {/* Details live on its own page (Settings → Tools, the SOP, or the task), not in this list. */}
                   <a
                     className="attach-picker-info"
-                    href={o.ref.type === "sop" ? sopPath(o.ref.id) : toolPath(o.ref.name)}
+                    href={detailsPath(o.ref)}
                     aria-label={`About ${o.label}`}
                     title={`About ${o.label}`}
                     tabIndex={i === active ? 0 : -1}
@@ -458,7 +442,7 @@ function Picker({
                     onClick={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
-                      onOpenDetails(o.ref.type === "sop" ? sopPath(o.ref.id) : toolPath(o.ref.name));
+                      onOpenDetails(detailsPath(o.ref));
                     }}
                   >
                     <Info size={14} aria-hidden="true" />

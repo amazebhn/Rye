@@ -45,6 +45,8 @@ interface Props {
   onLink: (link: LinkClick) => void;
   /** The note's headings, as they are in the editor now. */
   onOutline: (outline: OutlineEntry[]) => void;
+  /** What an empty editor says. The Notes page's default; another host (a task's notes) passes its own. */
+  placeholder?: string;
 }
 
 /** A change that came from disk, not from the user. */
@@ -107,7 +109,7 @@ function outlineOf(state: EditorState): OutlineEntry[] {
  * Mount one per note (`key` it by path); the undo history lives and dies with it.
  */
 const NoteEditor = forwardRef<NoteEditorHandle, Props>(function NoteEditor(
-  { initialDoc, readOnly = false, autoFocus = false, label, completion, linkExists, onChange, onBlur, onLink, onOutline },
+  { initialDoc, readOnly = false, autoFocus = false, label, completion, linkExists, onChange, onBlur, onLink, onOutline, placeholder: emptyText = "Start writing…" },
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -147,7 +149,7 @@ const NoteEditor = forwardRef<NoteEditorHandle, Props>(function NoteEditor(
           livePreviewExtension(),
           noteCompletions(),
           search({ top: true }),
-          placeholder("Start writing…"),
+          placeholder(emptyText),
           keymap.of([
             { key: "Mod-b", run: wrapWith("**") },
             { key: "Mod-i", run: wrapWith("*") },

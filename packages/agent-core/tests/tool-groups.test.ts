@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Message, Tool } from "@earendil-works/pi-ai";
 import { TOOLS } from "../src/tools/index.js";
+import { MEMORY_QUESTIONS, QUESTIONS } from "../bench/investigation/fixture.js";
 import {
   CORE_GROUP,
   LOAD_TOOLS_TOOL_NAME,
@@ -128,5 +129,22 @@ describe("groupsUsedInHistory", () => {
       },
     ] as unknown as Message[];
     expect(groupsUsedInHistory(history, groups).sort()).toEqual(["aws", "jira"]);
+  });
+});
+
+describe("a plain data question loads the SQL tools, when there is a database", () => {
+  const groups = buildToolGroups(TOOLS).filter((g) => g.id !== CORE_GROUP);
+  const picks = (userMessage: string, hasDatabases = true) =>
+    defaultToolGroupSelector({ userMessage, history: [], availableGroups: groups, previouslyEnabled: [], hasDatabases });
+
+  test("the benchmark's questions, which never say SQL or table", async () => {
+    for (const q of [...QUESTIONS, ...MEMORY_QUESTIONS]) expect({ q: q.ask, sql: (await picks(q.ask)).includes("sql") }).toEqual({ q: q.ask, sql: true });
+  });
+
+  test("not without a database, and not for messages that aren't data questions", async () => {
+    expect(await picks("How many orders were placed in March?", false)).not.toContain("sql");
+    for (const text of ["how are you today", "write a haiku about the sea", "the total was fine, thanks", "summarise this chat", "fix the typo in the README"]) {
+      expect({ text, sql: (await picks(text)).includes("sql") }).toEqual({ text, sql: false });
+    }
   });
 });

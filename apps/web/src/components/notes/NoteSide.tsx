@@ -1,5 +1,5 @@
 import React from "react";
-import type { NoteLinks, NoteMention } from "@rye/shared";
+import { plainInline, type NoteLinks, type NoteMention } from "@rye/shared";
 import type { OutlineEntry } from "./editor/NoteEditor";
 
 interface Props {
@@ -45,7 +45,8 @@ export default function NoteSide({ outline, links, onGoToLine, onOpen }: Props) 
             {outline.map((heading) => (
               <li key={`${heading.line}:${heading.text}`}>
                 <button type="button" className="notes-outline-row" style={{ "--depth": heading.level - top } as React.CSSProperties} onClick={() => onGoToLine(heading.line)}>
-                  {heading.text}
+                  {/* As the heading reads, without its Markdown marks ("**Plan**" is "Plan"). */}
+                  {plainInline(heading.text) || heading.text}
                 </button>
               </li>
             ))}

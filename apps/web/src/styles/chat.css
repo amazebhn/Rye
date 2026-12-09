@@ -84,7 +84,9 @@
   font-size: 13px;
   letter-spacing: 0;
   color: var(--main-fg-muted);
-  flex: 1;
+  /* As wide as it says, giving way first: the environment pill follows it, then the spacer. */
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -144,10 +146,128 @@
   outline-offset: 1px;
 }
 
-/* Opens the Artifacts panel (a .chat-header-db-btn). Until the chat has a file or result its slot is kept
-   but hidden, so it appears without moving the title or the ⋯ menu. */
+/* Opens the Artifacts panel (a .chat-header-db-btn), always shown; disabled until the chat has a session. */
 .chat-header-artifacts-btn { flex-shrink: 0; }
-.chat-header-artifacts-btn.is-empty { visibility: hidden; }
+.chat-header-db-btn:disabled { cursor: default; color: var(--main-fg-faint); background: transparent; }
+
+/* Pushes the environment pill and the actions (Artifacts, ⋯) to the far end. */
+.chat-header-spacer { flex: 1 1 0; min-width: 0; }
+
+/* ── PII mode: its switch in the ⋯ menu ─────────── */
+
+/* The chat's environment and connections (EnvStatus): a framed 30px control like the list pages' filters. The ring has
+   one arc per connection in its state's colour, round a dot in the environment's colour; then the name and a chevron. */
+.code-menu.env-status { flex-shrink: 0; }
+.env-status-btn {
+  height: 26px;
+  max-width: 200px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px 0 3px;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--main-fg-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.env-status-btn.is-ring-only { width: 26px; padding: 0; justify-content: center; }
+.env-status-btn:hover,
+.env-status-btn.active { background: var(--main-surface); color: var(--main-fg); }
+.env-status-btn:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+.env-status-name { min-width: 0; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.env-status-ring { flex-shrink: 0; display: block; }
+.env-status-arc { fill: none; stroke-width: 2.25; transform: rotate(-90deg); transform-origin: 9px 9px; }
+.env-status-arc.is-ok { stroke: var(--indicator-ok); }
+.env-status-arc.is-failing { stroke: var(--indicator-fail); }
+.env-status-arc.is-off,
+.env-status-arc.is-pending { stroke: var(--main-fg-faint); opacity: 0.6; }
+
+/* Never taller than the window under the header: the whole menu scrolls (one scroll area, not one per section), and
+   nothing in it is wider than it (names and overrides end in "…" with the whole in a tooltip; errors wrap anywhere). */
+.env-status-menu.code-menu-pop {
+  width: 320px;
+  max-height: calc(100dvh - 76px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.env-status-menu .sidebar-dropdown-item { min-width: 0; }
+.env-status-env-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.env-status-env-overrides { flex-shrink: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--main-fg-muted); font-size: 11.5px; }
+.env-status-env > svg.is-hidden { visibility: hidden; }
+.env-status-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding-right: 8px; }
+.env-status-head .code-menu-heading { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.env-status-checked { flex-shrink: 0; font-size: 11.5px; color: var(--main-fg-muted); font-variant-numeric: tabular-nums; }
+.env-status-empty { margin: 0; padding: 6px 8px 8px; font-size: 12.5px; color: var(--main-fg-muted); }
+/* Environment ▸ and its list (SubmenuRow), opening to the menu's left since the pill sits at the window's right. */
+.env-status-env-row .env-dot { margin: 0 4px 0 3px; }
+.sidebar-dropdown.submenu.env-status-submenu { width: 280px; }
+.env-status-filter {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 4px;
+  padding: 0 8px;
+  height: 30px;
+  border-bottom: 1px solid var(--sidebar-menu-border);
+  color: var(--main-fg-muted);
+}
+.env-status-filter input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--sidebar-menu-fg);
+  font: inherit;
+  font-size: 13px;
+}
+.env-status-filter input::placeholder { color: var(--main-fg-faint); }
+/* Rows say, they aren't chosen: no hover. */
+.env-status-list { list-style: none; margin: 0; padding: 0 0 2px; }
+.env-status-row { display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; font-size: 13px; color: var(--sidebar-menu-fg); }
+.env-status-mark { width: 7px; height: 7px; margin-top: 4px; flex-shrink: 0; border-radius: 50%; }
+.env-status-mark.is-ok { background: var(--indicator-ok); }
+.env-status-mark.is-failing { background: var(--indicator-fail); }
+.env-status-mark.is-off { box-sizing: border-box; border: 1.5px solid var(--main-fg-faint); }
+.env-status-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.env-status-row-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.25; }
+.env-status-row-error {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--main-fg-muted);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.env-status-row-state { flex-shrink: 0; font-size: 11.5px; line-height: 1.4; color: var(--main-fg-muted); }
+.env-status-row.is-failing .env-status-row-state { color: var(--color-danger); }
+.env-status-spin { animation: env-status-spin 0.9s linear infinite; }
+@keyframes env-status-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .env-status-spin { animation: none; } }
+
+
+/* The settings switch (.settings-switch), drawn by a span inside the menu row: the row is the control. */
+.chat-header-pii-switch { display: inline-block; margin-left: auto; pointer-events: none; }
+.settings-switch.is-on { background: var(--main-accent); }
+.settings-switch.is-on::after { transform: translateX(14px); }
+/* Stronger than the dark theme's rule for an unchecked switch, which a span always is. */
+:root[data-theme="dark"] span.settings-switch.is-on { background: var(--main-accent); }
+
+.chat-header-pii-error {
+  margin: 2px 8px 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--sidebar-menu-danger);
+}
 
 /* ── Message list ─────────────────────────────────────────────────────────── */
 
@@ -3250,6 +3370,64 @@ button.timeline-step-head:hover,
 .chart-block-table td:not(:first-child),
 .chart-block-table th:not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; }
 
+/* ── The "/" menu (MentionComposer, utils/slashCommands.ts) ──────────────────
+   The @agent suggestions' popover, a little wider: commands (icon, "/name", what goes after it, one line saying
+   what it does, and the other way in as a key cap), then a command's list ("/sop deploy") under a small heading,
+   or, for a command typed with its arguments ("/goal …"), one card saying what it does. Scrolls past ~8 rows. */
+.slash-menu {
+  width: 380px;
+  max-height: min(380px, 50vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.slash-item { min-height: 38px; }
+.slash-item-icon { flex-shrink: 0; color: var(--main-fg-muted); }
+.mention-popover-item.is-active .slash-item-icon { color: var(--main-fg); }
+.slash-item-name { font-weight: 600; white-space: nowrap; }
+.slash-item-args {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--main-fg-faint);
+}
+.slash-item-args::before { content: "‹"; }
+.slash-item-args::after { content: "›"; }
+.slash-item .mention-popover-text { display: flex; flex-direction: column; gap: 1px; }
+.slash-pick-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.slash-item .mention-popover-head { min-width: 0; }
+.slash-item .mention-popover-slug { flex-shrink: 0; margin-left: auto; padding-left: 8px; }
+/* The other way in ("#", "@"): a menu's shortcut, as on the + menu's Task row. */
+.slash-item-key {
+  flex-shrink: 0;
+  min-width: 18px;
+  box-sizing: border-box;
+  padding: 0 5px;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-sm);
+  color: var(--main-fg-muted);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 16px;
+  text-align: center;
+}
+.slash-menu-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px 6px;
+  color: var(--main-fg-faint);
+  font-size: 11.5px;
+}
+.slash-menu-note { padding: 6px 8px 8px; color: var(--main-fg-muted); font-size: 12.5px; }
+/* The command at the start of the message ("/goal", "/sop"), every one alike (MentionComposer's `paintCommand`):
+   the field shows a command is on and what follows is for it. A highlight takes colours only, never size, so the
+   text and caret don't move as it comes and goes. */
+::highlight(rye-slash-command) {
+  color: var(--main-accent);
+  background-color: color-mix(in srgb, var(--main-accent) 14%, transparent);
+}
+
 /* ── Phone width (MOBILE_BREAKPOINT in utils/viewport.ts) ────────────────────
    16px gutters for the header, messages and composer; the name above each message instead of
    beside it, so a reply uses the full width; tables and code scroll inside their own frame. */
@@ -3265,6 +3443,20 @@ button.timeline-step-head:hover,
   .chat-header-title { min-width: 0; font-size: 14px; color: var(--main-fg); }
   .chat-header-title > span { min-width: 0; }
   .chat-header-db-btn { width: 36px; height: 36px; }
+  /* Just the ring: the connections and the environment's colour at a glance, its name in the menu. */
+  .env-status-name { display: none; }
+  .env-status-btn { width: 26px; padding: 0; justify-content: center; }
+  /* Anchored to the ring it could run past the screen's edge: a card under the header, inset 12px. */
+  .env-status-menu.code-menu-pop {
+    position: fixed;
+    top: calc(env(safe-area-inset-top, 0px) + 56px);
+    left: 12px;
+    right: 12px;
+    width: auto;
+    max-height: calc(100dvh - 68px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  }
+  /* No room beside the menu: the list opens over it, under its row, the menu's width less its inset. */
+  .sidebar-dropdown.submenu.env-status-submenu { width: calc(100vw - 40px); }
 
   .message-list { padding: 20px 16px 24px; }
   .message-row,

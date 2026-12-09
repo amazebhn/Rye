@@ -1,0 +1,323 @@
+/*
+ * Printing a chat or a note (the browser's Print, ⌘P / Ctrl+P). The page prints as a document: the conversation or
+ * the note, whole, on white, without the app round it.
+ *
+ * - Light colours always: the dark palette is screen-only (tokens.css), so a dark theme doesn't print pale text.
+ * - Everything, not one screenful: the app's fixed-height columns and scroll areas become plain flowing blocks. A long
+ *   chat draws every message for printing (MessageList's beforeprint), and a note prints a rendered copy of its text
+ *   (NotePrint) in the editor's place.
+ * - What only works on screen goes: the sidebar, composer, buttons, toasts, the note's tree and side column.
+ * - Fills that carry meaning print (a ticked box, a highlight, a code block): `print-color-adjust: exact` inside
+ *   the printed content, which otherwise loses every background.
+ */
+@media print {
+  @page {
+    margin: 16mm 15mm 18mm;
+  }
+
+  html,
+  body,
+  #root {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    background: none !important;
+  }
+
+  /* The app's columns and scroll areas flow, so the page breaks across sheets instead of clipping at one screen. */
+  .app,
+  .main,
+  .chat-stage,
+  .message-list-shell,
+  .message-list,
+  .notes-page,
+  .notes-main,
+  .notes-columns,
+  .notes-body {
+    display: block !important;
+    position: static !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    background: none !important;
+    box-shadow: none !important;
+    /* Not a size container on paper: Chrome lays a contained box out across sheets but paints none of it past
+       where it began (the note printed its title and then blank sheets). Paper is narrower than any container
+       query's threshold anyway. */
+    container-type: normal !important;
+  }
+  /* A block, not the screen's flex column: Chrome moved the whole column to the second sheet, leaving the first
+     blank under the title. The rows keep their own spacing. */
+  .message-list-content {
+    display: block !important;
+    height: auto !important;
+    min-height: 0 !important;
+    padding-bottom: 0 !important;
+  }
+
+  /* The app round the content. */
+  .sidebar,
+  .sidebar-scrim,
+  .sidebar-toggle-btn,
+  .folder-toast-region,
+  .notify-nudge-region,
+  .task-toast-region,
+  .input-bar-wrap,
+  .selection-actions,
+  .selection-actions-live,
+  .artifacts-panel,
+  .quick-chat,
+  .companion-layer,
+  .chat-header-db-btn,
+  .chat-header-menu,
+  .env-status,
+  .message-actions,
+  .message-action,
+  .message-info,
+  .md-reply ~ .icon-btn,
+  .jump-to-latest,
+  .code-block-copy,
+  .table-frame-actions,
+  .chart-block-actions,
+  .chart-block-toggle,
+  .notes-pane,
+  .notes-side,
+  .notes-save,
+  .notes-head button:not(.notes-crumb-name),
+  .notes-head .code-menu,
+  .notes-bar,
+  .notes-editor {
+    display: none !important;
+  }
+
+  /* The chat's title heads the first page. */
+  .chat-header {
+    position: static !important;
+    min-height: 0 !important;
+    padding: 0 0 10px !important;
+    margin-bottom: 14px;
+    border-bottom: 1px solid var(--main-border);
+    background: none !important;
+  }
+  .chat-header-title-text {
+    font-size: 17px;
+    font-weight: 600;
+    color: var(--main-fg);
+  }
+  /* The note's name, likewise: its folders muted before it. */
+  .notes-head {
+    position: static !important;
+    height: auto !important;
+    padding: 0 0 10px !important;
+    margin-bottom: 14px;
+    border-bottom: 1px solid var(--main-border);
+    background: none !important;
+  }
+
+  /* The conversation. */
+  .message-list-content,
+  .notes-print {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+  .message-row {
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+  }
+  .user-bubble {
+    break-inside: avoid;
+  }
+  .message-role {
+    break-after: avoid;
+  }
+  .md-body h1,
+  .md-body h2,
+  .md-body h3,
+  .md-body h4 {
+    break-after: avoid;
+  }
+
+  /* Code wraps instead of running off the page. */
+  .code-block,
+  .code-block pre,
+  .code-block code {
+    overflow: visible !important;
+    white-space: pre-wrap !important;
+    overflow-wrap: anywhere;
+  }
+  .code-block {
+    break-inside: avoid;
+  }
+
+  /* Tables: the reply's own width and place (a screen table is widened and shifted to the window's centre), whole. */
+  .md-table-wrap {
+    width: auto !important;
+    transform: none !important;
+    overflow: visible !important;
+  }
+  .md-table-scroll {
+    max-height: none !important;
+    overflow: visible !important;
+  }
+  .md-table-grid thead {
+    display: table-header-group;
+  }
+  .md-table-grid th {
+    position: static !important;
+  }
+  .md-table-grid tr {
+    break-inside: avoid;
+  }
+
+  /* Charts, diagrams and summaries: never cut across pages, and never wider than the paper. */
+  .chart-block,
+  .diagram-block,
+  .ui-block,
+  .md-body img {
+    break-inside: avoid;
+  }
+  .md-body img {
+    max-width: 100% !important;
+    height: auto;
+  }
+  /* A chart was sized for the screen (its container is measured after the page is already laid out for paper): its
+     drawing is fitted to the paper's width instead, at its own height (the drawing keeps its shape inside). */
+  .chart-block-plot .recharts-responsive-container > div {
+    /* Recharts' own zero-width box round the chart; a percentage inside it would come to nothing. */
+    width: 100% !important;
+  }
+  .chart-block-plot .recharts-wrapper,
+  .chart-block-plot .recharts-wrapper > svg {
+    max-width: 100% !important;
+  }
+
+  /* Links show where they go. */
+  .md-body a[href^="http"]::after {
+    content: " (" attr(href) ")";
+    color: var(--main-fg-muted);
+    font-size: 0.85em;
+    overflow-wrap: anywhere;
+  }
+
+  /* The note: its print copy (NotePrint), a rendered document in the notes' own size, in place of the editor. */
+  /* A document's sizes, in points: 10.5pt text and headings in proportion (the screen's 15px text and chat-sized
+     headings read large on paper; the user asked for a more standard size). */
+  .notes-print {
+    display: block !important;
+    font-size: 10.5pt;
+    line-height: 1.5;
+  }
+  .notes-print h1 { font-size: 17pt; }
+  .notes-print h2 { font-size: 13.5pt; }
+  .notes-print h3 { font-size: 12pt; }
+  .notes-print h4 { font-size: 11pt; }
+  .notes-print h1,
+  .notes-print h2,
+  .notes-print h3,
+  .notes-print h4 {
+    margin-top: 1.2em;
+  }
+  .notes-print code,
+  .notes-print pre code {
+    font-size: 8.5pt;
+  }
+  .notes-print > :first-child {
+    margin-top: 0;
+  }
+  .notes-print table {
+    width: 100%;
+    margin: 0.8em 0;
+    border-collapse: collapse;
+    font-size: 0.92em;
+    break-inside: avoid;
+  }
+  .notes-print th,
+  .notes-print td {
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--main-border);
+    text-align: left;
+  }
+  .notes-print th {
+    border-bottom-color: var(--main-fg-faint);
+    font-weight: 600;
+  }
+  .notes-print pre {
+    padding: 10px 12px;
+    border: 1px solid var(--main-border);
+    border-radius: var(--radius-md);
+    background: var(--main-surface-alt);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    break-inside: avoid;
+  }
+  .notes-print mark {
+    padding: 0 2px;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--main-warning) 30%, transparent);
+    color: inherit;
+  }
+  .notes-print .note-print-link {
+    color: var(--main-accent);
+  }
+  .notes-print .note-print-embed {
+    color: var(--main-fg-muted);
+    font-style: italic;
+  }
+  .notes-print li:has(> input[type="checkbox"]) {
+    list-style: none;
+  }
+  /* Drawn here, not the browser's control: an open task printed as a dark filled square, much like a done one. */
+  .notes-print input[type="checkbox"] {
+    appearance: none;
+    position: relative;
+    box-sizing: border-box;
+    width: 0.85em;
+    height: 0.85em;
+    margin: 0 0.45em 0 -1.3em;
+    border: 1.5px solid var(--main-fg-faint);
+    border-radius: 3px;
+    vertical-align: -0.08em;
+  }
+  .notes-print input[type="checkbox"]:checked {
+    border-color: var(--main-fg-muted);
+    background: var(--main-fg-muted);
+  }
+  .notes-print input[type="checkbox"]:checked::after {
+    content: "";
+    position: absolute;
+    left: 0.22em;
+    top: 0.04em;
+    width: 0.2em;
+    height: 0.42em;
+    border: solid var(--main-bg);
+    border-width: 0 0.12em 0.12em 0;
+    transform: rotate(45deg);
+  }
+  .notes-print li:has(> input:checked) {
+    color: var(--main-fg-muted);
+  }
+  .notes-print blockquote {
+    margin: 0.8em 0;
+    padding-left: 14px;
+    border-left: 3px solid var(--main-border);
+    color: var(--main-fg-muted);
+  }
+}
+
+/* The note's print copy never shows on screen. */
+@media screen {
+  .notes-print {
+    display: none;
+  }
+}
+
+/*
+ * A diagram is drawn in the theme's colours when it is made (DiagramBlock), so a dark one would print dark. Printing
+ * can't wait for a redraw, so a dark theme's diagrams are turned light: inverted, with the hues turned back.
+ */
+@media print {
+  :root[data-theme="dark"] .diagram-block-svg svg {
+    filter: invert(1) hue-rotate(180deg);
+  }
+}

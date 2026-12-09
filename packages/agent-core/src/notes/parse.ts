@@ -6,7 +6,7 @@
  */
 
 import { parse as parseYaml } from "yaml";
-import { isTagName, noteName, parseWikiLink, TAG_BODY, type NoteHeading, type NoteLinkKind } from "@rye/shared";
+import { isTagName, noteName, parseWikiLink, plainInline, plainNoteLine, TAG_BODY, type NoteHeading, type NoteLinkKind } from "@rye/shared";
 
 export interface ParsedLink {
   /** As written, without brackets: `Returns#Policy|the policy`, or a Markdown link's address. */
@@ -43,19 +43,8 @@ const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 
 const blank = (text: string, from: number, to: number) => text.slice(0, from) + " ".repeat(to - from) + text.slice(to);
 
-/**
- * A line as it reads, for lists of search hits and backlinks: without its list, quote or heading
- * marker, with links as the text they show and emphasis marks gone. Tags stay (they are words).
- */
-export function plainLine(line: string): string {
-  return line
-    .replace(/^[ \t]*(?:>[ \t]?)*[ \t]*(?:#{1,6}[ \t]+|(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?/, "")
-    .replace(/!?\[\[([^[\]|]*\|)?([^[\]]+?)\]\]/g, "$2")
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/(\*\*|__|~~|==|`)/g, "")
-    .replace(/(^|[^\\*\w])[*_]([^*_\s][^*_]*)[*_](?![\w*])/g, "$1$2")
-    .trim();
-}
+/** A line as it reads, for search hits and backlinks (shared with the web app's outline: `plainNoteLine`). */
+export const plainLine = plainNoteLine;
 
 /** Inline code replaced by spaces, so nothing inside it reads as a link or a tag and columns stay put. */
 function withoutInlineCode(line: string): string {
@@ -163,7 +152,8 @@ export function parseNote(path: string, text: string): ParsedNote {
 
   const data = front.data;
   for (const tag of [...frontmatterTags(data?.tags), ...frontmatterTags(data?.tag)]) addTag(tag);
-  const title = typeof data?.title === "string" && data.title.trim() ? data.title.trim() : headings[0]?.text || noteName(path);
+  // A heading's title reads without its marks ("**Daily** standup" is "Daily standup").
+  const title = typeof data?.title === "string" && data.title.trim() ? data.title.trim() : (headings[0] && plainInline(headings[0].text)) || headings[0]?.text || noteName(path);
   return {
     title,
     frontmatter: data,

@@ -78,12 +78,33 @@ export async function ollamaDecide(
   );
 }
 
-/** Load the decision model in the background so the first real message doesn't pay the cold start. */
+/** A warm-up in progress (for which model), and when one last finished: the tool picker reads both (decision/tool-groups.ts). */
+let warming: { model: string; done: Promise<void> } | null = null;
+let readyAt = 0;
+
+/**
+ * Load the decision model in the background so the first real message doesn't pay the cold start. Also called by
+ * the tool picker after the model failed to answer, so it is loaded again by the next message. One at a time per model.
+ */
 export function warmOllamaDecisionModel(settings: Settings): void {
   if (settings.decision.provider !== "ollama") return;
-  void ollamaDecide(settings, "warm-up", { ready: { type: "noul", instructions: "Is this a warm-up request?" } }, {
+  const model = settings.decision.model ?? "";
+  if (warming?.model === model) return;
+  const done = ollamaDecide(settings, "warm-up", { ready: { type: "noul", instructions: "Is this a warm-up request?" } }, {
     signal: AbortSignal.timeout(120_000),
   })
-    .then(() => console.info(`[decision] Ollama decision model loaded`))
-    .catch((err) => console.warn(`[decision] Ollama decision model warm-up failed: ${err instanceof Error ? err.message : String(err)}`));
+    .then(() => {
+      readyAt = Date.now();
+      console.info(`[decision] Ollama decision model loaded`);
+    })
+    .catch((err) => console.warn(`[decision] Ollama decision model warm-up failed: ${err instanceof Error ? err.message : String(err)}`))
+    .finally(() => {
+      if (warming?.done === done) warming = null;
+    });
+  warming = { model, done };
 }
+
+/** A warm-up is loading the decision model right now: asking it would only time out. */
+export const ollamaDecisionWarming = (): boolean => warming !== null;
+/** When a warm-up last loaded the decision model (epoch ms; 0 never). */
+export const ollamaDecisionReadyAt = (): number => readyAt;

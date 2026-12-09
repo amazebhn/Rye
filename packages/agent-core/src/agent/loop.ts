@@ -109,6 +109,8 @@ import {
   resolvePendingCodeSessionStart,
 } from "../tools/code.js";
 import { getRunContext } from "../run-context.js";
+import { beginRunPii, iterateWithPiiScope, outboundToolNote, piiCut, piiForStorage, piiHistory, piiLogged, piiMasked, piiShown, setPiiToolGroups } from "../pii/service.js";
+import type { PiiTurnStats } from "@rye/shared";
 import { RUN_SKILL_SCRIPT_TOOL_NAME, formatApprovalQuestion, planScriptRun, type ScriptPlan } from "../skill/runner.js";
 import {
   clearScriptApprovals,
@@ -155,6 +157,8 @@ function closeOrphanToolCalls(messages: Message[]): void {
 const usageStore = new UsageStore();
 installCopilotFilterCapture();
 installDecisionToolGroupSelector();
+// PII mode decides what a tool's arguments get (values or tokens) by the tool's group (pii/service.ts toolPolicy).
+setPiiToolGroups((toolName) => groupOfTool(getToolGroups(), toolName) ?? null);
 
 function log(level: "info" | "warn" | "error", msg: string, data?: unknown) {
   const ts = new Date().toISOString();
@@ -263,7 +267,7 @@ async function resolveModelId(settings: Settings, modelOverride?: string): Promi
 import { join } from "node:path";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { DATA_DIR } from "../config.js";
-import { isSessionDeleted } from "../session/lifecycle.js";
+import { isSessionDeleted, markSessionRunning } from "../session/lifecycle.js";
 import { mightBeWrittenToolCall, parseWrittenToolCalls, toToolCalls } from "./text-tool-calls.js";
 import { attachmentsForModel, mentionsAttachments, withoutImages } from "./attachments.js";
 import type { Attachment, AttachmentStore } from "../chat/attachments.js";
@@ -352,7 +356,8 @@ function saveSession(sessionId: string, messages: Message[]): void {
     if (isSessionDeleted(sessionId)) return;
     ensureSessionsDir();
     // Images are sent on the turn they belong to only; the saved history keeps their text reference.
-    writeFileSync(sessionPath(sessionId), JSON.stringify(withoutImages(messages)), "utf8");
+    // In PII mode the file holds what the model saw: tokens, not the values (pii/service.ts piiForStorage).
+    writeFileSync(sessionPath(sessionId), JSON.stringify(withoutImages(piiForStorage(sessionId, messages))), "utf8");
   } catch (err) {
     log("warn", `failed to persist session ${sessionId}`, err);
   }
@@ -452,9 +457,10 @@ export async function suggestTitle(
     if (opts.signal?.aborted) return null;
 
     const prompt =
-      (opts.context ? `${opts.context.slice(0, 200)}\n\n` : "") +
-      `User message: ${userMessage.slice(0, 300)}\n\n` +
-      (opts.assistantResponse !== undefined ? `Assistant response: ${opts.assistantResponse.slice(0, 300)}\n\n` : "") +
+      // PII mode: masked before it is cut, so a cut never leaves half a value (piiMasked; a no-op otherwise).
+      (opts.context ? `${piiMasked(opts.context).slice(0, 200)}\n\n` : "") +
+      `User message: ${piiMasked(userMessage).slice(0, 300)}\n\n` +
+      (opts.assistantResponse !== undefined ? `Assistant response: ${piiMasked(opts.assistantResponse).slice(0, 300)}\n\n` : "") +
       (opts.instruction ?? `Write a title for this conversation in 3-6 words. No punctuation, no quotes, title case. Just the title.`);
     const ctx: Context = {
       systemPrompt: "You generate short conversation titles. Output only the title, nothing else.",
@@ -543,6 +549,10 @@ export type AgentEvent =
   | { type: "iter_summary"; content: string }
   | { type: "sop_draft"; sop_id: number; title: string; proposed_content: string; original_content: string }
   | { type: "env_changed"; env_key: string; env_name: string }
+  // PII mode: what was masked for this reply, sent just before the run's `done` or `error`.
+  | { type: "pii"; stats: PiiTurnStats }
+  /** The tool groups were picked by keyword, because the decision model couldn't be asked; `reason` says why. */
+  | { type: "tool_pick"; reason: string }
   | { type: "done"; session_id: string }
   | { type: "error"; message: string };
 
@@ -570,8 +580,8 @@ async function summarizeMessages(
   model: ResolvedModel,
   apiKey: string
 ): Promise<string> {
-  // Render the messages to plain text for the summarizer
-  const transcript = messages
+  // Render the messages to plain text for the summarizer. PII mode: masked first, since tool results are cut below.
+  const transcript = piiMasked(messages)
     .map((m) => {
       if (m.role === "user") {
         const said = typeof m.content === "string" ? m.content : m.content.map((b) => (b.type === "text" ? b.text : "[image]")).join("\n");
@@ -707,7 +717,8 @@ const SUBAGENT_TICK = Symbol("subagent tick");
 function spawnedText(started: Array<{ id: string; task: string }>, cut: boolean): string {
   return [
     `Started ${started.length} subagent${started.length === 1 ? "" : "s"} in the background:`,
-    ...started.map((s) => `- ${s.id}: ${s.task.length > 140 ? `${s.task.slice(0, 140)}…` : s.task}`),
+    // Cut for the list (piiCut: in PII mode never through a masked value; a plain cut otherwise).
+    ...started.map((s) => `- ${s.id}: ${piiCut(s.task, 140)}`),
     ...(cut ? [`(Only the first ${MAX_TASKS_PER_SPAWN} tasks were started; start the rest in another call.)`] : []),
     ...(started.length > PER_RUN_LIMIT ? [`${PER_RUN_LIMIT} work at a time; the rest start as those finish.`] : []),
     "Keep working on other parts meanwhile. Collect their findings with subagent_results_tool (it can wait for them); " +
@@ -721,9 +732,19 @@ export const SUBAGENT_FINDINGS_NOTE =
 
 /**
  * One agent run. Its subagents (spawn_subagents_tool) live in a pool that belongs to the run: whatever is still
- * going when the run ends (an answer, a question to the user, an error, Stop) is stopped here.
+ * going when the run ends (an answer, a question to the user, an error, Stop) is stopped here. The session counts
+ * as running until then (`markSessionRunning`), so nothing outside the run rewrites its file meanwhile.
  */
 export async function* runAgent(...args: RunAgentArgs): AsyncGenerator<AgentEvent> {
+  const release = markSessionRunning(args[0]);
+  try {
+    yield* runAgentInSession(...args);
+  } finally {
+    release();
+  }
+}
+
+async function* runAgentInSession(...args: RunAgentArgs): AsyncGenerator<AgentEvent> {
   const [sessionId, message] = args;
   const goals = goalStore(DATA_DIR);
   // /goal (agent/goal.ts): showing or clearing it is answered here, without the model; setting it starts the work.
@@ -742,9 +763,31 @@ export async function* runAgent(...args: RunAgentArgs): AsyncGenerator<AgentEven
     yield { type: "goal", goal };
     args[1] = goalPrompt(command.condition);
   }
+  // PII mode (pii/service.ts): the chat's scope, which everything this run calls finds on the run's context.
+  // Null when the chat isn't in PII mode, and then nothing below differs from before.
+  let pii: ReturnType<typeof beginRunPii>;
+  try {
+    pii = beginRunPii(sessionId);
+  } catch (err) {
+    yield { type: "session", session_id: sessionId };
+    yield { type: "error", message: err instanceof Error ? err.message : String(err) };
+    return;
+  }
   const pool = new SubagentPool({ sessionId, run: runSubagent });
   try {
-    yield* runAgentTurn(pool, goals, ...args);
+    if (!pii) yield* runAgentTurn(pool, goals, ...args);
+    else {
+      const turn = runAgentTurn(pool, goals, ...args);
+      // A caller with no run context (nothing to carry the scope) gets each step run under it.
+      for await (const ev of getRunContext() ? turn : iterateWithPiiScope(pii, turn)) {
+        // What was masked for this reply goes out just before the run ends, so the reply's details can say.
+        if (ev.type === "done" || ev.type === "error") {
+          const stats = pii.takeStats();
+          if (stats) yield { type: "pii", stats };
+        }
+        yield ev;
+      }
+    }
   } finally {
     pool.cancelAll("Stopped: the run ended before it finished.");
   }
@@ -773,7 +816,8 @@ async function* runAgentTurn(
   turnOptions?: { voice?: boolean },
 ): AsyncGenerator<AgentEvent> {
   const settings = getSettings();
-  log("info", `session=${sessionId} message="${userMessage.slice(0, 80)}"`);
+  // In PII mode the log gets tokens, like everything else that isn't the user's own view (piiLogged).
+  log("info", `session=${sessionId} message="${piiLogged(userMessage).slice(0, 80)}"`);
   yield { type: "session", session_id: sessionId };
 
   // If the suffix declares a specific SOP edit id, extract it so we can force
@@ -813,7 +857,9 @@ async function* runAgentTurn(
   setSopStore(sopStore);
   if (skillStore) setSkillStore(skillStore);
 
-  const history = getSession(sessionId);
+  // PII mode: the stored history holds tokens while the chat is in it, and has its values put back, once, when
+  // the chat has left it (pii/service.ts piiHistory). Outside PII mode this is the stored history as it is.
+  const history = piiHistory(sessionId, getSession(sessionId), (restored) => saveSession(sessionId, restored));
 
   const effectiveModelOverride = turnModelFor(modelOverride, agent);
   const model = await resolveModel(settings, await resolveModelId(settings, effectiveModelOverride));
@@ -828,6 +874,8 @@ async function* runAgentTurn(
   // A low-context agent (skip_base_prompt) gets only its own instructions and exactly the tool groups
   // chosen for it: no automatic core group, no group selection, no on-demand loading.
   const leanAgent = agent?.skip_base_prompt === true;
+  /** Why the decision model didn't pick the tool groups this turn, when it was meant to (the reply's details say). */
+  let toolPickFallback: string | null = null;
   const groupSelection = Promise.resolve()
     .then(() =>
       leanAgent ? [] : getToolGroupSelector()({
@@ -839,6 +887,11 @@ async function* runAgentTurn(
         sessionId,
         // Voice turns don't wait for the decision model (tools/groups.ts ToolGroupSelectionInput.fast).
         fast: turnOptions?.voice === true,
+        onFallback: (reason) => {
+          toolPickFallback = reason;
+        },
+        // With a database to ask, a plain data question loads the SQL tools by keyword too (tools/groups.ts DATA_QUESTION).
+        hasDatabases: listConnections(getEffectiveSettings()).connections.length > 0,
       }),
     )
     .then(
@@ -892,6 +945,9 @@ async function* runAgentTurn(
   if (refs?.length) log("info", `user referenced ${refs.map(refLogName).join(", ")}`);
   if (!leanAgent) rememberToolGroups(sessionId, enabledGroups);
   log("info", `tool groups: ${[...(leanAgent ? [] : [CORE_GROUP]), ...enabledGroups].join(", ") || "none"}${leanAgent ? " (low-context agent)" : ""}`);
+  // The tools were picked by keyword because the decision model couldn't be asked: the reply's details say so, since
+  // the agent may then spend a round loading tools itself (an unnoticed stopped Ollama cost a benchmark 28% more tokens).
+  if (toolPickFallback) yield { type: "tool_pick", reason: toolPickFallback };
 
   const skipBase = leanAgent;
   let systemPrompt = skipBase ? "" : BASE_SYSTEM_PROMPT;
@@ -929,7 +985,7 @@ async function* runAgentTurn(
         const docId = m[1];
         const doc = knowledgeStore.get(docId);
         if (doc) {
-          const snippet = doc.content.length > 1500 ? `${doc.content.slice(0, 1500)}…` : doc.content;
+          const snippet = piiCut(doc.content, 1500);
           pinnedNotes.push(`- **Knowledge [${doc.id}] ${doc.title}**:\n${snippet}`);
         }
       }
@@ -1432,7 +1488,8 @@ async function* runAgentTurn(
       // gets another round with the reason, up to the cap. Like the subagent findings, as a new user turn.
       const goal = goals.active(sessionId);
       if (goal) {
-        const reply = assistantMessage.content.map((b) => (b.type === "text" ? b.text : "")).join("").trim();
+        // PII mode: masked here, because the checker's prompt keeps only the start and end of a long reply.
+        const reply = piiMasked(assistantMessage.content.map((b) => (b.type === "text" ? b.text : "")).join("").trim());
         let check: Awaited<ReturnType<typeof checkGoal>> = null;
         try {
           check = yield* drainWhile(keyFor(labelModel).then((key) => checkGoal({ condition: goal.condition, reply, steps: runSteps }, labelModel, key, signal)));
@@ -1480,7 +1537,7 @@ async function* runAgentTurn(
         finishCancelled();
         return;
       }
-      log("info", `executing tool: ${block.name}`, block.arguments);
+      log("info", `executing tool: ${block.name}`, piiLogged(block.arguments));
 
       // Guard: if the model calls the same tool with semantically identical args anywhere
       // in this session's run, inject a recovery prompt so the agent self-corrects.
@@ -1497,7 +1554,7 @@ async function* runAgentTurn(
           ? `[Duplicate call] You already called ${block.name} with these arguments in this investigation; its full earlier result is repeated below (no new data). Don't call it again with the same arguments.\n\n${earlier}`
           : `[Duplicate call] You already called ${block.name} with these arguments earlier in this investigation and received a result. Repeating it will return the same data. Do not call this tool again with the same search — instead, reason from the results you already have, or try a meaningfully different query.`;
         log("warn", `dedup guard triggered for ${block.name} (seen earlier in run) — injecting recovery prompt`);
-        yield { type: "tool_start", name: block.name, args: block.arguments as Record<string, unknown> };
+        yield { type: "tool_start", name: block.name, args: piiShown(block.arguments as Record<string, unknown>) };
         yield { type: "tool_result", name: block.name, content: notice };
         context.messages.push({
           role: "toolResult",
@@ -1511,7 +1568,8 @@ async function* runAgentTurn(
       }
       calledToolSigs.add(thisSig);
 
-      yield { type: "tool_start", name: block.name, args: block.arguments as Record<string, unknown> };
+      // PII mode: the user's view shows values, also for a tool that itself is given tokens (piiShown; a no-op otherwise).
+      yield { type: "tool_start", name: block.name, args: piiShown(block.arguments as Record<string, unknown>) };
 
       if (block.name === LOAD_TOOLS_TOOL_NAME) {
         const requested = (block.arguments as { groups?: unknown }).groups;
@@ -1532,7 +1590,7 @@ async function* runAgentTurn(
           isError: enabled.length === 0,
           timestamp: Date.now(),
         });
-        iterTools.push({ name: block.name, args: block.arguments as Record<string, unknown>, result: resultText.slice(0, 200) });
+        iterTools.push({ name: block.name, args: piiMasked(block.arguments as Record<string, unknown>), result: piiMasked(resultText).slice(0, 200) });
         continue;
       }
 
@@ -1820,7 +1878,7 @@ async function* runAgentTurn(
           timestamp: Date.now(),
         };
         context.messages.push(subagentResultMsg);
-        iterTools.push({ name: block.name, args: block.arguments as Record<string, unknown>, result: resultText.slice(0, 200) });
+        iterTools.push({ name: block.name, args: piiMasked(block.arguments as Record<string, unknown>), result: piiMasked(resultText).slice(0, 200) });
         continue;
       }
 
@@ -1847,6 +1905,7 @@ async function* runAgentTurn(
         resultText = yield* drainWhile(Promise.race([
           executeTool(block.name, toolArgs, {
             sessionId,
+            agentId: agent?.id,
             scriptApproval,
             maxResultChars: resultCharLimit(model.contextWindow),
             callId: block.id,
@@ -1854,6 +1913,8 @@ async function* runAgentTurn(
           }),
           timeout,
         ]));
+        // PII mode: a tool that reaches outside this machine was given tokens; say so with its result ("" otherwise).
+        resultText += outboundToolNote(block.name, toolArgs);
         log("info", `tool ${block.name} returned ${resultText.length} chars`);
       } catch (err) {
         if (cancelled()) {
@@ -1907,7 +1968,7 @@ async function* runAgentTurn(
       context.messages.push(toolResultMessage);
       if (resultText.length > OLD_TOOL_RESULT_MAX_CHARS) largeResults.set(thisSig, resultText);
       if (/\bres_[a-z0-9]{8}\b/i.test(resultText)) enableGroups(["results"]);
-      iterTools.push({ name: block.name, args: block.arguments as Record<string, unknown>, result: resultText.slice(0, 200) });
+      iterTools.push({ name: block.name, args: piiMasked(block.arguments as Record<string, unknown>), result: piiMasked(resultText).slice(0, 200) });
     }
 
     // After each round of tool results, emit an LLM-generated summary of what was done.

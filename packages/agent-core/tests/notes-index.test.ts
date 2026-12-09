@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, rmSync } from "node:fs";
-import { linkCatalog, notePathForLink, parseWikiLink, resolveNoteLink } from "@rye/shared";
+import { linkCatalog, notePathForLink, parseWikiLink, plainInline, resolveNoteLink } from "@rye/shared";
 import { NotesIndex } from "../src/notes/index-db.js";
 import { parseNote, plainLine } from "../src/notes/parse.js";
 import { NotesVault } from "../src/notes/vault.js";
@@ -149,6 +149,10 @@ describe("reading a note", () => {
     expect(plainLine("## Gift cards")).toBe("Gift cards");
     expect(plainLine("> 2. *Quoted* and ~~gone~~ ==lit== `code` [site](https://a.b) ![[img.png]] #tag")).toBe("Quoted and gone lit code site img.png #tag");
     expect(plainLine("snake_case_name and 2 * 3 * 4 stay")).toBe("snake_case_name and 2 * 3 * 4 stay");
+    // A heading's text in the outline: its marks go, but a number or dash it starts with is part of it.
+    expect(plainInline("**Plan** for _Q1_ with [[Pricing|prices]]")).toBe("Plan for Q1 with prices");
+    expect(plainInline("1. Introduction")).toBe("1. Introduction");
+    expect(plainInline("- not a list")).toBe("- not a list");
   });
 
   test("a title falls back to the first heading, then the file name", () => {

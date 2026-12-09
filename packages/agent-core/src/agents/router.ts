@@ -8,6 +8,7 @@ import { getSettings } from "../config.js";
 import { decide, type Answers, type ChoiceAnswer, type DecideOptions, type Questions } from "../decision/index.js";
 import type { AgentDefinition } from "./store.js";
 import { chattinessPolicy, type AgentChattiness } from "./settings.js";
+import { piiMasked } from "../pii/service.js";
 
 export interface RecentTurn {
   role: "user" | "assistant";
@@ -119,10 +120,11 @@ export async function pickAutoRoutedAgent(opts: {
   try {
     const answers = await runDecide(
       {
-        latest_user_message: opts.message.slice(0, 1500),
+        // PII mode: masked before it is cut (piiMasked), so the routing model is never sent half a value.
+        latest_user_message: piiMasked(opts.message).slice(0, 1500),
         recent_conversation: opts.recentTurns.slice(-6).map((t) => ({
           speaker: t.speaker,
-          excerpt: t.content.slice(0, 400),
+          excerpt: piiMasked(t.content).slice(0, 400),
         })),
         ...(current ? { currently_working_with_user: current.slug } : {}),
       },
@@ -203,7 +205,7 @@ export async function pickFollowUpAgent(opts: {
       {
         recent_conversation: opts.recentTurns.slice(-6).map((t) => ({
           speaker: t.speaker,
-          excerpt: t.content.slice(0, 600),
+          excerpt: piiMasked(t.content).slice(0, 600),
         })),
         follow_up_hop: opts.hopIndex + 1,
         max_hops: policy.maxHops,

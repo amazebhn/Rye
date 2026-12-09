@@ -61,7 +61,9 @@ import type { PendingPrompt } from "./index";
  * Every chat kind. The kind is data on the chat, not part of its address: all kinds live at
  * `/c/<id>`. A later `document` kind is added here and registers itself in the kind registries.
  */
-export const CHAT_KINDS = ["chat", "code"] as const;
+// "run": a chat the server runs in the background and owns the messages of (a task given to an agent;
+// agent-core chat/background.ts). It is drawn as an ordinary chat, so it registers no view of its own.
+export const CHAT_KINDS = ["chat", "code", "run"] as const;
 
 /** What a chat is. A chat without a kind is a `chat`. */
 export type ChatKind = (typeof CHAT_KINDS)[number];

@@ -443,6 +443,26 @@ export async function notifyRunEnd(run: RunEnd): Promise<void> {
   });
 }
 
+/**
+ * A chat the server runs by itself (a task given to an agent) needs the user, finished or failed. No tab "ran the
+ * chat", so the tab that leads the task event stream says it (utils/tasksApi.ts `onRunNotice`), under the same
+ * rules as a tab's own run: nothing while some tab is looking at the chat, the same tag, the same title count
+ * and favicon dot, the same preferences (a question is "waiting", an outcome a "reply", a failure an "error").
+ */
+export async function notifyServerRun(run: { chatId: string; kind: NotifyKind; title: string; body: string }): Promise<void> {
+  if (await someoneIsLooking(run.chatId)) return;
+  attention.add(run.chatId);
+  updateBadge();
+  const prefs = readNotificationPrefs();
+  if (!prefs.enabled || !prefs[run.kind] || notificationSupport() !== "granted") return;
+  show(run.chatId, clip(plainText(run.title), 60) || "Rye", {
+    body: clip(plainText(run.body)),
+    tag: `rye-chat-${run.chatId}`,
+    requireInteraction: run.kind === "waiting",
+    ...({ renotify: true } as NotificationOptions),
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Reminders (tasks)
 // ---------------------------------------------------------------------------

@@ -10,6 +10,7 @@
 
 import type { AssistantMessage, Message, ToolResultMessage } from "@earendil-works/pi-ai";
 import { DEFAULT_HISTORY_CHARS, REDUCED_RESULT_CHARS, reduceOldResult } from "./tool-output.js";
+import { piiMasked } from "../pii/service.js";
 
 /** A result at least this long is worth remembering for the duplicate-call guard (agent/loop.ts). */
 export const OLD_TOOL_RESULT_MAX_CHARS = 2_000;
@@ -58,7 +59,8 @@ export function shrinkOldToolResults(messages: Message[], budgetChars = DEFAULT_
     toFree -= length - REDUCED_RESULT_CHARS;
     const text = msg.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("\n");
     const others = msg.content.filter((c) => c.type !== "text");
-    return { ...msg, content: [{ type: "text", text: reduceOldResult(text) }, ...others] } satisfies ToolResultMessage;
+    // PII mode: masked before it is cut, so the cut never leaves half a value for the model (a no-op otherwise).
+    return { ...msg, content: [{ type: "text", text: reduceOldResult(piiMasked(text)) }, ...others] } satisfies ToolResultMessage;
   });
 }
 

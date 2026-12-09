@@ -1,5 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, Server } from "lucide-react";
+import { ChevronRight, Server, Shield } from "lucide-react";
+import { PII_POLICY_LABELS, PII_TOOL_POLICIES, type PiiToolPolicy } from "@rye/shared";
+import { savePiiSettings, usePiiOverview } from "../../utils/pii";
 import ListPageHeader, { type ListView } from "../shared/ListPageHeader";
 import { useEnv } from "../../contexts/EnvContext";
 import { openAppPath, settingsPath } from "../../utils/routes";
@@ -31,7 +33,11 @@ interface ToolGroupReport {
     reason: string;
     items?: Array<{ name: string; state: AvailabilityState; detail: string }>;
   };
+  /** PII mode: what this group's tools are given in a chat that is in it, and what that is by default. Older servers leave it out. */
+  pii?: { policy: PiiToolPolicy; default: PiiToolPolicy };
 }
+
+const POLICY_TITLE = "In a chat that is in PII mode, what this group's tools are given: the real values, or the tokens that stand for them";
 
 interface ToolsResponse {
   env: { key: string; name: string };
@@ -151,6 +157,31 @@ export default function ToolsSection({ focus }: { focus?: ToolFocus | null }) {
     quietCheck.current = true;
     setReloadToken((n) => n + 1);
   });
+
+  // PII mode: each group's policy (what its tools are given in a chat that is in PII mode) is shown in its row and
+  // changed in its opened body. It is one of PII mode's settings, saved with them (utils/pii.ts).
+  const pii = usePiiOverview();
+  const [policyError, setPolicyError] = useState<string | null>(null);
+  async function setPolicy(group: ToolGroupReport, policy: PiiToolPolicy) {
+    const tools = pii.overview?.settings.tools;
+    if (!tools || !group.pii) return;
+    const isMcp = group.id.startsWith(MCP_PREFIX);
+    const key = isMcp ? group.id.slice(MCP_PREFIX.length) : group.id;
+    const next = { ...(isMcp ? tools.mcp : tools.groups) };
+    // The default is not stored: a group follows it until the user says otherwise.
+    if (policy === group.pii.default) delete next[key];
+    else next[key] = policy;
+    setPolicyError(null);
+    // Shown at once; the page's own data follows from the server.
+    setData((prev) => (prev ? { ...prev, groups: prev.groups.map((g) => (g.id === group.id && g.pii ? { ...g, pii: { ...g.pii, policy } } : g)) } : prev));
+    try {
+      await savePiiSettings({ tools: isMcp ? { ...tools, mcp: next } : { ...tools, groups: next } });
+    } catch (err) {
+      setPolicyError(err instanceof Error ? err.message : String(err));
+    }
+    quietCheck.current = true;
+    setReloadToken((n) => n + 1);
+  }
 
   useEffect(() => {
     if (envs.length === 0) void refreshEnvs().catch(() => {});
@@ -308,6 +339,7 @@ export default function ToolsSection({ focus }: { focus?: ToolFocus | null }) {
       />
 
       {error && <div className="settings-error" role="alert">{error}</div>}
+      {policyError && <div className="settings-error" role="alert">{policyError}</div>}
       {missingFocus && focus && (
         <p className="settings-placeholder" role="status">
           There is no tool called <code>{focus.name}</code> right now. An MCP server's tools are listed only while it is connected.
@@ -378,6 +410,13 @@ export default function ToolsSection({ focus }: { focus?: ToolFocus | null }) {
                     </span>
                     <span className="settings-tools-reason">{groupSummary(group, open)}</span>
                   </span>
+                  {group.pii && (
+                    <span className={`settings-tools-pii is-${group.pii.policy}`} title={`${POLICY_TITLE}. ${PII_POLICY_LABELS[group.pii.policy].hint}`}>
+                      <Shield size={12} aria-hidden="true" />
+                      <span className="settings-sr-only">In PII mode, given: </span>
+                      {PII_POLICY_LABELS[group.pii.policy].label}
+                    </span>
+                  )}
                   <span className={`settings-tools-status is-${state}`}>
                     <span className={`settings-mcp-dot is-${DOT[state]}`} aria-hidden="true" />
                     {STATE_LABEL[state]}
@@ -385,6 +424,32 @@ export default function ToolsSection({ focus }: { focus?: ToolFocus | null }) {
                 </button>
                 {open && (
                   <div className="settings-tools-body" id={bodyId}>
+                    {group.pii && (
+                      <div className="settings-tools-policy">
+                        <span className="settings-tools-caption" id={`${bodyId}-policy`}>In PII mode, these tools are given</span>
+                        <div className="settings-tools-policy-row">
+                          <div className="sop-diff-tabs" role="radiogroup" aria-labelledby={`${bodyId}-policy`}>
+                            {PII_TOOL_POLICIES.map((p) => (
+                              <button
+                                key={p}
+                                type="button"
+                                role="radio"
+                                aria-checked={group.pii!.policy === p}
+                                className={`sop-diff-tab${group.pii!.policy === p ? " active" : ""}`}
+                                disabled={!pii.overview}
+                                onClick={() => void setPolicy(group, p)}
+                              >
+                                {PII_POLICY_LABELS[p].label}
+                              </button>
+                            ))}
+                          </div>
+                          <span className="settings-tools-policy-hint">
+                            {PII_POLICY_LABELS[group.pii.policy].hint}
+                            {group.pii.policy !== group.pii.default && ` The default here is "${PII_POLICY_LABELS[group.pii.default].label}".`}
+                          </span>
+                        </div>
+                      </div>
+                    )}
                     {availability.items && availability.items.length > 0 && (
                       <div className="settings-tools-conns">
                         <span className="settings-tools-caption">Connections in {data.env.name}</span>
@@ -447,7 +512,9 @@ export default function ToolsSection({ focus }: { focus?: ToolFocus | null }) {
 
       <p className="settings-list-foot">
         Worked out from <code>config.toml</code> and <code>mcp.json</code>; no service is contacted. Databases, AWS and
-        Jira can differ per environment; code search, git and MCP servers are the same in all of them.
+        Jira can differ per environment; code search, git and MCP servers are the same in all of them. The shield beside a
+        group says what its tools are given in a chat that is in PII mode: tools that run on this machine get the real
+        values, tools that reach outside it get tokens. Open a group to change it.
       </p>
     </section>
   );

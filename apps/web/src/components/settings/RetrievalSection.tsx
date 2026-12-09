@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { RefreshCw, TriangleAlert, Undo2 } from "lucide-react";
 import Modal, { ModalCancelButton } from "../shared/Modal";
 import HoldButton from "../shared/HoldButton";
+import { SuggestionRow, UnusableRerankers, shortModelName, type ModelSuggestions } from "./ModelSuggestion";
 
 type Source = "settings" | "config" | "default";
 type RerankProvider = "off" | "ollama" | "decision" | "server";
@@ -29,6 +30,8 @@ interface RerankInfo {
 interface Retrieval {
   embedding: EmbeddingInfo;
   rerank: RerankInfo;
+  /** Installed Ollama models that fit what isn't set up yet (the payload's `suggestions`, kept with it here). */
+  suggestions?: ModelSuggestions;
 }
 
 const EMBEDDING_DESC =
@@ -49,9 +52,9 @@ async function call(path: string, method: "GET" | "PUT" | "POST", body?: unknown
     headers: body === undefined ? undefined : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  const json = (await res.json().catch(() => ({}))) as { retrieval?: Retrieval; error?: string };
+  const json = (await res.json().catch(() => ({}))) as { retrieval?: Retrieval; suggestions?: ModelSuggestions; error?: string };
   if (!res.ok || !json.retrieval) throw new Error(json.error ?? `HTTP ${res.status}`);
-  return json.retrieval;
+  return { ...json.retrieval, suggestions: json.suggestions };
 }
 
 const sameModel = (a: string, b: string) => a.replace(/:latest$/, "") === b.replace(/:latest$/, "");
@@ -106,7 +109,7 @@ export default function RetrievalSection() {
     );
   }
 
-  const { embedding, rerank } = data;
+  const { embedding, rerank, suggestions } = data;
   const embeddingOptions = embedding.ollama_models.some((m) => sameModel(m, embedding.model)) ? embedding.ollama_models : [embedding.model, ...embedding.ollama_models];
   const onCurrent = embedding.knowledge.models.filter((m) => sameModel(m.model, embedding.model)).reduce((n, m) => n + m.chunks, 0);
   const backupModel = embedding.knowledge.backup?.model ?? embedding.chats.backup?.model ?? null;
@@ -157,6 +160,17 @@ export default function RetrievalSection() {
               </select>
             </div>
           </div>
+
+          {suggestions?.embedding && (
+            <SuggestionRow
+              title={`Suggested: ${shortModelName(suggestions.embedding.model)}`}
+              why={suggestions.embedding.why}
+              action={`Use ${shortModelName(suggestions.embedding.model)}`}
+              disabled={busy || running}
+              // Through the same confirmation as the menu: changing it means indexing again.
+              onUse={() => { setPendingError(null); setPending(suggestions.embedding!.model); }}
+            />
+          )}
 
           <div className="settings-task">
             <div className="settings-task-text">
@@ -234,6 +248,29 @@ export default function RetrievalSection() {
               </select>
             </div>
           </div>
+
+          {rerank.provider === "off" && suggestions?.rerank && (() => {
+            const s = suggestions.rerank;
+            const name = s.provider === "ollama" ? shortModelName(s.model ?? "") : s.decision_model ? shortModelName(s.decision_model) : "the decision model";
+            return (
+              <SuggestionRow
+                title={`Suggested: ${s.provider === "ollama" ? name : `rerank with ${name}`}`}
+                why={s.why}
+                action={s.provider === "ollama" ? `Use ${name}` : "Use it"}
+                disabled={busy}
+                onUse={() =>
+                  void run(() =>
+                    call("/models/settings", "PUT", {
+                      rerank: { provider: s.provider, model: s.model ?? null },
+                      // Reranking with a decision model that is still off turns it on too, in the same save.
+                      ...(s.decision_model ? { decision: { provider: "ollama", model: s.decision_model } } : {}),
+                    }),
+                  )
+                }
+              />
+            );
+          })()}
+          {(rerank.provider === "off" || rerank.provider === "ollama") && <UnusableRerankers items={suggestions?.unusable_rerankers ?? []} />}
 
           {rerank.provider === "decision" && (
             <div className="settings-task">

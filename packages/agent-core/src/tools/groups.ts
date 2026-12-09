@@ -113,6 +113,11 @@ const STATIC_GROUPS: Array<{ id: string; description: string; tools: string[] }>
     tools: ["list_agents_tool", "read_agent_tool", "save_agent_tool"],
   },
   {
+    id: "tasks",
+    description: "the user's tasks, todos and reminders: list, read, add, change, complete",
+    tools: ["list_tasks_tool", "read_task_tool", "create_task_tool", "update_task_tool", "complete_task_tool"],
+  },
+  {
     id: "artifacts",
     description: "save downloadable files for the user: handoff docs, reports, Markdown, CSV exports, Word, JSON",
     tools: ["write_artifact_tool", "read_artifact_tool"],
@@ -286,7 +291,27 @@ export interface ToolGroupSelectionInput {
    * decision model can take seconds before the reply starts; the agent still loads any group with load_tools_tool.
    */
   fast?: boolean;
+  /**
+   * Called when the decision model was meant to pick but couldn't (unreachable, timed out, still loading), so the
+   * keyword picks stood in: the loop tells the reply (`tool_pick`), since the agent then often spends a round
+   * loading its tools itself. Not called when the decision model is off or skipped on purpose (`fast`).
+   */
+  onFallback?: (reason: string) => void;
+  /**
+   * At least one database connection is configured: then a plain data question ("how many orders in March",
+   * "average price", "revenue by region") loads the SQL tools by keyword too (`DATA_QUESTION`), not only a message
+   * that says "SQL", "table" or "query".
+   */
+  hasDatabases?: boolean;
 }
+
+/**
+ * A question asked of data, in words that don't name a database. Only with a database configured (`hasDatabases`):
+ * Rye is mostly asked about its databases, and without this the keyword picks (all there is when the decision model
+ * is off, stopped or still loading) left the agent a round of `load_tools_tool` on every such question.
+ */
+export const DATA_QUESTION =
+  /\b(how many|how much|number of|count of|average|avg|median|sum of|total (number|amount|count|revenue|sales|spend|value)|revenue|sales|percentage of|share of|breakdown|top \d+|(per|by) (hour|day|week|month|quarter|year|region|country|customer|user|product|category|carrier|status))\b/i;
 
 /** Returns the group ids to enable besides core. */
 export type ToolGroupSelector = (input: ToolGroupSelectionInput) => Promise<string[]>;
@@ -320,6 +345,8 @@ const KEYWORD_RULES: Record<string, RegExp[]> = {
     /\b(your|your own|its|their) (instructions|system prompt|prompt|persona)\b/i,
     /\b(improve|update|rewrite|edit|change|fix) (yourself|your ?self)\b/i,
   ],
+  // The Tasks page: todos, reminders ("remind me to…"), things to do later, and a task named by its number ("T-12").
+  tasks: [/\b(tasks?|to-?dos?|remind(s|ed|er|ers)?|schedul(e|es|ed|ing))\b/i, /(?<![\w-])T-\d{1,7}\b/],
   artifacts: [
     /\b(artifacts?|documents?|docx|word docs?|markdown|csv|spreadsheets?|exports?|downloadable|handoffs?|hand[- ]offs?|write[- ]?ups?)\b/i,
     /\b(md|json|text|txt|word)\s+files?\b/i,
@@ -352,9 +379,11 @@ export const defaultToolGroupSelector: ToolGroupSelector = async ({
   availableGroups,
   previouslyEnabled,
   systemPromptSuffix,
+  hasDatabases,
 }) => {
   const text = `${userMessage}\n${systemPromptSuffix ?? ""}`;
   const picked = new Set(previouslyEnabled);
+  if (hasDatabases && DATA_QUESTION.test(userMessage)) picked.add(SQL_GROUP);
 
   for (const group of availableGroups) {
     if (KEYWORD_RULES[group.id]?.some((re) => re.test(text))) picked.add(group.id);

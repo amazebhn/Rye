@@ -14,6 +14,7 @@ import { getCopilotBearerToken } from "./copilot-auth.js";
 import { copilotApiFor } from "./copilot-models.js";
 import { CLAUDE_SDK_API, CLAUDE_WEB_TOOLS, claudeAgentSdkApi } from "./harness/claude-sdk.js";
 import { ollamaModelSeesImages } from "./embeddings/models.js";
+import { guardModels } from "./pii/guard.js";
 
 const OLLAMA_CACHE_MS = 60_000;
 let ollamaCache: { baseUrl: string; models: string[]; at: number } | null = null;
@@ -111,8 +112,12 @@ const perRequestKeyAuth = (name: string): ProviderAuth => ({
  * /responses (its catalog says which), so it gets both and pi-ai dispatches on
  * `model.api`. The Claude harness runs the Agent SDK. The models lists stay
  * empty and resolveModel builds definitions on demand.
+ *
+ * It is wrapped by PII mode's guard (pii/guard.ts): a call made for a chat in PII mode has its
+ * text tokenized on the way out and restored on the way back, whoever the caller is. Outside PII
+ * mode the wrapper passes every call straight through.
  */
-export const models = createModels();
+export const models = guardModels(createModels());
 models.setProvider(
   createProvider({
     id: "github-copilot",

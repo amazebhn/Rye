@@ -108,6 +108,27 @@ export type NotesEvent =
 export const NOTE_EXT = ".md";
 export const isNotePath = (path: string): boolean => /\.md$/i.test(path);
 
+/**
+ * A line as it reads: without its list, quote or heading marker, with links as the text they show
+ * and emphasis marks gone. Tags stay (they are words). Search hits and backlinks.
+ */
+export function plainNoteLine(line: string): string {
+  return plainInline(line.replace(/^[ \t]*(?:>[ \t]?)*[ \t]*(?:#{1,6}[ \t]+|(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?/, ""));
+}
+
+/**
+ * Text with its inline Markdown read: links as the text they show, emphasis, highlight, strike and
+ * code marks gone. A heading's text in the outline ("**Plan**" reads "Plan"; "1. Intro" stays).
+ */
+export function plainInline(text: string): string {
+  return text
+    .replace(/!?\[\[([^[\]|]*\|)?([^[\]]+?)\]\]/g, "$2")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/(\*\*|__|~~|==|`)/g, "")
+    .replace(/(^|[^\\*\w])[*_]([^*_\s][^*_]*)[*_](?![\w*])/g, "$1$2")
+    .trim();
+}
+
 /** `Ideas/Returns.md` → `Returns`. */
 export function noteName(path: string): string {
   const base = path.slice(path.lastIndexOf("/") + 1);

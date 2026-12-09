@@ -270,15 +270,26 @@
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
 }
 .notes-editor .cm-line { padding: 0; }
+/* CodeMirror puts a zero-width image beside a hidden or replaced range at a line's edge, 1em tall and
+   hung from the top of the text. In a face whose letters are taller than the line's height (a
+   heading's 1.25) that pushed the line a pixel taller whenever its mark was hidden, so the note
+   moved by a pixel as the cursor came and went. Sat on the baseline and shorter than the letters,
+   it never reaches past them. */
+.notes-editor .cm-widgetBuffer { vertical-align: baseline; height: 0.7em; }
 .notes-editor .cm-placeholder { color: var(--main-fg-faint); }
 .notes-editor .cm-specialChar { color: var(--main-fg-faint); }
 .notes-editor ::selection { background: color-mix(in srgb, var(--main-accent) 26%, transparent); }
 
-/* Syntax that is only there while its line is being edited. */
-.notes-editor .cm-md-mark { color: var(--main-fg-faint); font-weight: 400; font-style: normal; text-decoration: none; }
+/* Syntax that shows only while the cursor is at what it belongs to. Muted, and nothing else: a mark
+   keeps the style of its element (the ** of bold text are bold, a heading's ### are heading-sized),
+   so revealing one changes its colour's neighbourhood, not the look of the text beside it. */
+.notes-editor .cm-md-mark { color: var(--main-fg-faint); }
+/* The word before a hidden mark, the mark and the punctuation after it stay on one line (livePreviewPlugin.ts,
+   `glueRange`): without this the full stop after a link could wrap alone to the next line. */
+.notes-editor .cm-md-glue { white-space: nowrap; }
 
 /* Headings: the reply scale. Padding, never margin: CodeMirror measures lines by their boxes. The
-   sizes hold whether the line is raw or not, so the note never shifts as the cursor moves. */
+   sizes hold whether the cursor is on the line or not, so the note never shifts as it moves. */
 .notes-editor .cm-md-h { font-weight: 600; letter-spacing: -0.01em; color: var(--main-fg); }
 .notes-editor .cm-md-h1 { font-size: 28px; line-height: 1.25; padding: 12px 0 5px; }
 .notes-editor .cm-md-h2 { font-size: 22px; line-height: 1.3; padding: 10px 0 4px; }
@@ -307,7 +318,7 @@
 .notes-editor .cm-md-html { color: var(--main-fg-faint); font-family: var(--notes-mono); font-size: 0.86em; }
 
 .notes-editor .cm-md-link, .notes-editor .cm-md-wikilink { color: var(--main-accent); }
-/* On a rendered line a click follows the link; on the line being edited it takes Cmd/Ctrl. */
+/* A click follows a rendered link; one whose brackets are showing (the cursor is in it) takes Cmd/Ctrl. */
 .notes-editor .cm-md-live { cursor: pointer; }
 .notes-editor .cm-md-live:hover { text-decoration: underline; }
 /* A link to a note that doesn't exist yet (a click makes it). */

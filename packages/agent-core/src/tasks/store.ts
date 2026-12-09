@@ -14,15 +14,20 @@
  *
  * A deleted task is kept for a week (`deleted_at`, `DELETED_KEEP_MS`) so a delete can be undone,
  * then `purge` removes it with its activity.
+ *
+ * **Every task has a number** (`number`: "T-12" in chat and on the page), issued in order and never
+ * given out twice: the last one issued is kept in `meta.last_task_number`, so a task that is deleted
+ * and purged still takes its number with it. Tasks made before numbers existed get theirs when the
+ * store opens, oldest first (`numberTasks`).
  */
 
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { TASK_STATUSES, type Task, type TaskActivity, type TaskLink, type TaskStatus } from "@rye/shared";
+import { TASK_RUN_STATES, TASK_STATUSES, type Task, type TaskActivity, type TaskLink, type TaskRun, type TaskRunState, type TaskStatus } from "@rye/shared";
 
 /** Bump when a migration step is added below. */
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 /** How long a deleted task can still be restored. */
 export const DELETED_KEEP_MS = 7 * 24 * 3_600_000;
@@ -56,6 +61,8 @@ const COLUMNS: Array<[name: string, decl: string]> = [
   ["updated_at", "INTEGER NOT NULL DEFAULT 0"],
   ["completed_at", "INTEGER"],
   ["deleted_at", "INTEGER"],
+  // "T-12": issued in order, never reused (see `numberTasks` and `insert`). Null only until the store next opens.
+  ["number", "INTEGER"],
 ];
 
 const ACTIVITY_COLUMNS: Array<[name: string, decl: string]> = [
@@ -86,6 +93,7 @@ interface TaskDbRow {
   updated_at: number;
   completed_at: number | null;
   deleted_at: number | null;
+  number: number | null;
 }
 
 interface ActivityDbRow {
@@ -111,6 +119,8 @@ function toTask(r: TaskDbRow): Task {
   const links = parseJson<unknown>(r.links, []);
   return {
     id: r.id,
+    // Every row has one once the store has opened (`numberTasks`); the id stands in for a row written meanwhile.
+    number: r.number ?? r.id,
     title: r.title,
     notes: r.notes,
     status: (TASK_STATUSES as readonly string[]).includes(r.status) ? (r.status as TaskStatus) : "open",
@@ -127,8 +137,60 @@ function toTask(r: TaskDbRow): Task {
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     completedAt: r.completed_at,
+    // Attached by the store's readers (`withRun`), which know the runs.
+    run: null,
   };
 }
+
+const RUN_COLUMNS: Array<[name: string, decl: string]> = [
+  ["task_id", "INTEGER NOT NULL DEFAULT 0"],
+  ["chat_id", "TEXT NOT NULL DEFAULT ''"],
+  ["assignee", "TEXT NOT NULL DEFAULT 'rye'"],
+  ["state", "TEXT NOT NULL DEFAULT 'queued'"],
+  ["queued_at", "INTEGER NOT NULL DEFAULT 0"],
+  ["started_at", "INTEGER"],
+  ["ended_at", "INTEGER"],
+  ["outcome", "TEXT NOT NULL DEFAULT ''"],
+  ["cost_usd", "REAL NOT NULL DEFAULT 0"],
+  // Phase 4 (schedules): the run started after its time (the computer was asleep), or was skipped.
+  ["late", "INTEGER NOT NULL DEFAULT 0"],
+  ["missed", "INTEGER NOT NULL DEFAULT 0"],
+];
+
+interface RunDbRow {
+  id: number;
+  task_id: number;
+  chat_id: string;
+  assignee: string;
+  state: string;
+  queued_at: number;
+  started_at: number | null;
+  ended_at: number | null;
+  outcome: string;
+  cost_usd: number;
+}
+
+const toRun = (r: RunDbRow): TaskRun => ({
+  id: r.id,
+  taskId: r.task_id,
+  chatId: r.chat_id,
+  assignee: r.assignee,
+  state: (TASK_RUN_STATES as readonly string[]).includes(r.state) ? (r.state as TaskRunState) : "interrupted",
+  queuedAt: r.queued_at,
+  startedAt: r.started_at,
+  endedAt: r.ended_at,
+  outcome: r.outcome,
+  costUsd: r.cost_usd,
+});
+
+const toActivity = (r: ActivityDbRow): TaskActivity => ({
+  id: r.id,
+  taskId: r.task_id,
+  at: r.at,
+  actor: r.actor,
+  action: r.action as TaskActivity["action"],
+  changes: parseJson<TaskActivity["changes"]>(r.changes, {}),
+});
 
 /** The fields a caller may set. Everything is already validated (tasks/service.ts). */
 export interface TaskFields {
@@ -176,6 +238,8 @@ export interface TaskListFilter {
   q?: string;
   /** Done tasks completed before this are left out (the List keeps the last 30 days). */
   doneSince?: number;
+  /** "me", "none" (nobody), "agents" (Rye or any custom agent), or one assignee's id. */
+  assignee?: string;
 }
 
 export class TaskStore {
@@ -198,14 +262,20 @@ export class TaskStore {
       CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY AUTOINCREMENT);
       CREATE TABLE IF NOT EXISTS task_activity (id INTEGER PRIMARY KEY AUTOINCREMENT);
+      CREATE TABLE IF NOT EXISTS task_runs (id INTEGER PRIMARY KEY AUTOINCREMENT);
     `);
     this.addColumns("tasks", COLUMNS);
     this.addColumns("task_activity", ACTIVITY_COLUMNS);
+    this.addColumns("task_runs", RUN_COLUMNS);
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS idx_tasks_remind ON tasks(remind_at) WHERE remind_at IS NOT NULL AND reminded_at IS NULL;
       CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status, deleted_at);
       CREATE INDEX IF NOT EXISTS idx_task_activity_task ON task_activity(task_id, at);
+      CREATE INDEX IF NOT EXISTS idx_task_runs_task ON task_runs(task_id, id);
+      CREATE INDEX IF NOT EXISTS idx_task_runs_chat ON task_runs(chat_id);
     `);
+    this.numberTasks();
+    this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_number ON tasks(number) WHERE number IS NOT NULL");
     const current = Number(this.meta("schema_version") ?? 0);
     if (current < SCHEMA_VERSION) {
       this.db.query("INSERT INTO meta (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(SCHEMA_VERSION));
@@ -223,6 +293,36 @@ export class TaskStore {
     return (this.db.query("SELECT value FROM meta WHERE key = ?").get(key) as { value: string } | null)?.value ?? null;
   }
 
+  private setMeta(key: string, value: string): void {
+    this.db.query("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
+  }
+
+  /**
+   * The last task number given out. The count is kept apart from the rows (`meta.last_task_number`),
+   * so purging the newest task doesn't free its number; the rows are read too, in case the count is behind.
+   */
+  private lastNumber(): number {
+    const kept = Number(this.meta("last_task_number") ?? 0);
+    const used = (this.db.query("SELECT MAX(number) AS n FROM tasks").get() as { n: number | null }).n ?? 0;
+    return Math.max(Number.isSafeInteger(kept) ? kept : 0, used);
+  }
+
+  /**
+   * Numbers the tasks that have none, oldest first (deleted ones too: they can be restored): every
+   * task made before numbers existed, the first time the store opens after. Only ever fills in a
+   * missing number; one that was given is never changed.
+   */
+  private numberTasks(): void {
+    this.db.transaction(() => {
+      const rows = this.db.query("SELECT id FROM tasks WHERE number IS NULL ORDER BY created_at, id").all() as Array<{ id: number }>;
+      if (rows.length === 0) return;
+      let next = this.lastNumber();
+      const give = this.db.query("UPDATE tasks SET number = ? WHERE id = ? AND number IS NULL");
+      for (const { id } of rows) give.run(++next, id);
+      this.setMeta("last_task_number", String(next));
+    }).immediate();
+  }
+
   schemaVersion(): number {
     return Number(this.meta("schema_version") ?? 0);
   }
@@ -237,7 +337,68 @@ export class TaskStore {
   /** A task that isn't deleted (or, with `deleted`, one that is and can still be restored). */
   get(id: number, deleted = false): Task | null {
     const r = this.db.query(`SELECT * FROM tasks WHERE id = ? AND deleted_at IS ${deleted ? "NOT " : ""}NULL`).get(id) as TaskDbRow | null;
-    return r ? toTask(r) : null;
+    return r ? { ...toTask(r), run: this.latestRun(id) } : null;
+  }
+
+  /** The task with that number ("T-12"), if it isn't deleted. */
+  byNumber(number: number): Task | null {
+    const r = this.db.query("SELECT * FROM tasks WHERE number = ? AND deleted_at IS NULL").get(number) as TaskDbRow | null;
+    return r ? { ...toTask(r), run: this.latestRun(r.id) } : null;
+  }
+
+  // ── Runs (docs/design/tasks.md §4) ────────────────────────────────────────
+
+  /** The task's most recent run, or null. */
+  latestRun(taskId: number): TaskRun | null {
+    const r = this.db.query("SELECT * FROM task_runs WHERE task_id = ? ORDER BY id DESC LIMIT 1").get(taskId) as RunDbRow | null;
+    return r ? toRun(r) : null;
+  }
+
+  /** Every task's most recent run, by task id. */
+  private latestRuns(): Map<number, TaskRun> {
+    const rows = this.db.query("SELECT * FROM task_runs WHERE id IN (SELECT MAX(id) FROM task_runs GROUP BY task_id)").all() as RunDbRow[];
+    return new Map(rows.map((r) => [r.task_id, toRun(r)]));
+  }
+
+  /** A task's runs, newest first. */
+  runs(taskId: number): TaskRun[] {
+    return (this.db.query("SELECT * FROM task_runs WHERE task_id = ? ORDER BY id DESC").all(taskId) as RunDbRow[]).map(toRun);
+  }
+
+  run(id: number): TaskRun | null {
+    const r = this.db.query("SELECT * FROM task_runs WHERE id = ?").get(id) as RunDbRow | null;
+    return r ? toRun(r) : null;
+  }
+
+  /** The run a chat belongs to. */
+  runForChat(chatId: string): TaskRun | null {
+    const r = this.db.query("SELECT * FROM task_runs WHERE chat_id = ? ORDER BY id DESC LIMIT 1").get(chatId) as RunDbRow | null;
+    return r ? toRun(r) : null;
+  }
+
+  /** Runs that were queued or working when they were last written: after a restart, the ones it cut off. */
+  unfinishedRuns(): TaskRun[] {
+    return (this.db.query("SELECT * FROM task_runs WHERE state IN ('queued', 'running') ORDER BY id").all() as RunDbRow[]).map(toRun);
+  }
+
+  insertRun(run: { taskId: number; chatId: string; assignee: string; queuedAt: number }): TaskRun {
+    const { lastInsertRowid } = this.db
+      .query("INSERT INTO task_runs (task_id, chat_id, assignee, state, queued_at) VALUES (?, ?, ?, 'queued', ?)")
+      .run(run.taskId, run.chatId, run.assignee, run.queuedAt);
+    return this.run(Number(lastInsertRowid))!;
+  }
+
+  updateRun(id: number, patch: Partial<Pick<TaskRun, "state" | "startedAt" | "endedAt" | "outcome" | "costUsd">>): TaskRun | null {
+    const columns: Record<string, string> = { state: "state", startedAt: "started_at", endedAt: "ended_at", outcome: "outcome", costUsd: "cost_usd" };
+    const sets: string[] = [];
+    const values: Array<string | number | null> = [];
+    for (const [field, value] of Object.entries(patch)) {
+      if (value === undefined || !(field in columns)) continue;
+      sets.push(`${columns[field]} = ?`);
+      values.push(value as string | number | null);
+    }
+    if (sets.length > 0) this.db.query(`UPDATE task_runs SET ${sets.join(", ")} WHERE id = ?`).run(...values, id);
+    return this.run(id);
   }
 
   list(filter: TaskListFilter = {}): Task[] {
@@ -249,13 +410,19 @@ export class TaskStore {
       where.push("(status NOT IN ('done', 'cancelled') OR COALESCE(completed_at, updated_at) >= ?)");
       args.push(filter.doneSince);
     }
-    let tasks = (this.db.query(`SELECT * FROM tasks WHERE ${where.join(" AND ")} ORDER BY position, id`).all(...args) as TaskDbRow[]).map(toTask);
+    const runs = this.latestRuns();
+    let tasks = (this.db.query(`SELECT * FROM tasks WHERE ${where.join(" AND ")} ORDER BY position, id`).all(...args) as TaskDbRow[]).map((r) => ({ ...toTask(r), run: runs.get(r.id) ?? null }));
     const label = filter.label?.trim().toLowerCase().replace(/^#/, "");
     if (label) tasks = tasks.filter((t) => t.labels.includes(label));
+    const who = filter.assignee;
+    if (who === "none") tasks = tasks.filter((t) => t.assignee === null);
+    else if (who === "agents") tasks = tasks.filter((t) => t.assignee !== null && t.assignee !== "me");
+    else if (who) tasks = tasks.filter((t) => t.assignee === who);
     const words = (filter.q ?? "").toLowerCase().split(/\s+/).filter(Boolean);
     if (words.length > 0) {
       tasks = tasks.filter((t) => {
-        const text = `${t.title}\n${t.notes}\n${t.labels.map((l) => `#${l}`).join(" ")}`.toLowerCase();
+        // Its number too, so "T-12" finds it.
+        const text = `${t.title}\n${t.notes}\n${t.labels.map((l) => `#${l}`).join(" ")}\nt-${t.number}`.toLowerCase();
         return words.every((w) => text.includes(w));
       });
     }
@@ -286,12 +453,15 @@ export class TaskStore {
     const cols = [...names.map((n) => FIELD_COLUMNS[n]), "created_by", "created_at", "updated_at", "completed_at"];
     const values = [...names.map((n) => columnValue(n, row[n])), createdBy, now, now, closed(row.status) ? now : null];
     const create = this.db.transaction(() => {
-      const { lastInsertRowid } = this.db.query(`INSERT INTO tasks (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`).run(...values);
+      // The next number, taken and recorded with the row, so two tasks never share one.
+      const number = this.lastNumber() + 1;
+      const { lastInsertRowid } = this.db.query(`INSERT INTO tasks (${cols.join(", ")}, number) VALUES (${cols.map(() => "?").join(", ")}, ?)`).run(...values, number);
+      this.setMeta("last_task_number", String(number));
       const id = Number(lastInsertRowid);
       this.log(id, now, createdBy, "created", {});
       return id;
     });
-    return this.get(create())!;
+    return this.get(create.immediate())!;
   }
 
   /**
@@ -300,7 +470,7 @@ export class TaskStore {
    * Returns null for a task that doesn't exist (or is deleted), and `changed: false` when the patch
    * changed nothing (nothing is logged then).
    */
-  update(id: number, patch: Partial<TaskFields>, actor: string, now: number): { task: Task; changed: boolean } | null {
+  update(id: number, patch: Partial<TaskFields>, actor: string, now: number, note: Record<string, string> = {}): { task: Task; changed: boolean } | null {
     const run = this.db.transaction(() => {
       const before = this.get(id);
       if (!before) return null;
@@ -331,6 +501,8 @@ export class TaskStore {
       sets.push("updated_at = ?");
       values.push(now, id);
       this.db.query(`UPDATE tasks SET ${sets.join(", ")} WHERE id = ?`).run(...values);
+      // Words that go with the change but aren't a field (an agent's outcome when it closes a task).
+      for (const [key, text] of Object.entries(note)) changes[key] = { from: null, to: text };
       this.log(id, now, actor, action, changes);
       return { task: this.get(id)!, changed: true };
     });
@@ -361,6 +533,8 @@ export class TaskStore {
     const run = this.db.transaction(() => {
       const cutoff = now - DELETED_KEEP_MS;
       this.db.query("DELETE FROM task_activity WHERE task_id IN (SELECT id FROM tasks WHERE deleted_at IS NOT NULL AND deleted_at <= ?)").run(cutoff);
+      // The record of its runs goes with it; the runs' chats are ordinary chats and stay.
+      this.db.query("DELETE FROM task_runs WHERE task_id IN (SELECT id FROM tasks WHERE deleted_at IS NOT NULL AND deleted_at <= ?)").run(cutoff);
       return this.db.query("DELETE FROM tasks WHERE deleted_at IS NOT NULL AND deleted_at <= ?").run(cutoff).changes;
     });
     return run();
@@ -413,13 +587,12 @@ export class TaskStore {
 
   /** A task's change log, oldest first. */
   activity(taskId: number): TaskActivity[] {
-    return (this.db.query("SELECT * FROM task_activity WHERE task_id = ? ORDER BY at, id").all(taskId) as ActivityDbRow[]).map((r) => ({
-      id: r.id,
-      taskId: r.task_id,
-      at: r.at,
-      actor: r.actor,
-      action: r.action as TaskActivity["action"],
-      changes: parseJson<TaskActivity["changes"]>(r.changes, {}),
-    }));
+    return (this.db.query("SELECT * FROM task_activity WHERE task_id = ? ORDER BY at, id").all(taskId) as ActivityDbRow[]).map(toActivity);
+  }
+
+  /** One entry of a task's change log. */
+  activityEntry(taskId: number, entryId: number): TaskActivity | null {
+    const r = this.db.query("SELECT * FROM task_activity WHERE task_id = ? AND id = ?").get(taskId, entryId) as ActivityDbRow | null;
+    return r ? toActivity(r) : null;
   }
 }

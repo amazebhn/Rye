@@ -7,6 +7,7 @@
 
 import { getSettings } from "../config.js";
 import { copilotFetch } from "../copilot-models.js";
+import { piiActive } from "../pii/service.js";
 
 export type EmbeddingProvider = "ollama" | "copilot" | "none";
 
@@ -220,7 +221,8 @@ export async function embedBatch(texts: string[]): Promise<EmbeddingResult[] | n
   }
 
   const cfg = getSettings();
-  if (cfg.llm_provider.includes("copilot")) {
+  // PII mode: text is embedded on this machine or not at all (search then falls back to keywords).
+  if (cfg.llm_provider.includes("copilot") && !piiActive()) {
     const copilot = await embedViaCopilot(texts);
     if (copilot) {
       lastStatus = { provider: "copilot", model: copilot.model, available: true };

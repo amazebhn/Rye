@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
-import type { GoalState, PendingPrompt, SSEEvent } from "@rye/shared";
+import { mergePiiStats, type GoalState, type PendingPrompt, type SSEEvent } from "@rye/shared";
+import { rememberChatPii, useChatPii } from "./utils/pii";
 
 import type { AgentRecord, ChatRecord, MessageMeta, RenderMessage } from "./utils/types";
 import { chatSaveBody } from "./utils/types";
@@ -23,6 +24,12 @@ import GoalPill from "./components/chat/GoalPill";
 import SopPanel from "./components/sops/SopPanel";
 import SkillPanel from "./components/skills/SkillPanel";
 import MemoryPanel from "./components/memory/MemoryPanel";
+import TasksPanel from "./components/tasks/TasksPanel";
+import HomeToday from "./components/tasks/HomeToday";
+import TaskToasts from "./components/tasks/TaskToasts";
+import { TaskSourceContext } from "./components/tasks/addAsTask";
+import TaskChatBadge from "./components/tasks/TaskChatBadge";
+import { onRunChatChanged, settleServerRun, useServerRunningChats } from "./utils/tasksApi";
 import AgentPanel from "./components/agents/AgentPanel";
 import SettingsPanel, { type SettingsTab } from "./components/settings/SettingsPanel";
 import { ChatExamples, ChatHero } from "./components/chat/ChatHome";
@@ -34,7 +41,7 @@ import { useKindView } from "./chat/kinds";
 import FolderSuggestionToast from "./components/shell/FolderSuggestionToast";
 import NotificationNudge from "./components/shell/NotificationNudge";
 import QuickChat, { focusQuickChatComposer } from "./components/quick/QuickChat";
-import { QUICK_CHAT_EVENT, type QuickChatDetail } from "./utils/quickChat";
+import { openQuickChat, QUICK_CHAT_EVENT, type QuickChatDetail } from "./utils/quickChat";
 import { useCompanion } from "./utils/companionPrefs";
 import { notifyRunEnd, useNotifications } from "./utils/notifications";
 import { useChatFolders } from "./components/shell/useChatFolders";
@@ -236,7 +243,7 @@ interface ChatRun {
 }
 
 // Skills are managed in Settings (its "skills" page), not in a panel of their own.
-type Panel = "home" | "chat" | "sops" | "memory" | "notes" | "agents" | "settings";
+type Panel = "home" | "chat" | "sops" | "memory" | "notes" | "tasks" | "agents" | "settings";
 
 function markLastPaused(msgs: RenderMessage[]): RenderMessage[] {
   return msgs.map((m, i, arr) => (i === arr.length - 1 ? { ...m, paused: true } : m));
@@ -294,7 +301,9 @@ export default function App() {
   const commitRuns = useCallback(() => setRuns(Object.fromEntries(runsRef.current)), []);
   // Chats other tabs are running, keyed by tab id.
   const [remoteRuns, setRemoteRuns] = useState<ReadonlyMap<string, readonly string[]>>(new Map());
-  const remoteRunningIds = useMemo(() => new Set([...remoteRuns.values()].flat()), [remoteRuns]);
+  // Chats the server is working in by itself (a task given to an agent): busy here like one another tab runs.
+  const serverRunning = useServerRunningChats();
+  const remoteRunningIds = useMemo(() => new Set([...[...remoteRuns.values()].flat(), ...serverRunning]), [remoteRuns, serverRunning]);
   const remoteRunningIdsRef = useRef(remoteRunningIds);
   useEffect(() => { remoteRunningIdsRef.current = remoteRunningIds; }, [remoteRunningIds]);
   const [settingsKey, setSettingsKey] = useState(0);
@@ -574,10 +583,14 @@ export default function App() {
   useEffect(() => { chatsRef.current = chats; }, [chats]);
 
   const activeChat = chats.find((c) => c.id === activeChatId);
+  // The chat a reply's "Add as task" links back to. Only a stored chat can be linked to.
+  const activeChatTitle = activeChat?.title;
+  const taskSource = useMemo(() => (activeChat?.id ? { chatId: activeChat.id, title: activeChatTitle } : null), [activeChat?.id, activeChatTitle]);
   const activeRun = activeChatId ? runs[activeChatId] : undefined;
   // Another tab owns this chat's run; show it as busy here but never mirror its stream.
   const remoteRunning = Boolean(activeChatId && !activeRun?.running && remoteRunningIds.has(activeChatId));
   const loading = Boolean(activeRun?.running) || remoteRunning;
+  const serverWorkingHere = Boolean(activeChatId && activeChat?.kind === "run" && serverRunning.has(activeChatId));
   const isViewingInflight = Boolean(activeRun);
   const displayMessages: RenderMessage[] = activeRun ? activeRun.messages : (activeChat?.messages ?? []);
   // The list loads titles only; the chat on screen fetches its messages (see the effect below).
@@ -619,6 +632,12 @@ export default function App() {
     };
   }, [activeChatId, activeNeedsLoad, loadAttempt]);
   const displaySessionId = activeRun ? activeRun.sessionId : activeChat?.sessionId;
+  // PII mode for the chat on show (utils/pii.ts): its switch is in the header's ⋯ menu. A chat with no session yet
+  // (Home, a new chat) keeps the user's choice here until its first message carries it.
+  const [newChatPii, setNewChatPii] = useState<boolean | null>(null);
+  const newChatPiiRef = useRef(newChatPii);
+  useEffect(() => { newChatPiiRef.current = newChatPii; }, [newChatPii]);
+  const chatPii = useChatPii(displaySessionId || undefined, activeRun?.env ?? (activeChat?.env || defaultEnv?.key), newChatPii, setNewChatPii);
   const chatArtifacts = useChatArtifacts(displaySessionId, loading);
   const artifactCount = displaySessionId && chatArtifacts.sessionId === displaySessionId
     ? chatArtifacts.files.length + chatArtifacts.results.length
@@ -987,6 +1006,19 @@ export default function App() {
     setArtifactsPanel((p) => (p && goneSessions.has(p.sessionId) ? null : p));
   }, [commitRuns, updateQueue]);
   useSyncRefresh("chats", () => void refreshChats());
+  // A chat the server runs (a task's run) changes with no tab having saved it: the server says when, and the
+  // list is read again, which shows a new run's chat and re-fetches the open one's messages.
+  useEffect(() => {
+    let timer: number | undefined;
+    const off = onRunChatChanged(() => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => void refreshChats(), 120);
+    });
+    return () => {
+      off();
+      window.clearTimeout(timer);
+    };
+  }, [refreshChats]);
 
   // A chat of another kind (a code session) has a view of its own (chat/kinds.tsx), once the server supports the kind.
   const KindView = useKindView(activeChat);
@@ -1085,11 +1117,13 @@ export default function App() {
   }, []);
 
   /** Fire-and-forget: generate an AI title and patch the chat record */
-  const generateTitle = useCallback((chatId: string, userMsg: string, assistantMsg: string) => {
+  const generateTitle = useCallback((chatId: string, userMsg: string, assistantMsg: string, sessionId?: string) => {
     void fetch("/chat/title", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ user_message: userMsg, assistant_response: assistantMsg }),
+      // The session, so a chat in PII mode has its title written under its own scope (the server masks what the
+      // title model is sent and restores the title).
+      body: JSON.stringify({ user_message: userMsg, assistant_response: assistantMsg, session_id: sessionId || chatsRef.current.find((c) => c.id === chatId)?.sessionId || undefined }),
     })
       .then((r) => r.json())
       .then((data: { title?: string }) => {
@@ -1154,7 +1188,12 @@ export default function App() {
   }
 
   function stopActiveRun() {
-    if (activeChatId) runsRef.current.get(activeChatId)?.controller.abort();
+    if (!activeChatId) return;
+    runsRef.current.get(activeChatId)?.controller.abort();
+    // A background run belongs to the server: leaving its stream stops nothing, so Stop is said outright.
+    if (activeChat?.kind === "run") {
+      void fetch(`/chat/runs/${encodeURIComponent(activeChatId)}/stop`, { method: "POST", headers: { "Content-Type": "application/json" } }).catch(() => {});
+    }
   }
 
   function switchToChat(chat: ChatRecord) {
@@ -1343,7 +1382,7 @@ export default function App() {
       const said =
         firstUser.content.trim() ||
         [...(firstUser.attachments ?? []).map((a) => a.name), ...(firstUser.references ?? []).map(refLabel)].join(", ");
-      generateTitle(id, said, lastReply?.content ?? "");
+      generateTitle(id, said, lastReply?.content ?? "", sessionId);
     }
   }
 
@@ -1479,6 +1518,10 @@ export default function App() {
         ? (continuation.model ?? chatsRef.current.find((c) => c.id === chatId)?.model ?? selectedModelRef.current)
         : selectedModelRef.current;
     const env = resolveEnv(chatId);
+    // PII mode: a choice made for a chat before its first message (it has no session to hold a switch yet) goes
+    // with that message, once. A chat with a session has its switch on the server.
+    const piiChoice = !continuation && !quick && !startSessionId ? newChatPiiRef.current : null;
+    if (piiChoice !== null) setNewChatPii(null);
     const chatAgentId = chatsRef.current.find((c) => c.id === chatId)?.agentId;
     // What the user last sent with is what a new chat starts on (agent chats use their agent's model).
     if (!continuation && !chatAgentId && !quick) rememberLastModel(model);
@@ -1578,6 +1621,8 @@ export default function App() {
           message: serverText,
           ...(turnKind === "continue" ? { continue: true } : {}),
           session_id: startSessionId,
+          // PII mode as chosen for a chat that has no session yet (the server remembers it for the session it makes).
+          ...(piiChoice !== null ? { pii: piiChoice } : {}),
           model: runModel,
           turn_id: turnId,
           // The server runs it on the low model tier and never auto-routes it or adds agent follow-ups.
@@ -1629,6 +1674,16 @@ export default function App() {
               currentSessionId = event.session_id;
               patchRun({ sessionId: event.session_id });
               saveChat(event.session_id, localMessages);
+              // The new chat's PII choice is now its session's switch; the header reads it from there on.
+              if (piiChoice !== null && !startSessionId) rememberChatPii(event.session_id, env, piiChoice);
+            } else if (event.type === "pii" && event.pii) {
+              // PII mode: what was masked for this reply, kept with it (its details card shows it).
+              const stats = event.pii;
+              patchMeta((meta) => ({ pii: mergePiiStats(meta.pii, stats) }));
+            } else if (event.type === "tool_pick" && event.content) {
+              // The decision model couldn't pick this reply's tools; its details card says why.
+              const reason = event.content;
+              patchMeta(() => ({ toolPick: reason }));
             } else if (event.type === "agent" && event.agent_id) {
               const respondingAgentId = event.agent_id;
               updateMessages((prev) => {
@@ -1834,7 +1889,7 @@ export default function App() {
                 const said =
                   first.content.trim() ||
                   [...(first.attachments ?? []).map((a) => a.name), ...(first.references ?? []).map(refLabel)].join(", ");
-                generateTitle(chatId, said, asstMsgs[asstMsgs.length - 1]?.content ?? "");
+                generateTitle(chatId, said, asstMsgs[asstMsgs.length - 1]?.content ?? "", currentSessionId);
               }
             }
           } catch {
@@ -1871,6 +1926,8 @@ export default function App() {
         else if (streamPaused) voiceBar.ended({ kind: "paused", rounds: pauseRounds });
         else voiceBar.ended({ kind: "done" });
       }
+      // A turn followed in a background run's chat: its end here is the turn's end, ahead of the server's own word.
+      settleServerRun(chatId);
       const owned = runsRef.current.get(chatId);
       if (owned?.controller === controller) {
         // A run that ended on a prompt stays visible so the PromptWidget renders until answered.
@@ -1888,9 +1945,10 @@ export default function App() {
         updateQueue((q) => q.filter((m) => m !== next));
         const baseMessages = streamPaused ? markLastPaused(localMessages) : localMessages;
         void sendMessage(next.text, { chatId, sessionId: currentSessionId, baseMessages, model: next.model }, undefined, undefined, next.attachments, next.references);
-      } else if (!aborted && !deleted && !quick) {
+      } else if (!aborted && !deleted && !quick && chatsRef.current.find((c) => c.id === chatId)?.kind !== "run") {
         // Once per run (after any agent hand-offs), from the tab that ran it; a queued follow-up notifies when it ends.
-        // Not for the quick chat, which has no chat to open from a notification.
+        // Not for the quick chat, which has no chat to open from a notification, nor for a background run, whose
+        // server says how each turn ended to every tab (TaskToasts).
         void notifyRunEnd({
           chatId,
           title: (chatAgentId ? agentById.get(chatAgentId)?.name : undefined) ?? chatsRef.current.find((c) => c.id === chatId)?.title,
@@ -1993,6 +2051,21 @@ export default function App() {
     startVoice();
   };
 
+  // The "/" menu's app actions (MessageInput's `slash`): one object for the life of the page, calling the latest
+  // functions through a ref, so typing a command doesn't rebuild the menu.
+  const slashActionsRef = useRef({ newChat: () => startNewChat() });
+  slashActionsRef.current = { newChat: () => startNewChat() };
+  const mainSlash = useMemo(
+    () => ({
+      goal: true,
+      newChat: () => slashActionsRef.current.newChat(),
+      search: () => setSearchOpen(true),
+      quickChat: () => openQuickChat(),
+    }),
+    [],
+  );
+  const quickSlash = useMemo(() => ({ search: () => setSearchOpen(true) }), []);
+
   return (
     <SidebarControlContext.Provider value={sidebarControl}>
     <div className="app">
@@ -2006,8 +2079,6 @@ export default function App() {
           onMoveChats={chatFolders.moveChats}
           activeChatId={activeChatId}
           runningChatIds={sidebarRunningIds}
-          envKey={pickerEnvKey}
-          onEnvChange={changeEnv}
           onNewChat={fromDrawer(() => { startNewChat(); setActivePanel("chat"); })}
           onClose={() => (isMobile ? closeDrawer() : collapseSidebar())}
           motion={isMobile ? null : sidebarMotion}
@@ -2020,11 +2091,13 @@ export default function App() {
           onOpenHome={fromDrawer(goHome)}
           onOpenSops={fromDrawer(() => openPage(PANEL_PATHS.sops))}
           onOpenMemory={fromDrawer(() => openPage(PANEL_PATHS.memory))}
+          onOpenTasks={fromDrawer(() => openPage(PANEL_PATHS.tasks))}
           onOpenNotes={fromDrawer(() => openPage(NOTES_PATH))}
           onOpenNote={fromDrawer((path: string) => openPage(notePagePath(path)))}
           activeNotePath={activePanel === "notes" ? notePath : null}
           onOpenAgents={fromDrawer(() => openPage(PANEL_PATHS.agents))}
-          onOpenSettings={fromDrawer(() => openPage(settingsPath(settingsTab)))}
+          // Settings opens on its first page (General), not the last one visited (the user found that confusing).
+          onOpenSettings={fromDrawer(() => openPage(settingsPath()))}
           onOpenChat={fromDrawer((chatId: string, title: string) => void openChatById(chatId, title))}
           activePanel={activePanel === "chat" && !activeChatId && !blankChat ? "home" : activePanel}
           drawer={isMobile ? { open: drawerOpen } : undefined}
@@ -2050,6 +2123,8 @@ export default function App() {
           />
         ) : activePanel === "memory" ? (
           <MemoryPanel />
+        ) : activePanel === "tasks" ? (
+          <TasksPanel />
         ) : activePanel === "notes" ? (
           <React.Suspense fallback={<div className="sop-panel" />}>
             <NotesPage
@@ -2109,6 +2184,9 @@ export default function App() {
             else setArtifactsPanel({ sessionId: displaySessionId, view: { kind: "list" } });
           }}
           onHandoff={displaySessionId ? () => void sendMessage(HANDOFF_PROMPT) : undefined}
+          titleExtra={activeChat?.kind === "run" ? <TaskChatBadge chatId={activeChatId} chatTitle={activeChat.title} /> : undefined}
+          pii={chatPii.available ? { enabled: chatPii.state.enabled, fromDefault: chatPii.state.source === "environment", onChange: chatPii.set } : undefined}
+          env={{ value: pickerEnvKey, onChange: changeEnv }}
         />
         {activeNeedsLoad && displayMessages.length === 0 ? (
           // The composer stays hidden until the messages are here: sending now would start from an empty history.
@@ -2130,6 +2208,7 @@ export default function App() {
               <ChatHero agent={activeChat?.agentId ? agentById.get(activeChat.agentId) : undefined} />
               <MessageInput
                 variant="hero"
+                slash={mainSlash}
                 // Voice mode runs in a chat laid out like any other (composer docked): a blank new chat, or this empty agent chat.
                 onVoiceMode={startVoice}
                 input={input}
@@ -2153,6 +2232,8 @@ export default function App() {
                 onAddReference={(ref) => addRef(draftKey, ref)}
                 onRemoveReference={(key) => removeRef(draftKey, key)}
               />
+              {/* Home only (not an agent's empty chat): what is due today, if anything is. */}
+              {!activeChat && <HomeToday />}
               <ChatExamples onSelect={setInput} />
             </div>
           </div>
@@ -2166,6 +2247,8 @@ export default function App() {
           </div>
         )}
         <ArtifactsPanelContext.Provider value={artifactsControl}>
+        {/* "Add as task" on replies and selections, linked back to this chat (components/tasks/addAsTask.tsx). */}
+        <TaskSourceContext.Provider value={taskSource}>
         <MessageList
           messages={displayMessages}
           chatId={activeChatId}
@@ -2177,11 +2260,13 @@ export default function App() {
           onNewChat={startNewChat}
           onOpenArtifact={(id, version) => artifactsControl?.openFile(id, version)}
           onContinue={() => sendMessage("continue", undefined, undefined, "continue")}
-          canResubmit={!loading && activeQueue.length === 0}
+          // A background run's messages are the server's: there is no editing or retrying one (it refuses a rewind).
+          canResubmit={!loading && activeQueue.length === 0 && activeChat?.kind !== "run"}
           onResubmit={(index, text) => resubmitFrom(index, text)}
           pendingPrompt={visiblePrompt ?? undefined}
           onPromptAnswer={(answer) => answerPrompt(answer)}
         />
+        </TaskSourceContext.Provider>
         </ArtifactsPanelContext.Provider>
         </div>
         {voiceOn && (
@@ -2203,6 +2288,7 @@ export default function App() {
           </React.Suspense>
         )}
         <MessageInput
+          slash={mainSlash}
           toolbarStatus={
             activeChatId && chatGoals[activeChatId] ? (
               <GoalPill
@@ -2216,7 +2302,9 @@ export default function App() {
           voice={voiceOn ? { state: voiceState, onEnd: endVoice } : undefined}
           input={input}
           loading={loading}
-          isViewingInflight={isViewingInflight}
+          // The server working in this chat by itself (a task's run) can be stopped from here like a run of this tab's.
+          isViewingInflight={isViewingInflight || serverWorkingHere}
+          placeholder={serverWorkingHere && !activeRun?.running ? "Working on the task. Stop it to step in…" : undefined}
           queued={activeQueue.map((m) => m.text)}
           onEditQueued={(i) => {
             const item = activeQueue[i];
@@ -2255,6 +2343,7 @@ export default function App() {
       {searchOpen && (
         <ChatSearchModal
           chats={chats}
+          runningChatIds={sidebarRunningIds}
           chatsLoading={!chatsHydrated}
           agentName={(id) => agentById.get(id)?.name}
           onClose={() => setSearchOpen(false)}
@@ -2315,6 +2404,8 @@ export default function App() {
         onDismiss={() => chatFolders.suggestion && chatFolders.resolveSuggestion(chatFolders.suggestion, false)}
       />
       <NotificationNudge />
+      {/* Tasks' reminders and notices, in every page: this is also what follows the server's task events. */}
+      <TaskToasts />
       {companion !== "off" && (
         <React.Suspense fallback={null}>
           <Companion kind={companion} />
@@ -2360,6 +2451,8 @@ export default function App() {
           <MessageInput
             variant="compact"
             hideModelPicker
+            // No /goal (a throwaway question has nowhere to show one) and nothing that would leave the card.
+            slash={quickSlash}
             input={drafts[QUICK_CHAT_ID] ?? ""}
             loading={quickTarget.loading}
             isViewingInflight={Boolean(quickRun)}

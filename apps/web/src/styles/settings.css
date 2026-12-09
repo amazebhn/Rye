@@ -107,6 +107,11 @@
   padding: 14px 16px;
 }
 .settings-task + .settings-task { border-top: 1px solid var(--main-border); }
+/* One of a list under the row before it (the sidebar's pages): indented, tighter, joined to it without a rule. */
+.settings-task--sub { padding-top: 8px; padding-bottom: 8px; padding-left: 32px; }
+.settings-task + .settings-task--sub { border-top: 0; }
+.settings-task--sub .settings-task-name { font-weight: 400; }
+.settings-task:has(+ .settings-task--sub) { padding-bottom: 8px; }
 /* A row whose control needs the width (a text box): label above, control below. */
 .settings-task--stacked { flex-direction: column; align-items: stretch; gap: 10px; }
 .settings-tone-note { width: 100%; min-height: 56px; resize: vertical; line-height: 1.5; }
@@ -145,6 +150,8 @@
 .settings-decision-status.is-ok::before { background: var(--main-success); }
 .settings-decision-status.is-missing::before { background: var(--main-warning); }
 .settings-decision-status.is-warning::before { background: var(--main-warning); }
+/* A model suggested from what is installed in Ollama (ModelSuggestion.tsx): a list row like the others, marked. */
+.settings-suggestion-icon { color: var(--main-accent); vertical-align: -2px; margin-right: 2px; }
 
 /* General page: Keyboard shortcuts (ShortcutsSetting). The key caps sit in a fixed-width slot, so Change/Reset/Off
    never move while recording or when a shortcut is turned off. */
@@ -801,6 +808,88 @@ a.settings-reset { text-decoration: none; }
 .settings-tools-note p { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--main-fg-muted); }
 .settings-tools-link { align-self: flex-start; height: 28px; }
 
+/* Tools: PII mode's policy. In a group's row, a quiet tag before its availability (what its tools are given in a
+   chat that is in PII mode); in the opened group, the control that changes it. Tokens (the tool reaches outside
+   this machine) is the one worth noticing, so only it takes the text colour. */
+.settings-tools-pii {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: 104px;
+  margin-top: 1px;
+  font-size: 12.5px;
+  color: var(--main-fg-faint);
+  white-space: nowrap;
+}
+.settings-tools-pii > svg { flex-shrink: 0; }
+.settings-tools-pii.is-outbound { color: var(--main-fg-muted); }
+/* The availability beside it keeps its text at the row's edge in a box of one width, so the tags line up as a column. */
+.settings-tools.is-list .settings-tools-pii + .settings-tools-status { min-width: 96px; justify-content: flex-end; }
+.settings-tools.is-card .settings-tools-pii { width: auto; }
+.settings-tools-policy { display: flex; flex-direction: column; gap: 6px; padding: 0 12px; }
+.settings-tools.is-card .settings-tools-policy { padding: 0 0 0 21px; }
+.settings-tools-policy-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+.settings-tools-policy-hint { flex: 1; min-width: 220px; font-size: 12.5px; line-height: 1.5; color: var(--main-fg-muted); }
+
+/* ── Privacy (PII mode): the lists of patterns and columns ── */
+
+/* One pattern or column: what it is, how it is written, and its control at the row's end. */
+.settings-privacy-item { gap: 10px; }
+.settings-privacy-name { flex-shrink: 0; max-width: 40%; overflow: hidden; font-size: 13.5px; font-weight: 500; color: var(--main-fg); text-overflow: ellipsis; white-space: nowrap; }
+.settings-privacy-code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--main-fg-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.settings-privacy-column { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12.5px; overflow-wrap: anywhere; }
+.settings-privacy-remove { flex-shrink: 0; width: 26px; height: 26px; color: var(--main-fg-faint); }
+.settings-privacy-remove:hover:not(:disabled) { background: var(--main-surface); color: var(--main-fg); }
+.settings-privacy-remove:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+.settings-decision-control .settings-select.settings-privacy-select,
+.settings-privacy-select { width: 220px; flex-shrink: 0; }
+/* The row that adds one: fields side by side, the button at the end. */
+.settings-privacy-add { gap: 8px; flex-wrap: wrap; background: var(--main-surface); }
+.settings-privacy-add .form-input { height: 34px; padding: 0 10px; border-radius: var(--radius-md); font-size: 12.5px; }
+.settings-privacy-add-name { flex: 1 1 150px; min-width: 0; }
+.settings-privacy-add-pattern { flex: 2 1 200px; min-width: 0; font-family: var(--font-mono, ui-monospace, monospace); }
+.settings-privacy-add-conn { flex: 0 1 150px; width: auto; }
+.settings-privacy-add .btn { flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px; height: 34px; }
+.settings-privacy-check { flex-shrink: 0; display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--main-fg-muted); cursor: pointer; }
+.settings-privacy-check input { margin: 0; accent-color: var(--main-accent); }
+/* Chats from before PII mode (PiiExistingChats): Scan and Protect keep one width whatever they say, so nothing moves. */
+.settings-pii-action { min-width: 112px; justify-content: center; }
+.settings-pii-chats { margin: 10px 0 0; padding: 0; list-style: none; }
+.settings-task.settings-pii-chat { gap: 12px; padding-top: 10px; padding-bottom: 10px; }
+.settings-task.settings-pii-chat.is-stacked { flex-direction: column; align-items: flex-start; gap: 2px; }
+.settings-pii-chat-title {
+  flex: 1;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--main-fg);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.settings-pii-chat-title:hover { text-decoration: underline; text-underline-offset: 2px; }
+.settings-pii-chat-title:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 2px; border-radius: var(--radius-sm); }
+.settings-pii-chat-title.is-static { cursor: default; color: var(--main-fg-muted); }
+.settings-pii-chat-title.is-static:hover { text-decoration: none; }
+.settings-pii-chat-meta { flex-shrink: 0; max-width: 55%; font-size: 12.5px; color: var(--main-fg-muted); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings-pii-chat-more { padding: 0; border: 0; background: none; color: var(--main-accent); font: inherit; font-size: 12.5px; cursor: pointer; }
+.settings-pii-chat-more:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 2px; border-radius: var(--radius-sm); }
+
 /* Tools: rows divided by hairlines in the list, cards in the grid. */
 .settings-tools-tools { margin: 0; padding: 0; list-style: none; }
 .settings-tools.is-list .settings-tools-tools { border-top: 1px solid var(--main-border); }
@@ -882,4 +971,19 @@ a.settings-reset { text-decoration: none; }
   .settings-task { flex-direction: column; align-items: stretch; }
   .settings-task-control { align-items: flex-start; }
   .settings-decision-control .settings-select { width: 100%; }
+  /* Privacy: a pattern's name, expression and remove button stay on one line; its fields stack to add one. */
+  .settings-task.settings-privacy-item { flex-direction: row; align-items: center; flex-wrap: wrap; }
+  .settings-privacy-item > .settings-task-text { flex-basis: 100%; }
+  /* A chat found by the scan: its title, then what was found under it, each on one line. */
+  .settings-task.settings-pii-chat { align-items: flex-start; gap: 2px; }
+  .settings-pii-chat-meta { max-width: 100%; text-align: left; }
+  .settings-privacy-item .settings-decision-control,
+  .settings-decision-control .settings-select.settings-privacy-select,
+  .settings-privacy-select { width: 100%; }
+  .settings-task.settings-privacy-add { flex-wrap: nowrap; }
+  .settings-privacy-add > .form-input,
+  .settings-privacy-add > .settings-select { flex: none; width: 100%; }
+  .settings-privacy-add .form-input { height: 40px; font-size: 16px; }
+  /* Tools: the policy tag is in the opened group; the row keeps its title and availability. */
+  .settings-tools-pii { display: none; }
 }

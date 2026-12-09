@@ -71,14 +71,27 @@ export interface QuoteContextRef {
   source: QuoteSource;
 }
 
+/** A task from the Tasks page: `id` is what the server is sent, `number` and `title` are what the chip shows ("T-12 Call the bank"). */
+export interface TaskContextRef {
+  type: "task";
+  id: number;
+  number: number;
+  title: string;
+}
+
 /**
  * What the user points a message at: an SOP or tool (the + menu's "Use an SOP" / "Use a tool"),
- * or a quote (text selected in a reply, a diff or a document; see utils/contextRefs.ts).
+ * a task (typing "#" or "T-" in the composer, or the + menu's "Use a task"), or a quote (text selected in
+ * a reply, a diff or a document; see utils/contextRefs.ts).
  */
 export type ContextRef =
   | { type: "sop"; id: number; title: string }
   | { type: "tool"; name: string; group?: string }
+  | TaskContextRef
   | QuoteContextRef;
+
+/** The reference for a task, as its chip and the server need it. */
+export const taskRef = (task: { id: number; number: number; title: string }): TaskContextRef => ({ type: "task", id: task.id, number: task.number, title: task.title });
 
 /** Characters of a quote kept (the server cuts at the same length). */
 export const QUOTE_CHARS = 4_000;
@@ -99,6 +112,7 @@ function hashText(text: string): string {
 export const refKey = (ref: ContextRef): string => {
   if (ref.type === "sop") return `sop:${ref.id}`;
   if (ref.type === "tool") return `tool:${ref.name}`;
+  if (ref.type === "task") return `task:${ref.id}`;
   const { source } = ref;
   const where = [source.kind, source.path ?? source.label, source.side ?? "", source.lines ? `${source.lines.start}-${source.lines.end}` : ""].join(":");
   return `quote:${where}:${hashText(ref.text)}`;
@@ -108,6 +122,7 @@ export const refKey = (ref: ContextRef): string => {
 export const refForServer = (ref: ContextRef) => {
   if (ref.type === "sop") return { type: "sop", id: ref.id };
   if (ref.type === "tool") return { type: "tool", name: ref.name };
+  if (ref.type === "task") return { type: "task", id: ref.id };
   return { type: "quote", text: capQuoteText(ref.text), source: ref.source };
 };
 
@@ -133,7 +148,7 @@ export function quoteSnippet(text: string, max = 48): string {
 
 /** The name of any ref, for a queued message's summary or a label. */
 export const refLabel = (ref: ContextRef): string =>
-  ref.type === "sop" ? ref.title : ref.type === "tool" ? ref.name : quoteTitle(ref);
+  ref.type === "sop" ? ref.title : ref.type === "tool" ? ref.name : ref.type === "task" ? `T-${ref.number} ${ref.title}` : quoteTitle(ref);
 
 /** The refs of composer attachments that finished uploading. */
 export const readyRefs = (items: PendingAttachment[]): AttachmentRef[] =>

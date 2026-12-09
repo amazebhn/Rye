@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { CornerDownLeft, Search } from "lucide-react";
 import type { AgentRecord, ChatRecord } from "../../utils/types";
 import { queryTerms, useAgentSection, useChatSection, useNewChatSection, useNotesSection, type OptionProps, type SearchSection } from "./searchSections";
+import { useTasksSection } from "./searchSections";
 
 interface Props {
   /** All chats, newest first; shown as "Recent" before anything is typed. */
@@ -20,13 +21,15 @@ interface Props {
   /** Start a new chat, with `draft` in the composer when given. Without it, no "New chat" row is offered. */
   onNewChat?: (draft?: string) => void;
   onClose: () => void;
+  /** Chats being worked in: their rows show the spinner, as in the sidebar. */
+  runningChatIds?: ReadonlySet<string>;
 }
 
 /**
  * Search in a dialog over the app (Cmd/Ctrl+K): chats and messages, custom agents, and notes.
  * Each kind of result is a section from searchSections.tsx; this component only lays them out and handles the keys.
  */
-export default function ChatSearchModal({ chats, chatsLoading = false, agentName, onOpen, onOpenAgent, onOpenNote, onNewChat, onClose }: Props) {
+export default function ChatSearchModal({ chats, chatsLoading = false, agentName, onOpen, onOpenAgent, onOpenNote, onNewChat, onClose, runningChatIds }: Props) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
@@ -37,7 +40,9 @@ export default function ChatSearchModal({ chats, chatsLoading = false, agentName
   // Agents first: they match instantly, while chat results arrive after a debounce and a fetch.
   // The other way round, the agent row appeared and was then pushed down under the chats.
   const agentSection = useAgentSection({ query: q, terms, onOpenAgent });
-  const chatSection = useChatSection({ query: q, terms, chats, agentName, onOpen });
+  // Tasks match in the browser too, so they sit with the agents, above what has to be fetched.
+  const tasksSection = useTasksSection({ query: q, terms });
+  const chatSection = useChatSection({ query: q, terms, chats, agentName, onOpen, runningChatIds });
   // After the chats, so notes arriving a moment later don't push the chat results down.
   const notesSection = useNotesSection({ query: onOpenNote ? q : "", terms, onOpenNote: onOpenNote ?? (() => {}) });
   const newChat = useNewChatSection({ query: q, onNewChat: onNewChat ?? (() => {}) });
@@ -45,6 +50,7 @@ export default function ChatSearchModal({ chats, chatsLoading = false, agentName
   const sections: SearchSection[] = [
     ...(onNewChat && !q ? [newChat] : []),
     agentSection,
+    tasksSection,
     chatSection,
     notesSection,
     ...(onNewChat && q ? [newChat] : []),

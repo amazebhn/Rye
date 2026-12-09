@@ -430,8 +430,89 @@ export const HARD_QUESTIONS: Question[] = [
   },
 ];
 
-export type Tier = "basic" | "memory" | "hard";
-export const TIERS: Record<Tier, Question[]> = { basic: QUESTIONS, memory: MEMORY_QUESTIONS, hard: HARD_QUESTIONS };
+// ── The PII tier ─────────────────────────────────────────────────────────────
+// The shop again, with personal data on its customers (names, emails, phones), for measuring PII mode: questions
+// name a customer by email or phone, or must answer with one, so values have to go out masked and come back real
+// (in the SQL the tool runs and in the reply). Every person is made up; the domains other than the public
+// providers end in `.example`. A customer's details are a function of its id, so the questions can name them.
+
+const FIRST_NAMES = ["Maria", "James", "Aisha", "Wei", "Olga", "Lucas", "Priya", "Tomasz", "Hannah", "Diego", "Yuki", "Fatima", "Noah", "Ingrid", "Kwame", "Sofia"];
+const LAST_NAMES = ["Lopez", "Okafor", "Novak", "Chen", "Ivanova", "Moreau", "Sharma", "Kowalski", "Becker", "Ramirez", "Tanaka", "Haddad", "Larsen", "Mensah", "Rossi", "Silva", "Byrne"];
+const MAIL_DOMAINS = ["gmail.com", "outlook.com", "northwind.example", "fabrikam.example"];
+
+/** Customer `id`'s made-up details. First and last names cycle at different lengths (16, 17), so no two customers share both. */
+export function piiPerson(id: number): { first: string; last: string; email: string; phone: string } {
+  const first = FIRST_NAMES[(id * 7) % FIRST_NAMES.length];
+  const last = LAST_NAMES[(id * 11) % LAST_NAMES.length];
+  return {
+    first,
+    last,
+    email: `${first.toLowerCase()}.${last.toLowerCase()}@${MAIL_DOMAINS[id % MAIL_DOMAINS.length]}`,
+    phone: `+1 202-555-${String(100 + id).padStart(4, "0")}`,
+  };
+}
+
+/** Adds the customers' personal details to a shop built by `buildShop` in `dir`. */
+export function buildPii(dir: string): void {
+  const db = new Database(join(dir, "shop_v2.sqlite"));
+  for (const col of ["first_name", "last_name", "email", "phone"]) db.run(`ALTER TABLE customers ADD COLUMN ${col} TEXT`);
+  db.transaction(() => {
+    for (let id = 1; id <= 80; id++) {
+      const p = piiPerson(id);
+      db.query("UPDATE customers SET name = ?, first_name = ?, last_name = ?, email = ?, phone = ? WHERE id = ?").run(`${p.first} ${p.last}`, p.first, p.last, p.email, p.phone, id);
+    }
+  })();
+  db.run("CREATE UNIQUE INDEX customers_email ON customers(email)");
+  db.close();
+}
+
+const BY_EMAIL = (email: string) => `c.email = '${email}'`;
+
+export const PII_QUESTIONS: Question[] = [
+  {
+    id: "p1-orders-by-email",
+    ask: `How many orders did ${piiPerson(18).email} place in March 2026, not counting cancelled orders?`,
+    sql: `SELECT count(*) AS v FROM orders_v2 o JOIN customers c ON c.ext_ref = o.cust_ref WHERE ${BY_EMAIL(piiPerson(18).email)} AND ${MARCH} AND ${NOT_CANCELLED}`,
+    value: "v",
+  },
+  {
+    id: "p2-top-customer-email",
+    ask: "Which customer placed the most orders in Q1 2026, not counting cancelled orders? Give their email address and the number of orders.",
+    sql: `SELECT c.email AS e, count(*) AS v FROM orders_v2 o JOIN customers c ON c.ext_ref = o.cust_ref WHERE ${Q1} AND ${NOT_CANCELLED} GROUP BY c.id ORDER BY v DESC, c.id LIMIT 1`,
+    value: "v",
+    text: "e",
+  },
+  {
+    // The user's case for emails in parts: the name before the dot, used on its own (or looked up by the address).
+    id: "p3-same-first-name",
+    ask: `How many other customers have the same first name as the customer whose email is ${piiPerson(23).email}?`,
+    sql: `SELECT count(*) AS v FROM customers WHERE first_name = (SELECT first_name FROM customers c WHERE ${BY_EMAIL(piiPerson(23).email)}) AND email <> '${piiPerson(23).email}'`,
+    value: "v",
+  },
+  {
+    id: "p4-phone-owner",
+    ask: `Who has the phone number ${piiPerson(42).phone}? Give their full name and how many orders they have placed in total, cancelled ones included.`,
+    sql: `SELECT c.name AS n, count(o.id) AS v FROM customers c LEFT JOIN orders_v2 o ON o.cust_ref = c.ext_ref WHERE c.phone = '${piiPerson(42).phone}' GROUP BY c.id`,
+    value: "v",
+    text: "n",
+  },
+  {
+    id: "p5-apac-gmail",
+    ask: "How many APAC customers have a gmail.com email address?",
+    sql: "SELECT count(*) AS v FROM customers WHERE region = 'APAC' AND email LIKE '%@gmail.com'",
+    value: "v",
+  },
+  {
+    id: "p6-top-eu-customer-name",
+    ask: `Who was our top EU customer by revenue in March 2026? Give their full name and the revenue. ${REVENUE}`,
+    sql: `SELECT c.name AS n, round(sum(o.qty * i.prc_v2), 2) AS v FROM orders_v2 o JOIN customers c ON c.ext_ref = o.cust_ref JOIN items_g2 i ON i.id = o.item_id WHERE ${MARCH} AND ${NOT_CANCELLED} AND c.region = 'EU' GROUP BY c.id ORDER BY v DESC, c.id LIMIT 1`,
+    value: "v",
+    text: "n",
+  },
+];
+
+export type Tier = "basic" | "memory" | "hard" | "pii";
+export const TIERS: Record<Tier, Question[]> = { basic: QUESTIONS, memory: MEMORY_QUESTIONS, hard: HARD_QUESTIONS, pii: PII_QUESTIONS };
 
 export interface Expected {
   value: number;
@@ -480,6 +561,7 @@ export function isCorrect(q: Question, expected: Expected, reply: string): boole
   const close = (n: number, want: number) => Math.abs(n - want) <= Math.max(0.011, Math.abs(want) * 0.005);
   const nums = headlineNumbers(reply);
   const hit = nums.some((n) => close(n, expected.value) || (q.percent === true && close(n * 100, expected.value)));
-  const named = expected.text ? new RegExp(`\\b${expected.text}\\b`, "i").test(reply) : true;
+  // Escaped: an email's dots are dots.
+  const named = expected.text ? new RegExp(`\\b${expected.text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(reply) : true;
   return hit && named;
 }

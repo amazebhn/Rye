@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildHard, buildShop, expectedAnswers, HARD_QUESTIONS, isCorrect, MEMORY_QUESTIONS, numbersIn, QUESTIONS, TIERS } from "../bench/investigation/fixture.js";
+import { buildHard, buildPii, buildShop, expectedAnswers, HARD_QUESTIONS, isCorrect, MEMORY_QUESTIONS, numbersIn, PII_QUESTIONS, piiPerson, QUESTIONS, TIERS } from "../bench/investigation/fixture.js";
 import { benchFixtureDriver, fixtureDriver } from "../src/db/fixture-driver.js";
 import type { DbConnection } from "../src/db/connections.js";
 
@@ -176,5 +176,37 @@ describe("the memory and hard tiers", () => {
     expect(await one("SELECT round((SELECT sum(amount_cents) FROM billing.invoices WHERE deleted_at IS NULL AND issued_at >= '2026-03-01' AND issued_at < '2026-04-01') / 100.0 - (SELECT sum(amount_cents) FROM billing.credit_notes WHERE created_at >= '2026-03-01' AND created_at < '2026-04-01') / 100.0, 2) v")).not.toBe(h.get("h8-net-invoiced-march")!.value);
     expect(await one("SELECT round(avg((s.shipped_epoch - unixepoch(o.placed_at)) / 86400.0), 2) v FROM orders_v2 o JOIN warehouse.shipments s ON s.order_id = o.id WHERE o.placed_at >= '2026-02-01' AND o.placed_at < '2026-03-01'")).not.toBe(h.get("h9-days-to-ship-feb")!.value);
     expect(await one("SELECT count(*) v FROM orders_v2 o JOIN customers c ON c.ext_ref = o.cust_ref WHERE o.placed_at >= '2026-03-01' AND o.placed_at < '2026-04-01' AND o.status <> 'cancelled' AND c.region = 'EU' AND NOT EXISTS (SELECT 1 FROM billing.invoices v WHERE v.order_ref = 'ORD-' || o.id AND v.issued_at >= '2026-03-01' AND v.issued_at < '2026-04-01')")).toBeLessThan(h.get("h10-eu-orders-without-invoice")!.value);
+  });
+});
+
+describe("the pii tier", () => {
+  test("made-up people, all different, and every question has a deterministic answer naming one", () => {
+    const emails = new Set(Array.from({ length: 80 }, (_, i) => piiPerson(i + 1).email));
+    expect(emails.size).toBe(80);
+    for (const email of emails) expect(email).toMatch(/^[a-z]+\.[a-z]+@(gmail\.com|outlook\.com|[a-z]+\.example)$/);
+    const root = mkdtempSync(join(tmpdir(), "rye-bench-pii-test-"));
+    try {
+      const [a, b] = ["a", "b"].map((name) => {
+        const d = join(root, name);
+        buildShop(d);
+        buildPii(d);
+        return expectedAnswers(d, PII_QUESTIONS);
+      });
+      for (const q of PII_QUESTIONS) {
+        expect(Number.isFinite(a.get(q.id)!.value)).toBe(true);
+        expect(a.get(q.id)).toEqual(b.get(q.id)!);
+      }
+      expect(a.get("p2-top-customer-email")!.text).toMatch(/@/);
+      expect(a.get("p4-phone-owner")!.text).toMatch(/^[A-Z][a-z]+ [A-Z][a-z]+$/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("an email to name is matched as written: its dots are not wildcards", () => {
+    const q = PII_QUESTIONS[1];
+    const expected = { value: 21, text: "tomasz.sharma@outlook.com" };
+    expect(isCorrect(q, expected, "**tomasz.sharma@outlook.com** placed **21** orders.")).toBe(true);
+    expect(isCorrect(q, expected, "**tomaszXsharma@outlook.com** placed **21** orders.")).toBe(false);
   });
 });

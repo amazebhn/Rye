@@ -1,5 +1,5 @@
 import React, { useId } from "react";
-import { BookOpen, FileText, LoaderCircle, TextQuote, TriangleAlert, Wrench, X } from "lucide-react";
+import { BookOpen, FileText, Kanban, LoaderCircle, TextQuote, TriangleAlert, Wrench, X } from "lucide-react";
 import {
   attachmentUrl,
   formatBytes,
@@ -77,7 +77,7 @@ export default function AttachmentChips({
   pending?: PendingAttachment[];
   sent?: AttachmentRef[];
   onRemove?: (key: string) => void;
-  /** SOPs and tools the message is pointed at. */
+  /** SOPs, tools, tasks and quotes the message is pointed at. */
   refs?: ContextRef[];
   onRemoveRef?: (key: string) => void;
   className?: string;
@@ -93,16 +93,20 @@ export default function AttachmentChips({
       {(refs ?? []).map((ref) => {
         const key = refKey(ref);
         if (ref.type === "quote") return <QuoteChip key={key} quote={ref} onRemove={onRemoveRef ? () => onRemoveRef(key) : undefined} />;
-        const label = ref.type === "sop" ? ref.title : ref.name;
+        // A task is named by its number, as it is everywhere: "T-12 Call the bank".
+        const label = ref.type === "sop" ? ref.title : ref.type === "task" ? `T-${ref.number} ${ref.title}` : ref.name;
+        const Icon = ref.type === "sop" ? BookOpen : ref.type === "task" ? Kanban : Wrench;
         return (
-          <li key={key} className="attachment-chip" title={ref.type === "sop" ? `SOP: ${ref.title}` : `Tool: ${ref.name}`}>
+          <li key={key} className="attachment-chip" title={ref.type === "sop" ? `SOP: ${ref.title}` : ref.type === "task" ? `Task ${label}` : `Tool: ${ref.name}`}>
             <span className="attachment-file">
               <span className="attachment-file-icon" aria-hidden="true">
-                {ref.type === "sop" ? <BookOpen size={15} /> : <Wrench size={15} />}
+                <Icon size={15} />
               </span>
               <span className="attachment-file-text">
-                <span className={`attachment-file-name${ref.type === "tool" ? " is-code" : ""}`}>{label}</span>
-                <span className="attachment-file-detail">{ref.type === "sop" ? "SOP to follow" : "Tool to use"}</span>
+                <span className={`attachment-file-name${ref.type === "tool" ? " is-code" : ""}`}>
+                  {ref.type === "task" ? <><span className="attachment-task-number">T-{ref.number}</span> {ref.title}</> : label}
+                </span>
+                <span className="attachment-file-detail">{ref.type === "sop" ? "SOP to follow" : ref.type === "task" ? "Task" : "Tool to use"}</span>
               </span>
             </span>
             {onRemoveRef && (

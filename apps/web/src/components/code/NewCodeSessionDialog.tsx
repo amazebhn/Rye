@@ -3,6 +3,7 @@ import { Check } from "lucide-react";
 import type { CodeBranchesResponse, CodeEngineId, CodeReposResponse } from "@rye/shared";
 import { codeApi, CodeApiError, refreshCodeSessions, useCodeEngines } from "../../utils/codeApi";
 import Modal, { ModalCancelButton } from "../shared/Modal";
+import { piiInUse, usePiiOverview } from "../../utils/pii";
 
 interface Props {
   onClose: () => void;
@@ -31,6 +32,8 @@ export default function NewCodeSessionDialog({ onClose, onCreated }: Props) {
   const [model, setModel] = useState("");
   const [includeUncommitted, setIncludeUncommitted] = useState(false);
   const [task, setTask] = useState("");
+  const pii = usePiiOverview().overview;
+  const piiUsed = piiInUse(pii);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -234,6 +237,12 @@ export default function NewCodeSessionDialog({ onClose, onCreated }: Props) {
                 }
               }}
             />
+            {/* Only where PII mode is in use: a code session is outside it (docs/design/pii-mode.md §2). */}
+            {piiUsed && (
+              <p className="code-form-hint code-form-note" role="note">
+                PII mode doesn’t cover code sessions: the coding agent reads the repository itself, and the task goes to it as you write it.
+              </p>
+            )}
           </>
         )}
         {error && <div className="settings-error" role="alert">{error}</div>}

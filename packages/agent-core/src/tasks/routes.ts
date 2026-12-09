@@ -1,24 +1,30 @@
 /**
  * The `/tasks/` routes (docs/design/tasks.md §7, phase 1). Mounted at `/tasks/` in server.ts.
  *
- *   GET    /tasks/?status=&label=&q=   open tasks and the last 30 days' done ones, with the labels in use
+ *   GET    /tasks/?status=&label=&q=&assignee=
+ *                                      open tasks and the last 30 days' done ones, with the labels in use
+ *                                      (assignee: me | agents | none | an id)
  *   POST   /tasks/                     create: fields, a quick-add `line` to read, or both
  *   GET    /tasks/:id                  one task
  *   PATCH  /tasks/:id                  change fields
  *   DELETE /tasks/:id                  delete (kept for a week, then gone)
  *   POST   /tasks/:id/restore          undo a delete
  *   GET    /tasks/:id/activity         who changed what
+ *   POST   /tasks/:id/activity/:entry/undo   take one of those changes back
+ *   GET    /tasks/:id/runs             its runs, newest first
+ *   POST   /tasks/:id/run              run again (a task with an agent on it and nothing going)
+ *   POST   /tasks/:id/stop             stop its run
  *   POST   /tasks/parse                {line}: how a quick-add line will be read; with `field`
  *                                      ("due" | "remind"): one date or time typed into that field
  *   GET    /tasks/events               SSE: {type: changed | reminders | ping}
  *
  * - **Local-origin guard.** Every route that takes a body takes only JSON and, when the browser
  *   names an origin, a local one (`refuseForeignWrite`, the rule the MCP, code and notes routes
- *   use), `parse` included: later phases start agent runs from these routes.
+ *   use), `parse` included: these routes start agent runs.
  * - **Off until used.** Until the first task is created, reads answer empty and no `tasks.db` exists.
  * - Errors are `{error, code}`.
  *
- * Run and stop (`/tasks/:id/run`, `/stop`, `/runs`) belong to phase 3.
+ * Giving a task to an agent through `POST /` or `PATCH` starts it (tasks/runs.ts): that is why writes are local-origin only.
  */
 
 import { Hono, type Context } from "hono";
@@ -45,6 +51,9 @@ function taskId(c: Context): number {
   return id;
 }
 
+/** How often `/tasks/events` says it is alive. The web app gives up on a stream silent for a few of these (utils/tasksApi.ts). */
+const HEARTBEAT_MS = 10_000;
+
 export function tasksRoutes(service: () => TasksService): Hono {
   const r = new Hono();
 
@@ -68,7 +77,7 @@ export function tasksRoutes(service: () => TasksService): Hono {
   r.get("/", read((c, tasks) => {
     const status = c.req.query("status");
     if (status !== undefined && status !== "open" && status !== "done" && status !== "all") throw new TaskError('status is "open", "done" or "all".');
-    return tasks.list({ status, label: c.req.query("label"), q: c.req.query("q") });
+    return tasks.list({ status, label: c.req.query("label"), q: c.req.query("q"), assignee: c.req.query("assignee") });
   }));
 
   r.post("/", write((_c, tasks, body) => ({ task: tasks.create(body) })));
@@ -80,7 +89,7 @@ export function tasksRoutes(service: () => TasksService): Hono {
     return { when: tasks.parseWhen(body.line, body.field) };
   }));
 
-  // Changes and reminders as they happen. The stream stays open; a comment every 15 s keeps it past
+  // Changes and reminders as they happen. The stream stays open; a `ping` every 10 s keeps it past
   // idle timeouts and finds a tab that went away. While it is open the tab counts as listening,
   // which is what sends a due reminder here rather than to the operating system.
   r.get("/events", (c) => {
@@ -103,9 +112,11 @@ export function tasksRoutes(service: () => TasksService): Hono {
         wake?.();
       });
       stream.onAbort(stop);
+      // A real event, not a comment: the page can only see events, and it takes a stream that has gone quiet
+      // for a dead one (a dev proxy keeps the page's side open when Rye restarts) and opens another.
       const heartbeat = setInterval(() => {
-        void stream.write(": ping\n\n").catch(stop);
-      }, 15_000);
+        void stream.write(`data: ${JSON.stringify({ type: "ping" } satisfies TaskEvent)}\n\n`).catch(stop);
+      }, HEARTBEAT_MS);
       try {
         await stream.write(": listening\n\n");
         while (open) {
@@ -133,6 +144,13 @@ export function tasksRoutes(service: () => TasksService): Hono {
     return { deleted: true };
   }, false));
   r.post("/:id{[0-9]+}/restore", write((c, tasks) => ({ task: tasks.restore(taskId(c)) }), false));
+  // Runs: a task given to an agent runs in the background (tasks/runs.ts). Assigning starts one; these are
+  // Run again and Stop, and the history.
+  r.get("/:id{[0-9]+}/runs", read((c, tasks) => ({ runs: tasks.runsOf(taskId(c)) })));
+  r.post("/:id{[0-9]+}/run", write((c, tasks) => ({ task: tasks.run(taskId(c)) }), false));
+  r.post("/:id{[0-9]+}/stop", write((c, tasks) => ({ task: tasks.stop(taskId(c)) }), false));
+  // Takes back one logged change (an agent's edit to the user's task): `task` is null when that deleted it.
+  r.post("/:id{[0-9]+}/activity/:entry{[0-9]+}/undo", write((c, tasks) => ({ task: tasks.undo(taskId(c), Number(c.req.param("entry"))) }), false));
 
   r.notFound((c) => c.json({ error: "Not found.", code: "not_found" }, 404));
   return r;

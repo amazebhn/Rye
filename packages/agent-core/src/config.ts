@@ -292,6 +292,8 @@ const NotesSchema = z.object({
 const TasksSchema = z.object({
   // A reminder that comes due while no Rye tab is open is shown by the operating system instead (tasks/notify.ts).
   native_notifications: z.boolean().default(true),
+  // How many tasks given to agents run at once; the rest wait their turn, shown as "Queued" (tasks/runs.ts).
+  max_parallel: z.number().int().min(1).max(8).default(2),
 });
 
 export const MODEL_TIERS = ["low", "medium", "high"] as const;
@@ -534,6 +536,7 @@ function applyEnvOverrides(raw: Record<string, unknown>): Record<string, unknown
   maybe(str("RYE_VISION_MODEL"), ["attachments", "vision_model"]);
   maybe(str("RYE_NOTES_DIR"), ["notes", "dir"]);
   maybe(bool("RYE_TASKS_NATIVE_NOTIFICATIONS"), ["tasks", "native_notifications"]);
+  maybe(num("RYE_TASKS_MAX_PARALLEL"), ["tasks", "max_parallel"]);
   maybe(num("RYE_OLLAMA_CONTEXT_WINDOW"), ["ollama", "context_window"]);
 
   // Copilot

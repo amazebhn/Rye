@@ -25,6 +25,7 @@ import { apiKeyFor, models, resolveModel } from "../llm-provider.js";
 import { TOOLS, executeTool } from "../tools/index.js";
 import { RUN_SKILL_SCRIPT_TOOL_NAME } from "../skill/runner.js";
 import { getRunContext, runWithContext } from "../run-context.js";
+import { piiShown } from "../pii/service.js";
 import { toolTitle } from "../tools/titles.js";
 import type { SubagentUpdate } from "@rye/shared";
 
@@ -147,7 +148,8 @@ async function _run(
     const toolResults: ToolResultMessage[] = [];
     await Promise.allSettled(
       toolCalls.map(async (tc) => {
-        onProgress?.({ agentIndex, task, type: "tool_start", toolName: tc.name, toolArgs: tc.arguments as Record<string, unknown> });
+        // PII mode: the user's view shows values, also for a tool that is itself given tokens (a no-op otherwise).
+        onProgress?.({ agentIndex, task, type: "tool_start", toolName: tc.name, toolArgs: piiShown(tc.arguments as Record<string, unknown>) });
         let output: string;
         let failed = false;
         try {

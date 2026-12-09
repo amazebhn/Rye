@@ -169,12 +169,57 @@ describe("quick add: lines it reads nothing from", () => {
 
   test("empty and odd input", () => {
     const ctx = { now: wall("2026-12-08 10:15"), timeZone: NY };
-    expect(parseTaskLine("", ctx)).toEqual({ title: "", dueAt: null, dueAllDay: false, remindAt: null, labels: [], past: false, read: [] });
+    expect(parseTaskLine("", ctx)).toEqual({ title: "", dueAt: null, dueAllDay: false, remindAt: null, labels: [], assignee: null, past: false, read: [] });
     expect(parseTaskLine("   ", ctx).title).toBe("");
     expect(parseTaskLine("line\nbreak\ttab tomorrow", ctx).title).toBe("line break tab");
     // All date: the words stay as the title, since a task needs one.
     expect(parseTaskLine("tomorrow 3pm", ctx)).toMatchObject({ title: "tomorrow 3pm", remindAt: wall("2026-12-09 15:00") });
     expect(parseTaskLine("#home", ctx)).toMatchObject({ title: "#home", labels: ["home"] });
+  });
+});
+
+describe("quick add: who it is for", () => {
+  const ctx = {
+    now: wall("2026-12-08 10:15"),
+    timeZone: NY,
+    assignees: [{ tag: "marvin", id: "agt_marvin" }, { tag: "DB-Specialist", id: "agt_db" }],
+  };
+  const read = (line: string) => {
+    const { title, assignee, remindAt, dueAt, labels } = parseTaskLine(line, ctx);
+    return { title, assignee, remindAt, dueAt, labels };
+  };
+
+  test("@me, @rye and an agent's @tag set the assignee and leave the title", () => {
+    expect(read("@me renew the passport friday")).toEqual({ title: "renew the passport", assignee: "me", remindAt: null, dueAt: wall("2026-12-11"), labels: [] });
+    expect(read("summarise the incident @rye")).toMatchObject({ title: "summarise the incident", assignee: "rye" });
+    expect(read("@marvin check error rates tomorrow 9am #ops")).toEqual({
+      title: "check error rates", assignee: "agt_marvin", remindAt: wall("2026-12-09 09:00"), dueAt: null, labels: ["ops"],
+    });
+    expect(read("check the slow queries, @db-specialist.")).toMatchObject({ title: "check the slow queries", assignee: "agt_db" });
+    expect(read("@Marvin look at this")).toMatchObject({ title: "look at this", assignee: "agt_marvin" });
+  });
+
+  test("the first one counts; anyone else's name is a word", () => {
+    expect(read("@marvin ask @me about the budget")).toMatchObject({ title: "ask @me about the budget", assignee: "agt_marvin" });
+    expect(read("@zaphod steal the ship")).toMatchObject({ title: "@zaphod steal the ship", assignee: null });
+    expect(read("email sam@example.com")).toMatchObject({ title: "email sam@example.com", assignee: null });
+    expect(read("meet @ 3")).toMatchObject({ title: "meet @ 3", assignee: null });
+  });
+
+  test("the piece says what was read, and an every-phrase still stays whole", () => {
+    const parsed = parseTaskLine("@marvin check error rates every weekday 9am", ctx);
+    expect(parsed).toMatchObject({ title: "check error rates every weekday 9am", assignee: "agt_marvin", remindAt: null });
+    expect(parsed.read).toEqual([{ kind: "assignee", text: "@marvin", start: 0, end: 7 }]);
+  });
+
+  test("without the agents, only @me and @rye are read", () => {
+    const bare = { now: ctx.now, timeZone: NY };
+    expect(parseTaskLine("@marvin check it", bare)).toMatchObject({ title: "@marvin check it", assignee: null });
+    expect(parseTaskLine("@me check it", bare)).toMatchObject({ title: "check it", assignee: "me" });
+  });
+
+  test("a date field takes no assignee", () => {
+    expect(parseWhen("friday @me", "due", ctx)).toBeNull();
   });
 });
 

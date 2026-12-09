@@ -1,5 +1,13 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AtSign, AudioLines, BookOpen, Kanban, Paperclip, Search, SquarePen, Target, Wrench, Zap, type LucideIcon,
+} from "lucide-react";
+import { formatTaskRef, isClosed, suggestTasks, TASK_STATUS_LABELS, typedTaskRef, type Task } from "@rye/shared";
 import type { AgentRecord } from "../../utils/types";
+import { refKey, taskRef, type ContextRef, type TaskContextRef } from "../../utils/attachments";
+import { useTasksWhen } from "../../utils/tasksApi";
+import { filterRefOptions, readRecentRefs, recordRecentRef, useRefOptions, type RefOption } from "../../utils/refOptions";
+import { matchSlashCommands, typedSlash, type SlashAction, type SlashCommand, type TypedSlash } from "../../utils/slashCommands";
 import { useAgents } from "../../contexts/AgentContext";
 import AgentAvatar, { resolveGradientCss } from "../agents/AgentAvatar";
 
@@ -40,6 +48,42 @@ function createMentionPillNode(agent: AgentRecord): HTMLSpanElement {
   pill.appendChild(label);
 
   return pill;
+}
+
+/**
+ * The command at the start of the message ("/goal", "/sop") is coloured, so the field shows a command is on and what
+ * follows is for it. Drawn with the CSS Custom Highlight API (`::highlight(rye-slash-command)` in chat.css), which
+ * styles a range of the text without changing the field's DOM: the text stays plain text, so typing, the caret and
+ * the "/" menu work exactly as before. One `Highlight` for the page; each composer adds and removes its own range.
+ * Browsers without the API just don't colour it.
+ */
+const COMMAND_HIGHLIGHT = "rye-slash-command";
+let commandHighlight: Highlight | null = null;
+function commandRanges(): Highlight | null {
+  if (typeof Highlight === "undefined" || typeof CSS === "undefined" || !("highlights" in CSS)) return null;
+  if (!commandHighlight) {
+    commandHighlight = new Highlight();
+    CSS.highlights.set(COMMAND_HIGHLIGHT, commandHighlight);
+  }
+  return commandHighlight;
+}
+
+/** The range of "/name" at the very start of the field, when `name` is one of `names` and a space or nothing follows. */
+function leadingCommandRange(root: HTMLElement, names: ReadonlySet<string>): Range | null {
+  if (names.size === 0) return null;
+  const first = document.createTreeWalker(root, NodeFilter.SHOW_TEXT).nextNode() as Text | null;
+  if (!first) return null;
+  // Only when that text is where the message starts (no pill or line before it).
+  const lead = document.createRange();
+  lead.setStart(root, 0);
+  lead.setEnd(first, 0);
+  if (lead.toString() !== "" || lead.cloneContents().querySelector("[data-mention-slug], br")) return null;
+  const name = /^\/([a-z]+)(?=[\s ]|$)/.exec(first.textContent ?? "")?.[1];
+  if (!name || !names.has(name)) return null;
+  const range = document.createRange();
+  range.setStart(first, 0);
+  range.setEnd(first, name.length + 1);
+  return range;
 }
 
 /** Serialize contentEditable DOM back to plain text with @slug tokens. */
@@ -116,13 +160,43 @@ function isMentionPill(node: Node | null): node is HTMLElement {
 }
 
 interface ActiveQuery {
+  /** What is being typed at the caret: an agent's tag ("@mar"), a task ("#", "#invoice", "T-1") or a command ("/go"). */
+  kind: "agent" | "task" | "slash";
   textNode: Text;
   atOffset: number;
   endOffset: number;
+  /** The tag's letters so far, or what narrows the tasks so far (a number, or words of a title), or after "/". */
   query: string;
+  /** For a command: which stage of it (choosing one, choosing from its list, typing what goes after it). */
+  slash?: TypedSlash;
 }
 
-function getActiveQueryAtCaret(root: HTMLElement): ActiveQuery | null {
+/** Each command's icon in the "/" menu (the + menu's, the sidebar's and Quick chat's, where they have one). */
+const SLASH_ICONS: Record<string, LucideIcon> = {
+  goal: Target, sop: BookOpen, task: Kanban, tool: Wrench, agent: AtSign, file: Paperclip,
+  voice: AudioLines, quick: Zap, new: SquarePen, search: Search,
+};
+
+/** A "/sop" or "/tool" list's words. */
+const LIST_WORDS = {
+  sop: { loading: "Loading SOPs…", none: "No SOPs yet. Create one from the SOPs page.", noMatch: "No SOP matches" },
+  tool: { loading: "Loading tools…", none: "No tools available.", noMatch: "No tool matches" },
+  task: { loading: "Loading tasks…", none: "No open tasks. Add one on the Tasks page.", noMatch: "No task matches" },
+  agent: { loading: "Loading agents…", none: "No agents yet. Create one from the Agents page.", noMatch: "No agent matches" },
+};
+
+/** The message's text from its start to the caret, as it will be sent (line breaks included). */
+function textBeforeCaret(root: HTMLElement, range: Range): string {
+  const upTo = document.createRange();
+  upTo.selectNodeContents(root);
+  upTo.setEnd(range.startContainer, range.startOffset);
+  const box = document.createElement("div");
+  box.appendChild(upTo.cloneContents());
+  return serializeEditor(box);
+}
+
+/** The tag, (with `tasks`) the task or (with `commands`) the "/" command being typed at the caret. */
+function getActiveQueryAtCaret(root: HTMLElement, tasks: boolean, commands: SlashCommand[] | null): ActiveQuery | null {
   const sel = window.getSelection();
   if (!sel || sel.rangeCount === 0 || !sel.isCollapsed) return null;
   const range = sel.getRangeAt(0);
@@ -131,10 +205,24 @@ function getActiveQueryAtCaret(root: HTMLElement): ActiveQuery | null {
 
   const textNode = range.startContainer as Text;
   const before = (textNode.textContent ?? "").slice(0, range.startOffset).replace(/\u00A0/g, " ");
+  // A command: only at the very start of the message (cheap to rule out: the field's text starts with "/").
+  if (commands && (root.textContent ?? "").startsWith("/")) {
+    const typed = typedSlash(textBeforeCaret(root, range).replace(/\u00A0/g, " "), commands);
+    if (typed && typed.length <= before.length) {
+      return { kind: "slash", textNode, atOffset: range.startOffset - typed.length, endOffset: range.startOffset, query: typed.query, slash: typed };
+    }
+  }
   const m = before.match(ACTIVE_QUERY_RE);
-  if (!m) return null;
-  const atOffset = range.startOffset - m[1].length - 1;
-  return { textNode, atOffset, endOffset: range.startOffset, query: m[1] };
+  if (m) {
+    const atOffset = range.startOffset - m[1].length - 1;
+    return { kind: "agent", textNode, atOffset, endOffset: range.startOffset, query: m[1] };
+  }
+  // A task: "#…" or "T-…". Read from the whole message so far (what is code depends on earlier lines), and
+  // only when this stretch of text could hold one; it must lie in this text node to be replaced.
+  if (!tasks || !/#|[Tt]-\d*$/.test(before)) return null;
+  const typed = typedTaskRef(textBeforeCaret(root, range));
+  if (!typed || typed.length > before.length) return null;
+  return { kind: "task", textNode, atOffset: range.startOffset - typed.length, endOffset: range.startOffset, query: typed.query };
 }
 
 function placeCaretAfter(node: Node) {
@@ -231,6 +319,15 @@ function insertHtmlUndoable(html: string): boolean {
   }
 }
 
+/** Replace the selection with plain text as one undoable edit; false if the browser refused. */
+function insertTextUndoable(text: string): boolean {
+  try {
+    return document.execCommand("insertText", false, text);
+  } catch {
+    return false;
+  }
+}
+
 /** Insert a line break at the caret as one undoable edit; false if the browser refused. */
 function insertLineBreakUndoable(): boolean {
   try {
@@ -253,7 +350,32 @@ interface Props {
   className?: string;
   /** Files pasted into the field (a screenshot, files copied in Finder). Without it, pasting files does nothing. */
   onPasteFiles?: (files: File[]) => void;
+  /**
+   * Where the message can be pointed at a task: typing "#" at the start of a word lists the open tasks at once,
+   * and what follows narrows them by number ("#12", "#T-12") or by words of a title ("#invoice"); typing "T-"
+   * (or "T-1…") does the same by number. Choosing one writes its number ("T-12") in the text and hands the task
+   * over, to be added to the message as a chip. Escape, or a space when nothing matches, leaves the "#" as the
+   * text it is. A "#" followed by a space (a Markdown heading) or inside code never suggests anything. Without
+   * this, "#" and "T-" are just text.
+   */
+  onTaskRef?: (ref: TaskContextRef) => void;
+  /**
+   * The "/" menu (`utils/slashCommands.ts`): "/" at the start of the message lists `commands`, narrowed as more is
+   * typed. A list command ("/sop deploy") hands what is picked to `onRef`; an action command ("/file") calls
+   * `onAction`; a sent command ("/goal") is written out for its arguments. Without it, "/" is just text.
+   */
+  slash?: {
+    commands: SlashCommand[];
+    onRef: (ref: ContextRef) => void;
+    onAction: (action: SlashAction) => void;
+  };
 }
+
+/** One row of the "/" menu's list stage: something to pick after "/sop", "/tool", "/task" or "/agent". */
+type SlashPick =
+  | { type: "ref"; option: RefOption }
+  | { type: "task"; task: Task }
+  | { type: "agent"; agent: AgentRecord };
 
 export default function MentionComposer({
   value,
@@ -265,6 +387,8 @@ export default function MentionComposer({
   onCancel,
   className = "chat-input",
   onPasteFiles,
+  onTaskRef,
+  slash,
 }: Props) {
   const { agents, agentBySlug } = useAgents();
   const editorRef = useRef<HTMLDivElement>(null);
@@ -276,7 +400,7 @@ export default function MentionComposer({
   const [dismissed, setDismissed] = useState(false);
 
   const matches =
-    !dismissed && activeQuery && agents && agents.length > 0
+    !dismissed && activeQuery?.kind === "agent" && agents && agents.length > 0
       ? agents
           .filter((a) => {
             const q = activeQuery.query.toLowerCase();
@@ -285,10 +409,84 @@ export default function MentionComposer({
           .slice(0, 6)
       : [];
 
+  // The "/" menu: which stage, if any, is being typed.
+  const typed = activeQuery?.kind === "slash" ? activeQuery.slash ?? null : null;
+  const listing = typed?.stage === "list" ? typed.command.lists ?? null : null;
+
+  // Tasks, from the tab's list: asked for the first time a "#", "T-" or "/task" is typed, never before.
+  const typingTask = Boolean(onTaskRef) && activeQuery?.kind === "task";
+  const taskList = useTasksWhen(typingTask || listing === "task");
+  /**
+   * The "#", "T-" or "/" the user turned down, by where it starts: Escape, or (a task) a space typed when nothing
+   * matched. It stays plain text however the words after it go on, until the caret leaves it. (`dismissed` alone
+   * would not do: it is forgotten at the next keystroke, which suits a tag but would make "#1 priority" pop up again.)
+   */
+  const declinedTask = useRef<{ node: Text; offset: number } | null>(null);
+  const declined = Boolean(activeQuery && declinedTask.current?.node === activeQuery.textNode && declinedTask.current.offset === activeQuery.atOffset);
+  const taskMatches: Task[] = typingTask && !dismissed && !declined && activeQuery
+    ? suggestTasks(taskList.tasks, activeQuery.query, Date.now(), taskList.timeZone)
+    : [];
+  const nothingAfterSpace = typingTask && !declined && taskList.loaded && taskMatches.length === 0 && Boolean(activeQuery && /\s/.test(activeQuery.query));
+  useEffect(() => {
+    if (nothingAfterSpace && activeQuery) declinedTask.current = { node: activeQuery.textNode, offset: activeQuery.atOffset };
+  }, [nothingAfterSpace, activeQuery]);
+
+  const slashOpen = Boolean(slash && typed && !dismissed && !declined);
+  /** Stage one: the commands matching what follows the "/". */
+  const commandMatches = slashOpen && typed?.stage === "command" ? matchSlashCommands(slash!.commands, typed.query) : [];
+  /** Stage two: what "/sop", "/tool", "/task" or "/agent" lists, narrowed by what follows it (at most 8). */
+  const refList = useRefOptions(slashOpen && (listing === "sop" || listing === "tool") ? listing : null);
+  const [recentRefs, setRecentRefs] = useState<string[]>([]);
+  useEffect(() => {
+    if (listing === "sop" || listing === "tool") setRecentRefs(readRecentRefs(listing));
+  }, [listing]);
+  const slashPicks = useMemo((): SlashPick[] | null => {
+    if (!slashOpen || !typed || typed.stage !== "list") return null;
+    const q = typed.query;
+    if (listing === "task") return taskList.loaded ? suggestTasks(taskList.tasks, q, Date.now(), taskList.timeZone).map((task) => ({ type: "task", task })) : null;
+    if (listing === "agent") {
+      if (!agents) return null;
+      const lq = q.trim().toLowerCase();
+      return agents.filter((a) => a.slug.toLowerCase().includes(lq) || a.name.toLowerCase().includes(lq)).slice(0, 8).map((agent) => ({ type: "agent", agent }));
+    }
+    if (!refList.options) return null;
+    return filterRefOptions(refList.options, q, recentRefs, refKey).slice(0, 8).map((option) => ({ type: "ref", option }));
+  }, [slashOpen, typed, listing, taskList, agents, refList.options, recentRefs]);
+
+  /** How many suggestions can be chosen right now (only one list shows at a time). */
+  const suggested = matches.length || taskMatches.length || commandMatches.length || (slashPicks?.length ?? 0);
+
   // Focus when requested (e.g. after streaming completes)
   useEffect(() => {
     if (autoFocusTrigger) editorRef.current?.focus();
   }, [autoFocusTrigger]);
+
+  /**
+   * Commands this composer offers that stay in the text while they're finished ("/goal …", "/sop …"): coloured at the
+   * start of the message (`leadingCommandRange`). Actions ("/new") run when chosen and leave no text, so never are.
+   */
+  const commandNames = useMemo(
+    () => new Set((slash?.commands ?? []).filter((c) => c.args || c.lists).map((c) => c.name)),
+    [slash?.commands],
+  );
+  const commandRangeRef = useRef<Range | null>(null);
+  const paintCommand = useCallback(() => {
+    const ranges = commandRanges();
+    const el = editorRef.current;
+    if (!ranges) return;
+    if (commandRangeRef.current) ranges.delete(commandRangeRef.current);
+    commandRangeRef.current = el ? leadingCommandRange(el, commandNames) : null;
+    if (commandRangeRef.current) ranges.add(commandRangeRef.current);
+  }, [commandNames]);
+  // Painted after every render (the field's text may have changed: typing, a draft restored, a send clearing it),
+  // and taken away when the composer goes.
+  useEffect(() => paintCommand());
+  useEffect(
+    () => () => {
+      if (commandRangeRef.current) commandRanges()?.delete(commandRangeRef.current);
+    },
+    [],
+  );
 
   // Hydrate DOM only on external value changes (send clear, chat switch, starter pick, queued edit)
   // or when the agent list finishes loading while a draft already contains @mentions.
@@ -362,13 +560,114 @@ export default function MentionComposer({
     onChange(next);
   }, [onChange]);
 
+  const withTasks = Boolean(onTaskRef);
+  const slashCommands = slash?.commands ?? null;
   const refreshQuery = useCallback(() => {
     const el = editorRef.current;
     if (!el) return;
-    const q = getActiveQueryAtCaret(el);
+    const q = getActiveQueryAtCaret(el, withTasks, slashCommands);
     setActiveQuery(q);
-    if (!q) setDismissed(false);
-  }, []);
+    if (!q) {
+      setDismissed(false);
+      declinedTask.current = null;
+    }
+  }, [withTasks, slashCommands]);
+
+  /**
+   * Replace what was typed for a command ("/go", "/sop dep") with `text` ("/goal ", or nothing), as one undoable
+   * edit, and put the caret after it.
+   */
+  const replaceTyped = useCallback(
+    (query: ActiveQuery, text: string) => {
+      const { textNode, atOffset, endOffset } = query;
+      const full = textNode.textContent ?? "";
+      const sel = window.getSelection();
+      if (!sel || !textNode.parentNode || endOffset > full.length) return;
+      const typed = document.createRange();
+      typed.setStart(textNode, atOffset);
+      typed.setEnd(textNode, endOffset);
+      sel.removeAllRanges();
+      sel.addRange(typed);
+      let done = false;
+      try {
+        done = text ? document.execCommand("insertText", false, text) : document.execCommand("delete");
+      } catch {
+        done = false;
+      }
+      if (!done) {
+        textNode.textContent = `${full.slice(0, atOffset)}${text}${full.slice(endOffset)}`;
+        const caret = document.createRange();
+        caret.setStart(textNode, atOffset + text.length);
+        caret.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(caret);
+      }
+      setMentionIndex(0);
+      setDismissed(false);
+      emitChange();
+      refreshQuery();
+    },
+    [emitChange, refreshQuery],
+  );
+
+  /** A command chosen from the "/" menu. */
+  const chooseCommand = useCallback(
+    (query: ActiveQuery, command: SlashCommand) => {
+      // A list or a sent command is written out (and coloured, `paintCommand`), ready for what follows it; an action
+      // is done, and leaves nothing.
+      if (command.lists || command.args) return replaceTyped(query, `/${command.name} `);
+      replaceTyped(query, "");
+      if (command.action) slash?.onAction(command.action);
+    },
+    [replaceTyped, slash],
+  );
+
+  /** Something picked from "/sop", "/tool", "/task" or "/agent": the typed command goes, the pick joins the message. */
+  const chooseSlashPick = useCallback(
+    (query: ActiveQuery, pick: SlashPick) => {
+      if (pick.type === "agent") return replaceWithPillRef.current(query.textNode, query.atOffset, query.endOffset, pick.agent);
+      replaceTyped(query, "");
+      if (pick.type === "task") return slash?.onRef(taskRef(pick.task));
+      if (pick.option.ref.type === "sop" || pick.option.ref.type === "tool") recordRecentRef(pick.option.ref.type, refKey(pick.option.ref));
+      slash?.onRef(pick.option.ref);
+    },
+    [replaceTyped, slash],
+  );
+
+  /**
+   * A task chosen from the suggestions: what was typed ("#", "#invoice", "t-1") becomes its number ("T-12", and a space
+   * unless one follows), so the sentence reads as written, and the task goes to the message as a chip.
+   */
+  const chooseTask = useCallback(
+    (query: ActiveQuery, task: Task) => {
+      const { textNode, atOffset, endOffset } = query;
+      const full = textNode.textContent ?? "";
+      if (!textNode.parentNode || endOffset > full.length) return;
+      const text = `${formatTaskRef(task)}${/^\s/.test(full.slice(endOffset)) ? "" : " "}`;
+      const sel = window.getSelection();
+      if (!sel) return;
+      // Undoably: select what was typed and replace it (see insertHtmlUndoable).
+      const typed = document.createRange();
+      typed.setStart(textNode, atOffset);
+      typed.setEnd(textNode, endOffset);
+      sel.removeAllRanges();
+      sel.addRange(typed);
+      if (!insertTextUndoable(text)) {
+        textNode.textContent = `${full.slice(0, atOffset)}${text}${full.slice(endOffset)}`;
+        const caret = document.createRange();
+        caret.setStart(textNode, atOffset + text.length);
+        caret.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(caret);
+      }
+      setActiveQuery(null);
+      setMentionIndex(0);
+      setDismissed(false);
+      emitChange();
+      onTaskRef?.(taskRef(task));
+    },
+    [emitChange, onTaskRef],
+  );
 
   /** Replace an @query range inside a text node with an atomic pill + trailing space. */
   const replaceWithPill = useCallback(
@@ -435,6 +734,9 @@ export default function MentionComposer({
     },
     [emitChange],
   );
+  /** For "/agent", chosen above (`chooseSlashPick`). */
+  const replaceWithPillRef = useRef(replaceWithPill);
+  replaceWithPillRef.current = replaceWithPill;
 
   /** Auto-upgrade a manually typed `@slug ` into an inline pill on space. */
   const tryAutoUpgradeTypedMention = useCallback(() => {
@@ -458,6 +760,7 @@ export default function MentionComposer({
   }, [agentBySlug, replaceWithPill]);
 
   function handleInput() {
+    paintCommand();
     if (tryAutoUpgradeTypedMention()) return;
     emitChange();
     setDismissed(false);
@@ -467,28 +770,38 @@ export default function MentionComposer({
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
     // Autocomplete navigation
-    if (matches.length > 0 && activeQuery) {
+    if (suggested > 0 && activeQuery) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
-        setMentionIndex((i) => (i + 1) % matches.length);
+        setMentionIndex((i) => (i + 1) % suggested);
         return;
       }
       if (e.key === "ArrowUp") {
         e.preventDefault();
-        setMentionIndex((i) => (i - 1 + matches.length) % matches.length);
+        setMentionIndex((i) => (i - 1 + suggested) % suggested);
         return;
       }
       if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey && !e.nativeEvent.isComposing) {
         e.preventDefault();
-        const picked = matches[mentionIndex % matches.length];
-        replaceWithPill(activeQuery.textNode, activeQuery.atOffset, activeQuery.endOffset, picked);
+        if (commandMatches.length > 0) chooseCommand(activeQuery, commandMatches[mentionIndex % commandMatches.length]);
+        else if (slashPicks && slashPicks.length > 0) chooseSlashPick(activeQuery, slashPicks[mentionIndex % slashPicks.length]);
+        else if (taskMatches.length > 0) chooseTask(activeQuery, taskMatches[mentionIndex % taskMatches.length]);
+        else replaceWithPill(activeQuery.textNode, activeQuery.atOffset, activeQuery.endOffset, matches[mentionIndex % matches.length]);
         return;
       }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setDismissed(true);
-        return;
-      }
+    }
+    if (activeQuery && (suggested > 0 || (slashOpen && typed?.stage === "list")) && e.key === "Escape") {
+      e.preventDefault();
+      // A task's "#" or a command's "/" stays turned down while more is typed after it; a tag's suggestions come back.
+      if (activeQuery.kind !== "agent") declinedTask.current = { node: activeQuery.textNode, offset: activeQuery.atOffset };
+      setDismissed(true);
+      return;
+    }
+    // "/sop xyz" with nothing to pick (still loading, or nothing matches) isn't a message: Enter waits. Escape
+    // closes the list, after which Enter sends the text as it is.
+    if (slashOpen && typed?.stage === "list" && e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      return;
     }
 
     // Stepping into and out of a tag with the arrows (see focusPill).
@@ -614,8 +927,127 @@ export default function MentionComposer({
     refreshQuery();
   }
 
+  // The highlighted row of a long list stays in view as the arrows move it.
+  const slashListRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    slashListRef.current?.querySelector<HTMLElement>(".is-active")?.scrollIntoView({ block: "nearest" });
+  }, [mentionIndex]);
+
+  const listWords = listing ? LIST_WORDS[listing] : null;
+  /** The list stage's one line when there is nothing to pick: loading, failed, none at all or none matching. */
+  const listNote = !slashOpen || !typed || typed.stage !== "list" || !listWords
+    ? null
+    : slashPicks === null
+      ? (refList.error ?? (listing === "task" && taskList.failed ? "Couldn't load tasks." : listWords.loading))
+      : slashPicks.length === 0
+        ? (typed.query.trim() ? `${listWords.noMatch} “${typed.query.trim()}”` : listWords.none)
+        : null;
+
   return (
     <>
+      {/* A command chosen and being finished ("/goal …") shows nothing: the menu is only for choosing. */}
+      {slashOpen && activeQuery && typed && (typed.stage === "command" ? commandMatches.length > 0 : typed.stage === "list") && (
+        <div
+          ref={slashListRef}
+          className="mention-popover slash-menu"
+          role="listbox"
+          aria-label={typed.stage === "list" ? typed.command.title : "Commands"}
+        >
+          {typed.stage === "command" &&
+            commandMatches.map((command, i) => {
+              const Icon = SLASH_ICONS[command.name] ?? Search;
+              const active = i === mentionIndex % commandMatches.length;
+              return (
+                <button
+                  key={command.name}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  className={`mention-popover-item slash-item${active ? " is-active" : ""}`}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    chooseCommand(activeQuery, command);
+                  }}
+                >
+                  <Icon size={15} className="slash-item-icon" aria-hidden="true" />
+                  <span className="mention-popover-text">
+                    <span className="mention-popover-head">
+                      <span className="slash-item-name">/{command.name}</span>
+                      {command.args && <span className="slash-item-args">{command.args}</span>}
+                    </span>
+                    <span className="mention-popover-desc">{command.description}</span>
+                  </span>
+                  {command.key && <kbd className="slash-item-key" title={`Or type ${command.key}`}>{command.key}</kbd>}
+                </button>
+              );
+            })}
+
+          {typed.stage === "list" && (
+            <>
+              <div className="slash-menu-head" aria-hidden="true">
+                {(() => {
+                  const Icon = SLASH_ICONS[typed.command.name] ?? Search;
+                  return <Icon size={13} />;
+                })()}
+                <span>{typed.command.title}</span>
+              </div>
+              {listNote && <div className="slash-menu-note">{listNote}</div>}
+              {slashPicks?.map((pick, i) => {
+                const active = i === mentionIndex % slashPicks.length;
+                const select = (e: React.MouseEvent) => {
+                  e.preventDefault();
+                  chooseSlashPick(activeQuery, pick);
+                };
+                const common = {
+                  type: "button" as const,
+                  role: "option",
+                  "aria-selected": active,
+                  onMouseDown: select,
+                };
+                if (pick.type === "task") {
+                  const task = pick.task;
+                  return (
+                    <button key={task.id} {...common} className={`mention-popover-item mention-task${active ? " is-active" : ""}${isClosed(task) ? " is-done" : ""}`}>
+                      <span className="task-number">{formatTaskRef(task)}</span>
+                      <span className="mention-task-title">{task.title}</span>
+                      <span className="mention-task-status">{TASK_STATUS_LABELS[task.status]}</span>
+                    </button>
+                  );
+                }
+                if (pick.type === "agent") {
+                  const agent = pick.agent;
+                  return (
+                    <button key={agent.id} {...common} className={`mention-popover-item${active ? " is-active" : ""}`}>
+                      <AgentAvatar agent={agent} size="sm" hideTooltip />
+                      <span className="mention-popover-text">
+                        <span className="mention-popover-head">
+                          <span className="mention-popover-name">{agent.name}</span>
+                          <span className="mention-popover-slug">@{agent.slug}</span>
+                        </span>
+                        {agent.description && <span className="mention-popover-desc">{agent.description}</span>}
+                      </span>
+                    </button>
+                  );
+                }
+                const o = pick.option;
+                return (
+                  <button key={refKey(o.ref)} {...common} className={`mention-popover-item slash-item${active ? " is-active" : ""}`}>
+                    <span className="mention-popover-text">
+                      <span className="mention-popover-head">
+                        <span className="mention-popover-name slash-pick-label">{o.label}</span>
+                        {o.section && <span className="mention-popover-slug">{o.section}</span>}
+                      </span>
+                      {o.detail && <span className="mention-popover-desc">{o.detail}</span>}
+                    </span>
+                  </button>
+                );
+              })}
+            </>
+          )}
+
+        </div>
+      )}
+
       {matches.length > 0 && activeQuery && (
         <div
           role="listbox"
@@ -646,6 +1078,31 @@ export default function MentionComposer({
                     <div className="mention-popover-desc">{agent.description}</div>
                   )}
                 </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {taskMatches.length > 0 && activeQuery && (
+        <div role="listbox" aria-label="Point at a task" className="mention-popover mention-popover--tasks">
+          {taskMatches.map((task, i) => {
+            const active = i === mentionIndex % taskMatches.length;
+            return (
+              <button
+                key={task.id}
+                type="button"
+                role="option"
+                aria-selected={active}
+                className={`mention-popover-item mention-task${active ? " is-active" : ""}${isClosed(task) ? " is-done" : ""}`}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  chooseTask(activeQuery, task);
+                }}
+              >
+                <span className="task-number">{formatTaskRef(task)}</span>
+                <span className="mention-task-title">{task.title}</span>
+                <span className="mention-task-status">{TASK_STATUS_LABELS[task.status]}</span>
               </button>
             );
           })}

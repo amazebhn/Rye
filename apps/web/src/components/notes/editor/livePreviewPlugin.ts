@@ -7,10 +7,14 @@
  * - **Only the visible ranges are decorated**, so a long note costs what is on screen.
  * - **Hidden and replaced ranges are atomic** (`EditorView.atomicRanges`): the cursor steps over an
  *   invisible `**` in one keypress instead of stopping inside it.
- * - **Nothing changes under a pressed mouse button.** A click puts the cursor on a rendered line,
- *   which then turns raw and shifts its text; if that happened before the button came up, the few
- *   pixels a hand moves during a click would select the characters that slid under the pointer. The
- *   raw lines are those of the selection as it was when the button went down, until it comes up.
+ * - **Nothing reveals under a pressed mouse button.** A click puts the cursor in a rendered element,
+ *   whose marks then show and shift its text; if that happened before the button came up, the few
+ *   pixels a hand moves during a click would select the characters that slid under the pointer.
+ *   What is revealed is decided from the selection as it was when the button went down, until it
+ *   comes up.
+ * - **The cursor moving is cheap.** What reveals follows the cursor element by element, so every
+ *   move works the preview out again (for the visible lines only), but the decorations are replaced
+ *   only when the result differs: walking through plain text changes nothing.
  * - **A composing range is never redecorated.** While an IME composition is open the decorations
  *   are only moved along with the text, and rebuilt when it ends.
  * - **Line heights never depend on the cursor** (a rule of `livePreview.ts`), so moving through a
@@ -18,9 +22,9 @@
  */
 
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
-import { Facet, StateEffect, type Extension, type Range } from "@codemirror/state";
+import { Facet, StateEffect, type Extension, type Range, type Text } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
-import { CHECKBOX_COLS, livePreview, rawSpans, toggleTask, type Deco, type Span, type WidgetSpec } from "./livePreview";
+import { CHECKBOX_COLS, livePreview, toggleTask, type Deco, type Span, type WidgetSpec } from "./livePreview";
 
 /** Whether a wikilink's target exists, from the page's list of notes. Changing it redraws the links. */
 export const linkExistsFacet = Facet.define<(target: string) => boolean, ((target: string) => boolean) | null>({
@@ -142,7 +146,30 @@ function widgetFor(spec: WidgetSpec): WidgetType {
 
 const hidden = Decoration.replace({});
 
-function toRanges(decos: readonly Deco[]): { all: Range<Decoration>[]; atomic: Range<Decoration>[] } {
+/**
+ * Keeps what follows a hidden mark on the line of the word before it. CodeMirror draws a hidden
+ * range as an empty box with a zero-width image on each side, and a browser may wrap a line at an
+ * image: the full stop after "[a link](address)." or the comma after "**bold**," could end up alone
+ * at the start of the next line, which no reader would write. A `cm-md-glue` mark (`white-space:
+ * nowrap`, notes.css) covers the word before the mark, the mark, and the few characters after it
+ * up to the next space. It ends later than the element's own mark, so CodeMirror nests that one
+ * inside it and the whole stretch is one box. Long runs are left alone: they must be able to wrap.
+ */
+const glue = Decoration.mark({ class: "cm-md-glue" });
+const GLUE_WORD = 40;
+const GLUE_TAIL = 12;
+
+function glueRange(deco: { from: number; to: number }, doc: Text): Range<Decoration> | null {
+  const line = doc.lineAt(deco.from);
+  if (deco.to >= line.to) return null;
+  const tail = /^\S+/.exec(doc.sliceString(deco.to, Math.min(line.to, deco.to + GLUE_TAIL + 1)))?.[0];
+  if (!tail || tail.length > GLUE_TAIL) return null;
+  const head = /\S+$/.exec(doc.sliceString(Math.max(line.from, deco.from - GLUE_WORD - 1), deco.from))?.[0];
+  if (!head || head.length > GLUE_WORD) return null;
+  return glue.range(deco.from - head.length, deco.to + tail.length);
+}
+
+function toRanges(decos: readonly Deco[], doc: Text): { all: Range<Decoration>[]; atomic: Range<Decoration>[] } {
   const all: Range<Decoration>[] = [];
   const atomic: Range<Decoration>[] = [];
   for (const deco of decos) {
@@ -150,6 +177,8 @@ function toRanges(decos: readonly Deco[]): { all: Range<Decoration>[]; atomic: R
       const range = hidden.range(deco.from, deco.to);
       all.push(range);
       atomic.push(range);
+      const glued = glueRange(deco, doc);
+      if (glued) all.push(glued);
     } else if (deco.type === "widget") {
       const range = Decoration.replace({ widget: widgetFor(deco.widget) }).range(deco.from, deco.to);
       all.push(range);
@@ -167,9 +196,10 @@ function toRanges(decos: readonly Deco[]): { all: Range<Decoration>[]; atomic: R
 class LivePreview {
   decorations: DecorationSet = Decoration.none;
   atomic: DecorationSet = Decoration.none;
-  /** The selection the raw lines are taken from while a mouse button is down. */
+  /** The selection that decides what is revealed while a mouse button is down. */
   private held: { selections: Span[]; focused: boolean } | null = null;
-  private rawKey = "";
+  /** What the decorations in place were built from, to tell a move that changes nothing. */
+  private drawn = "";
   private composed = false;
   private readonly release: () => void;
   private readonly remeasure: () => void;
@@ -180,7 +210,7 @@ class LivePreview {
     this.release = () => {
       if (!this.held || this.destroyed) return;
       this.held = null;
-      // The button is up: the lines the selection ended on may now turn raw.
+      // The button is up: what the selection ended in may now show its marks.
       view.dispatch({ effects: refresh.of(null) });
     };
     this.remeasure = () => this.measure();
@@ -205,7 +235,7 @@ class LivePreview {
     }, 30);
   }
 
-  /** Called on mousedown in the editor: freeze the raw lines as they are now. */
+  /** Called on mousedown in the editor: what is revealed stays as it is now until the button is up. */
   hold() {
     const state = this.view.state;
     this.held = { selections: state.selection.ranges.map((range) => ({ from: range.from, to: range.to })), focused: this.view.hasFocus };
@@ -242,7 +272,8 @@ class LivePreview {
     return { selections: view.state.selection.ranges.map((range) => ({ from: range.from, to: range.to })), focused: view.hasFocus };
   }
 
-  private build(view: EditorView) {
+  /** `onlyIfDifferent`: the text and the view are as they were (the cursor moved), so the same result needs no redraw. */
+  private build(view: EditorView, onlyIfDifferent = false) {
     const state = view.state;
     const to = view.visibleRanges.length ? view.visibleRanges[view.visibleRanges.length - 1].to : 0;
     // The tree up to the end of what is on screen; a long note is parsed further in the background.
@@ -250,10 +281,12 @@ class LivePreview {
     const { selections, focused } = this.selections(view);
     const exists = state.facet(linkExistsFacet);
     const decos = livePreview(state.doc, tree, selections, { focused, viewport: view.visibleRanges, ...(exists ? { linkExists: exists } : {}) });
-    const { all, atomic } = toRanges(decos);
+    const drawn = JSON.stringify(decos);
+    if (onlyIfDifferent && drawn === this.drawn) return;
+    this.drawn = drawn;
+    const { all, atomic } = toRanges(decos, state.doc);
     this.decorations = Decoration.set(all, true);
     this.atomic = Decoration.set(atomic, true);
-    this.rawKey = rawSpans(state.doc, tree, selections, focused).map((span) => `${span.from}-${span.to}`).join(",");
   }
 
   update(update: ViewUpdate) {
@@ -285,13 +318,8 @@ class LivePreview {
       this.build(update.view);
       return;
     }
-    if (update.selectionSet || update.focusChanged) {
-      // The cursor moved: only a different set of raw lines is worth a rebuild.
-      const state = update.state;
-      const { selections, focused } = this.selections(update.view);
-      const key = rawSpans(state.doc, syntaxTree(state), selections, focused).map((span) => `${span.from}-${span.to}`).join(",");
-      if (key !== this.rawKey) this.build(update.view);
-    }
+    // The cursor moved, or focus came or went: what it touches may differ.
+    if (update.selectionSet || update.focusChanged) this.build(update.view, true);
   }
 }
 
@@ -311,7 +339,7 @@ const plugin = ViewPlugin.fromClass(LivePreview, {
 function followedLink(event: MouseEvent): LinkClick | null {
   const target = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-wikilink], [data-href]") : null;
   if (!target || event.button !== 0) return null;
-  // On a rendered line a click follows the link; on the line being edited it takes Cmd/Ctrl.
+  // A click follows a rendered link; one whose brackets are showing (the cursor is in it) takes Cmd/Ctrl.
   const live = target.classList.contains("cm-md-live");
   if (!live && !(event.metaKey || event.ctrlKey)) return null;
   if (event.shiftKey || event.altKey) return null;

@@ -7,7 +7,9 @@ import ModelSelect from "../shared/ModelSelect";
 import MentionComposer from "./MentionComposer";
 import { AgentMentionText } from "../agents/AgentHoverCard";
 import type { AgentRecord } from "../../utils/types";
-import type { ContextRef, PendingAttachment } from "../../utils/attachments";
+import { ATTACHMENT_ACCEPT, type ContextRef, type PendingAttachment } from "../../utils/attachments";
+import { slashCommandsFor, type SlashAction } from "../../utils/slashCommands";
+import { useAgents } from "../../contexts/AgentContext";
 import AttachMenu from "./AttachMenu";
 import AttachmentChips from "./AttachmentChips";
 import { IS_MAC } from "../../utils/shortcuts";
@@ -91,6 +93,12 @@ interface Props {
    * and Send keep working. `state` is null while voice mode's code loads.
    */
   voice?: { state: VoiceComposerState | null; onEnd: () => void };
+  /**
+   * The "/" menu (Rye's own chats; not a code session). It offers what this composer can do: /goal when `goal`,
+   * SOPs, tools and tasks where references can be added, agents when there are any, files, voice mode, and the
+   * app actions given here.
+   */
+  slash?: { goal?: boolean; newChat?: () => void; search?: () => void; quickChat?: () => void };
 }
 
 export default function MessageInput({
@@ -121,8 +129,11 @@ export default function MessageInput({
   onVoiceMode,
   voice,
   toolbarStatus,
+  slash,
 }: Props) {
   const [canVoice] = React.useState(voiceModeSupported);
+  const { agents } = useAgents();
+  const fileInput = React.useRef<HTMLInputElement>(null);
   const uploading = attachments.some((a) => a.status === "uploading");
   const ready = attachments.some((a) => a.status === "ready") || references.length > 0;
   // A message may be only files, but not while any of them is still uploading.
@@ -196,6 +207,43 @@ export default function MessageInput({
     onSend();
   };
 
+  // The "/" menu: only what this composer can do right now.
+  const hasAgents = Boolean(agents && agents.length > 0);
+  const slashCommands = React.useMemo(
+    () =>
+      slash
+        ? slashCommandsFor({
+            goal: slash.goal,
+            references: Boolean(onAddReference),
+            agents: hasAgents,
+            actions: {
+              file: Boolean(onAddFiles),
+              voice: voiceAvailable && !voice,
+              new: Boolean(slash.newChat),
+              search: Boolean(slash.search),
+              quick: Boolean(slash.quickChat),
+            },
+          })
+        : null,
+    [slash, onAddReference, hasAgents, onAddFiles, voiceAvailable, voice],
+  );
+  // The action handler reads the latest props through a ref, so the menu's setup stays the same object while typing.
+  const slashActRef = React.useRef<(action: SlashAction) => void>(() => {});
+  slashActRef.current = (action) => {
+    if (action === "file") fileInput.current?.click();
+    else if (action === "voice") startVoice();
+    else if (action === "new") slash?.newChat?.();
+    else if (action === "search") slash?.search?.();
+    else if (action === "quick") slash?.quickChat?.();
+  };
+  const slashSetup = React.useMemo(
+    () =>
+      slashCommands
+        ? { commands: slashCommands, onRef: (ref: ContextRef) => onAddReference?.(ref), onAction: (action: SlashAction) => slashActRef.current(action) }
+        : undefined,
+    [slashCommands, onAddReference],
+  );
+
   // Voice mode: the status, or the user's words as they speak, is the empty box's one line.
   const voicePlaceholder = voice ? (voice.state?.caption ?? "Starting the microphone…") : undefined;
   const placeholder = voicePlaceholder ?? placeholderOverride ??
@@ -267,7 +315,25 @@ export default function MessageInput({
             ariaLabel={promptPending === "question" ? "Answer Rye's question" : "Chat message"}
             autoFocusTrigger={!loading && !promptPending}
             onPasteFiles={onAddFiles}
+            // Where a message can carry references (not a code session's composer), "#" and "T-" suggest tasks.
+            onTaskRef={onAddReference}
+            slash={slashSetup}
           />
+          {slashSetup && onAddFiles && (
+            // "/file": the same file picker as the + menu's Upload files.
+            <input
+              ref={fileInput}
+              type="file"
+              multiple
+              accept={ATTACHMENT_ACCEPT}
+              hidden
+              onChange={(e) => {
+                const files = Array.from(e.target.files ?? []);
+                e.target.value = "";
+                if (files.length > 0) onAddFiles(files);
+              }}
+            />
+          )}
           <div className="input-box-actions">
             <div className="input-box-actions-left">
               {modelSlot ?? (!hideModelPicker && onModelChange && (

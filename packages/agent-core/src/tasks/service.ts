@@ -15,10 +15,12 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { TASK_STATUSES, dayKey, type Task, type TaskActivity, type TaskEvent, type TaskListResponse, type TaskParse, type TaskWhen } from "@rye/shared";
+import { ASSIGNEE_ME, ASSIGNEE_RYE, TASK_STATUSES, dayKey, formatTaskRef, type Task, type TaskActivity, type TaskEvent, type TaskLink, type TaskListResponse, type TaskParse, type TaskRun, type TaskRunNotice, type TaskWhen } from "@rye/shared";
+import type { BackgroundRuns } from "../chat/background.js";
 import { readUserProfile, userTimeZone } from "../profile/store.js";
 import { systemNotifier, type NativeNotifier } from "./notify.js";
 import { parseTaskLine, parseWhen } from "./parse.js";
+import { TaskRunError, TaskRuns } from "./runs.js";
 import { ReminderScheduler, type SchedulerOptions } from "./scheduler.js";
 import { TaskStore, type TaskFields, type TaskListFilter } from "./store.js";
 
@@ -49,6 +51,8 @@ const LinkSchema = z.object({
   type: z.enum(["url", "chat", "note", "result", "jira"]),
   ref: z.string().trim().min(1).max(2_000),
   title: z.string().transform(oneLine).pipe(z.string().max(200)).optional(),
+  // A chat link that is a run of the task (tasks/runs.ts sets it).
+  run: z.number().int().positive().optional(),
 });
 
 const FieldsSchema = z.object({
@@ -97,6 +101,38 @@ export interface TasksServiceOptions {
   notifier?: NativeNotifier | null;
   /** Passed to the scheduler (tests: `timers: null`, shorter graces). */
   scheduler?: Omit<SchedulerOptions, "now" | "notifier">;
+  /**
+   * The custom agents a task can be given to (their id, `@tag` and name), read on every call. With
+   * it, an assignee must be "me", "rye" or one of these; without it (tests) any id is taken.
+   */
+  agents?: () => TaskAgent[];
+  /** The user's clock (Settings → Profile), for times written out in words. */
+  timeFormat?: () => "auto" | "12h" | "24h";
+  /**
+   * What runs a task given to an agent (docs/design/tasks.md §4; tasks/runs.ts). Without it
+   * (tests of the store and reminders) an agent assignee only says whose the task is.
+   */
+  background?: BackgroundRuns;
+  /** The model a custom agent runs on, when it has its own. */
+  agentModel?: (agentId: string) => string | undefined;
+  /** What a task's link points at, read in for the agent that runs it. */
+  readLink?: (link: TaskLink) => string | null;
+}
+
+/** Who is behind a change, and whether it may start a run. */
+export interface ChangeOptions {
+  /**
+   * Whether giving the task to an agent starts it. The user's own changes do (the default for
+   * `actor: "user"`); an agent's don't unless the user asked for it in that chat (tools/tasks.ts).
+   */
+  start?: boolean;
+}
+
+/** A custom agent as tasks know it. */
+export interface TaskAgent {
+  id: string;
+  slug: string;
+  name: string;
 }
 
 export class TasksService {
@@ -105,6 +141,8 @@ export class TasksService {
   private readonly zone: () => string;
   private readonly listeners = new Set<(event: TaskEvent) => void>();
   readonly scheduler: ReminderScheduler;
+  /** The runs of tasks given to agents; null when nothing can run them (no `background`). */
+  readonly runs: TaskRuns | null;
 
   constructor(private readonly options: TasksServiceOptions) {
     this.now = options.now ?? Date.now;
@@ -113,6 +151,47 @@ export class TasksService {
       { store: () => this.store(), listeners: () => this.listeners.size, emit: (event) => this.emit(event) },
       { ...options.scheduler, now: this.now, notifier: options.notifier ?? null },
     );
+    this.runs = options.background
+      ? new TaskRuns(
+          {
+            store: () => this.store(),
+            applyFromRun: (id, patch, actor) => this.applyFromRun(id, patch, actor),
+            tasksChanged: (ids) => this.emit({ type: "changed", ids }),
+            chatsChanged: (chatId, running) => this.emit({ type: "chats", chatId, running }),
+            notice: (notice) => this.notice(notice),
+            // For a notice the user reads, the agent's name alone (the @tag is for telling a model who is who).
+            assigneeName: (assignee) => this.agents().find((a) => a.id === assignee)?.name ?? this.assigneeName(assignee),
+            now: this.now,
+          },
+          { background: options.background, agentModel: options.agentModel, readLink: options.readLink },
+        )
+      : null;
+  }
+
+  /** A change a run makes to its own task: validated, logged and announced, but never a reason to start or stop a run. */
+  private applyFromRun(id: number, patch: Record<string, unknown>, actor: string): Task | null {
+    const store = this.store();
+    if (!store?.get(id)) return null;
+    const result = store.update(id, validated(TaskPatchSchema, patch) as Partial<TaskFields>, actor, this.now());
+    if (result?.changed) this.changed([id]);
+    return result?.task ?? null;
+  }
+
+  /**
+   * Tells the user a run needs them or has finished: the open tabs when there are any (they decide
+   * about a desktop notification), else the operating system, as a reminder would be.
+   */
+  private notice(notice: TaskRunNotice): void {
+    if (this.listeners.size > 0) {
+      this.emit({ type: "run_notice", notice });
+      return;
+    }
+    const title = notice.kind === "waiting" ? `${notice.by} needs you` : notice.kind === "failed" ? `${notice.by} couldn't finish` : `${notice.by} finished`;
+    try {
+      void Promise.resolve(this.options.notifier?.({ title, body: `${notice.title}: ${notice.body}` })).catch(() => {});
+    } catch {
+      // The tab that opens next shows the task as it stands.
+    }
   }
 
   /** The store if a task was ever made, else null. Never creates the file. */
@@ -131,6 +210,9 @@ export class TasksService {
   /** At server start: picks up an existing database (and its overdue reminders). Creates nothing. */
   start(): void {
     this.store();
+    // Runs a restart cut off are closed as interrupted; nothing starts again by itself.
+    const cut = this.runs?.recover() ?? 0;
+    if (cut > 0) console.log(`[${new Date().toISOString()}] [tasks] ${cut} run(s) were cut off by a restart and are marked interrupted`);
   }
 
   close(): void {
@@ -195,6 +277,20 @@ export class TasksService {
     return task;
   }
 
+  /** The task a number names ("T-12", as people and agents write it). */
+  getByNumber(number: number): Task {
+    const task = this.store()?.byNumber(number);
+    if (!task) throw new TaskError(`There is no task ${formatTaskRef(number)}.`, 404, "not_found");
+    return task;
+  }
+
+  /** The same, or null: for a reference that may have been deleted since it was written. */
+  find(ref: { id: number } | { number: number }): Task | null {
+    const store = this.store();
+    if (!store) return null;
+    return "id" in ref ? store.get(ref.id) : store.byNumber(ref.number);
+  }
+
   activity(id: number): TaskActivity[] {
     this.get(id);
     return this.store()!.activity(id);
@@ -202,7 +298,53 @@ export class TasksService {
 
   /** How a quick-add line reads right now, in the user's zone. Stores nothing. */
   parse(line: string): TaskParse {
-    return parseTaskLine(line, { now: this.now(), timeZone: this.zone() });
+    return parseTaskLine(line, {
+      now: this.now(),
+      timeZone: this.zone(),
+      assignees: this.agents().map((agent) => ({ tag: agent.slug, id: agent.id })),
+    });
+  }
+
+  /** The custom agents a task can be given to. */
+  agents(): TaskAgent[] {
+    return this.options.agents?.() ?? [];
+  }
+
+  /** Who an assignee is, in words: "you", "Rye", "Marvin (@marvin)". */
+  assigneeName(assignee: string | null): string {
+    if (assignee === null) return "nobody";
+    if (assignee === ASSIGNEE_ME) return "you";
+    if (assignee === ASSIGNEE_RYE) return "Rye";
+    const agent = this.agents().find((a) => a.id === assignee);
+    return agent ? `${agent.name} (@${agent.slug})` : assignee;
+  }
+
+  /** Refuses an assignee that is nobody: not "me", not "rye", not an agent that exists. */
+  private checkAssignee(assignee: string | null | undefined): void {
+    if (assignee == null || assignee === ASSIGNEE_ME || assignee === ASSIGNEE_RYE || !this.options.agents) return;
+    if (!this.agents().some((a) => a.id === assignee)) throw new TaskError('There is no such agent to give it to. An assignee is "me", "rye" or an agent\'s id.');
+  }
+
+  /** The time zone the user's times are in. */
+  get timeZone(): string {
+    return this.zone();
+  }
+
+  /** The current time on the service's clock. */
+  get clock(): number {
+    return this.now();
+  }
+
+  /** A time in words, in the user's zone and clock: "Fri, Dec 11", "Fri, Dec 11, 3:00 PM" (the year when it isn't this one). */
+  describeWhen(at: number, allDay: boolean): string {
+    const timeZone = this.zone();
+    const format = this.options.timeFormat?.() ?? "auto";
+    const sameYear = dayKey(at, timeZone).slice(0, 4) === dayKey(this.now(), timeZone).slice(0, 4);
+    const date = new Date(at);
+    const day = date.toLocaleDateString("en-US", { timeZone, weekday: "short", month: "short", day: "numeric", ...(sameYear ? {} : { year: "numeric" }) });
+    if (allDay) return day;
+    // The two halves are joined here: left to the locale, the joiner ("at", a comma) varies with the runtime.
+    return `${day}, ${date.toLocaleTimeString("en-US", { timeZone, hour: "numeric", minute: "2-digit", ...(format === "auto" ? {} : { hour12: format === "12h" }) })}`;
   }
 
   /** A date or time typed into the due or remind field of an opened task; null when it isn't one. */
@@ -216,14 +358,14 @@ export class TasksService {
    * A new task from fields, from a quick-add line, or both. `actor` is who made it ("user", or an
    * agent's id), kept as `createdBy`.
    */
-  create(input: unknown, actor = "user"): Task {
+  create(input: unknown, actor = "user", options: ChangeOptions = {}): Task {
     const { line, ...given } = validated(TaskCreateSchema, input);
     const read = line !== undefined && line.trim() ? this.parse(line) : null;
     const fields = {
       title: given.title ?? read?.title ?? "",
       notes: given.notes ?? "",
       status: given.status ?? "open",
-      assignee: given.assignee ?? null,
+      assignee: given.assignee !== undefined ? given.assignee : read?.assignee ?? null,
       dueAt: given.dueAt !== undefined ? given.dueAt : read?.dueAt ?? null,
       dueAllDay: given.dueAllDay ?? (given.dueAt !== undefined ? false : read?.dueAllDay ?? false),
       remindAt: given.remindAt !== undefined ? given.remindAt : read?.remindAt ?? null,
@@ -233,12 +375,20 @@ export class TasksService {
     };
     if (!fields.title) throw new TaskError("A task needs a title.");
     if (fields.dueAt === null) fields.dueAllDay = false;
-    const task = this.open().insert(fields, actor, this.now());
+    this.checkAssignee(fields.assignee);
+    const store = this.open();
+    const task = store.insert(fields, actor, this.now());
     this.changed([task.id]);
-    return task;
+    // Given to an agent by the user: it starts now (tasks/runs.ts).
+    this.runs?.taskChanged(null, task, actor, options.start ?? actor === "user");
+    return store.get(task.id) ?? task;
   }
 
-  update(id: number, input: unknown, actor = "user"): Task {
+  /**
+   * Changes fields. `note` is words that go with the change in the activity log without being a
+   * field (an agent's outcome when it closes a task).
+   */
+  update(id: number, input: unknown, actor = "user", note: Record<string, string> = {}, options: ChangeOptions = {}): Task {
     const patch: Partial<TaskFields> = validated(TaskPatchSchema, input);
     const store = this.store();
     const before = store?.get(id);
@@ -246,15 +396,83 @@ export class TasksService {
     // A due time that is cleared, or set without saying it is a whole day, isn't one.
     if (patch.dueAt === null) patch.dueAllDay = false;
     else if (patch.dueAt !== undefined && patch.dueAllDay === undefined) patch.dueAllDay = false;
-    const result = store.update(id, patch, actor, this.now());
+    if (patch.assignee !== before.assignee) this.checkAssignee(patch.assignee);
+    const result = store.update(id, patch, actor, this.now(), note);
     if (!result) throw new TaskError("There is no such task.", 404, "not_found");
-    if (result.changed) this.changed([id]);
-    return result.task;
+    if (!result.changed) return result.task;
+    this.changed([id]);
+    // A new assignee stops the old one's run and, when the user is behind it, starts the new one's;
+    // closing the task stops its run (unless it is the run itself closing it).
+    this.runs?.taskChanged(before, result.task, actor, options.start ?? actor === "user");
+    return store.get(id) ?? result.task;
+  }
+
+  // ── Runs (tasks/runs.ts) ──────────────────────────────────────────────────
+
+  private runner(): TaskRuns {
+    if (!this.runs) throw new TaskError("Tasks can't be run here.", 409, "unavailable");
+    return this.runs;
+  }
+
+  /** Run again: a fresh run of a task that has an agent on it. */
+  run(id: number): Task {
+    this.get(id);
+    try {
+      this.runner().runAgain(id);
+    } catch (err) {
+      if (err instanceof TaskRunError) throw new TaskError(err.message, err.status, err.code);
+      throw err;
+    }
+    return this.get(id);
+  }
+
+  /** Stops the task's run, wherever it stands. */
+  stop(id: number): Task {
+    this.get(id);
+    if (!this.runner().stop(id)) throw new TaskError("Nothing is running for this task.", 409, "not_running");
+    return this.get(id);
+  }
+
+  /** The task's runs, newest first. */
+  runsOf(id: number): TaskRun[] {
+    this.get(id);
+    return this.runs?.runs(id) ?? [];
+  }
+
+  /**
+   * Takes back one entry of a task's activity (docs/design/tasks.md §3: an agent's change to the
+   * user's task "can be undone with one click"): a change puts each field back to what it was, a
+   * creation deletes the task, a deletion restores it. The undo is itself logged, as `actor`'s.
+   * Only the fields the entry changed are touched, so later edits to other fields stay.
+   */
+  undo(id: number, entryId: number, actor = "user"): Task | null {
+    const store = this.store();
+    const entry = store?.activityEntry(id, entryId);
+    if (!store || !entry) throw new TaskError("There is no such change to undo.", 404, "not_found");
+    if (entry.action === "created") {
+      this.remove(id, actor);
+      return null;
+    }
+    if (entry.action === "deleted") return this.restore(id, actor);
+    if (entry.action === "restored" || entry.action === "reminded") throw new TaskError("That can't be undone.", 409, "not_undoable");
+    const patch: Record<string, unknown> = {};
+    for (const [field, change] of Object.entries(entry.changes as Record<string, { from: unknown; to: unknown }>)) {
+      if (field in FieldsSchema.shape) patch[field] = change.from;
+    }
+    if (Object.keys(patch).length === 0) throw new TaskError("That can't be undone.", 409, "not_undoable");
+    // A due day goes back with its "whole day" flag, which the log keeps beside it only when it changed.
+    if ("dueAt" in patch && !("dueAllDay" in patch)) patch.dueAllDay = store.get(id)?.dueAllDay ?? false;
+    // Putting back who a task was for stops a run that change started, and starts none: an undo isn't an assignment.
+    return this.update(id, patch, actor, {}, { start: false });
   }
 
   /** Deletes a task. It can be restored for a week, then it is gone. */
   remove(id: number, actor = "user"): void {
-    if (!this.store()?.remove(id, actor, this.now())) throw new TaskError("There is no such task.", 404, "not_found");
+    const store = this.store();
+    const task = store?.get(id);
+    if (!store || !task || !store.remove(id, actor, this.now())) throw new TaskError("There is no such task.", 404, "not_found");
+    // Whatever was running for it stops; the run's chat stays, like any chat.
+    this.runs?.taskRemoved(task);
     this.changed([id]);
   }
 
@@ -284,9 +502,17 @@ export function describeReminderTime(remindAt: number, now: number, timeZone: st
  * that come due with no tab open (unless `nativeNotifications` is off). Only server.ts calls this,
  * and it calls `start()` only when it is really serving (not when a test imports it).
  */
-export function createTasksService(dataDir: string, options: { nativeNotifications: boolean }): TasksService {
+export function createTasksService(
+  dataDir: string,
+  options: { nativeNotifications: boolean; agents?: () => TaskAgent[] } & Pick<TasksServiceOptions, "background" | "agentModel" | "readLink">,
+): TasksService {
   return new TasksService({
     dbPath: join(dataDir, "tasks.db"),
+    agents: options.agents,
+    background: options.background,
+    agentModel: options.agentModel,
+    readLink: options.readLink,
+    timeFormat: () => readUserProfile().timeFormat,
     timeZone: () => userTimeZone(readUserProfile()),
     schedule: true,
     notifier: options.nativeNotifications ? systemNotifier() : null,
