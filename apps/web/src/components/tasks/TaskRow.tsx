@@ -1,13 +1,14 @@
 import React from "react";
-import { Bell, CalendarDays, Link2, ListChecks } from "lucide-react";
+import { Bell, CalendarDays, Link2, ListChecks, MessageSquare } from "lucide-react";
 import { checklistProgress, dayKey, dayNumber, formatTaskRef, isClosed, type Task } from "@rye/shared";
 import { whenLabel } from "../../utils/tasksApi";
 import { AssigneeAvatar } from "./Assignee";
+import { PriorityMark } from "./Priority";
 import { RunChip } from "./TaskRun";
 
 /*
- * One task as a row: a checkbox, the title and small chips (when it is due, when it reminds, its checklist, links
- * and labels). The Tasks page's List, Home's Today strip and the quick-add preview all draw this, so a task looks
+ * One task as a row: a checkbox, the title and small chips (its priority when it has one, when it is due, when it
+ * reminds, its checklist, links, comments and labels). The Tasks page's List, Home's Today strip and the quick-add preview all draw this, so a task looks
  * the same wherever it is listed, and the preview is literally the row the line will become.
  */
 
@@ -53,26 +54,45 @@ export function TaskCheck({
 }
 
 /** The fields the chips are drawn from: a stored task, or a quick-add line as it was read. */
-export type ChipSource = Pick<Task, "dueAt" | "dueAllDay" | "remindAt" | "labels"> & Partial<Pick<Task, "status" | "remindedAt" | "remindLate" | "notes" | "links" | "assignee">>;
+export type ChipSource = Pick<Task, "dueAt" | "dueAllDay" | "remindAt" | "labels"> &
+  Partial<Pick<Task, "status" | "remindedAt" | "remindLate" | "notes" | "links" | "assignee" | "priority" | "comments">>;
 
-export function TaskChips({ task, now, timeZone, impliedDay, hideAssignee }: { task: ChipSource; now: number; timeZone: string; impliedDay?: string; hideAssignee?: boolean }) {
+export function TaskChips({
+  task,
+  now,
+  timeZone,
+  impliedDay,
+  hideAssignee,
+  hideChecklist,
+}: {
+  task: ChipSource;
+  now: number;
+  timeZone: string;
+  impliedDay?: string;
+  hideAssignee?: boolean;
+  /** The Board draws the checklist as a bar of its own. */
+  hideChecklist?: boolean;
+}) {
   // A time under a heading that already names its day ("Tomorrow") is just the time.
   const when = (at: number, allDay: boolean) => {
     const label = whenLabel(at, allDay, now, timeZone);
     return impliedDay && !allDay && label.startsWith(`${impliedDay} `) ? label.slice(impliedDay.length + 1) : label;
   };
   const closed = task.status !== undefined && isClosed({ status: task.status });
-  const progress = task.notes ? checklistProgress(task.notes) : null;
+  const progress = task.notes && !hideChecklist ? checklistProgress(task.notes) : null;
   // A run's chat is the task's history, shown as its run, not one of its links.
   const links = task.links?.filter((link) => link.run === undefined).length ?? 0;
+  const comments = task.comments ?? 0;
+  const priority = task.priority && task.priority !== "none" ? task.priority : undefined;
   // A day is late once it is over; a time, once it has passed.
   const dueLate = !closed && task.dueAt !== null && (task.dueAllDay ? dayNumber(dayKey(task.dueAt, timeZone)) < dayNumber(dayKey(now, timeZone)) : task.dueAt < now);
   const reminded = task.remindedAt != null;
   const remindLate = !closed && task.remindAt !== null && !reminded && task.remindAt < now;
   const assignee = hideAssignee ? null : task.assignee;
-  if (task.dueAt === null && task.remindAt === null && !progress && links === 0 && task.labels.length === 0 && !assignee) return null;
+  if (task.dueAt === null && task.remindAt === null && !progress && links === 0 && comments === 0 && !priority && task.labels.length === 0 && !assignee) return null;
   return (
     <span className="task-chips">
+      <PriorityMark priority={priority} />
       {assignee && <AssigneeAvatar assignee={assignee} />}
       {task.labels.map((label) => (
         <span key={label} className="skill-badge skill-badge--muted task-label">#{label}</span>
@@ -89,6 +109,13 @@ export function TaskChips({ task, now, timeZone, impliedDay, hideAssignee }: { t
           <Link2 size={12} aria-hidden="true" />
           <span className="mlc-sr-only">Links </span>
           {links}
+        </span>
+      )}
+      {comments > 0 && (
+        <span className="task-chip" title={`${comments} ${comments === 1 ? "comment" : "comments"}`}>
+          <MessageSquare size={12} aria-hidden="true" />
+          <span className="mlc-sr-only">Comments </span>
+          {comments}
         </span>
       )}
       {task.remindAt !== null && (

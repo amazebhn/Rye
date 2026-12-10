@@ -414,9 +414,6 @@ label.settings-task-text { cursor: pointer; }
 .usage-toolbar { display: flex; align-items: center; gap: 8px; }
 /* The charts fill the page's column (analytics.css centres them with auto margins, which would size them to their content). */
 .settings-section > .analytics-body { width: 100%; max-width: none; min-width: 0; margin: 0; }
-.usage-refresh { width: 30px; height: 30px; padding: 0; color: var(--main-fg-muted); }
-.usage-refresh:hover { background: var(--main-surface); color: var(--main-fg); }
-.usage-refresh:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
 /* Model pricing on the page: a summary card (count of prices, models without one) that opens PricingDialog. */
 .usage-pricing-summary-row { display: flex; align-items: center; gap: 12px; padding: 12px 14px 12px 16px; }
 .usage-pricing-summary-row + .usage-pricing-summary-row { border-top: 1px solid var(--main-border); }
@@ -969,6 +966,8 @@ a.settings-reset { text-decoration: none; }
 @media (max-width: 780px) {
   .settings-tiers { grid-template-columns: 1fr; }
   .settings-task { flex-direction: column; align-items: stretch; }
+  /* A switch is small enough to stay at the row's end, as in a phone's own settings, instead of a line of its own. */
+  .settings-task:has(> .settings-switch) { flex-direction: row; align-items: center; }
   .settings-task-control { align-items: flex-start; }
   .settings-decision-control .settings-select { width: 100%; }
   /* Privacy: a pattern's name, expression and remove button stay on one line; its fields stack to add one. */

@@ -15,7 +15,8 @@
  *     or to see another task queue behind it);
  *   - "keep going": stops at the tool-round limit; Continue closes it;
  *   - "fail": the model can't be reached;
- *   - "forget": answers without closing the task.
+ *   - "forget": answers without closing the task;
+ *   - "comment": leaves a progress comment on the task (`update_task_tool` with `comment`) before the rest.
  */
 
 import type { AgentEvent } from "../agent/loop.js";
@@ -138,6 +139,12 @@ export function fakeTaskAgent(stepMs = 700): AgentTurnsDeps["run"] {
       return;
     }
     yield { type: "iter_start" };
+    if (/\bcomment\b/.test(brief)) {
+      yield* call("update_task_tool", { id, comment: "Progress: read the task and checked the **first half**.\n- nothing unusual so far\n- the rest is next" }, agentId, sessionId);
+      if (stopped()) return;
+      yield usage(1);
+      yield { type: "iter_start" };
+    }
     if (/\bforget\b/.test(brief)) {
       yield* say("I looked into it and everything seems in order.");
       if (stopped()) return;

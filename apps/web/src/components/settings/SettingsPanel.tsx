@@ -117,6 +117,10 @@ type SaveStatus = "idle" | "saving" | "saved";
  * The pages of Settings, in the order listed in its side navigation. Each is a page of its own
  * because several of them (skills, MCP servers) grow long. To add one: an entry here and a branch
  * in `SettingsPage` below (a list or table page wraps itself in `settings-body settings-body--wide`).
+ *
+ * Related pages sit together: the models and what they search with; agents and the skills they load;
+ * every tool (Tools), then where extra tools come from (MCP servers) and what tools are given in PII
+ * mode (Privacy); then code sessions, what it all costs, and the placeholder.
  */
 const ALL_PAGES: { key: SettingsTab; name: string; icon: LucideIcon; soon?: boolean; bottom?: boolean }[] = [
   { key: "general", name: "General", icon: SlidersHorizontal },
@@ -124,8 +128,8 @@ const ALL_PAGES: { key: SettingsTab; name: string; icon: LucideIcon; soon?: bool
   { key: "search", name: "Search", icon: ScanSearch },
   { key: "agents", name: "Agents", icon: Bot },
   { key: "skills", name: "Skills", icon: Zap },
-  { key: "mcp", name: "MCP servers", icon: Plug },
   { key: "tools", name: "Tools", icon: Wrench },
+  { key: "mcp", name: "MCP servers", icon: Plug },
   { key: "privacy", name: "Privacy", icon: ShieldCheck },
   { key: "code", name: "Code", icon: SquareCode },
   { key: "usage", name: "Usage", icon: BarChart3 },
@@ -237,7 +241,7 @@ function SettingsPage({
     case "models":
       return <ModelsPage key={reloadKey} onStatus={onStatus} />;
     case "agents":
-      return <div className="settings-body"><AgentsSection /></div>;
+      return <div className="settings-body"><AgentsSections /></div>;
     case "skills":
       return <div className="settings-body settings-body--wide"><SkillPanel embedded /></div>;
     case "mcp":
@@ -276,27 +280,30 @@ function SettingsPage({
         <div className="settings-body"><ProfileSettings onStatus={onStatus} /></div>
       );
     case "advanced":
+      // What you hear and speak first (dictation is the input for both the mic and voice mode), the companion last.
       return (
         <div className="settings-body">
-          <CompanionSetting />
           <DictationSetting />
           <VoiceSetting />
+          <CompanionSetting />
         </div>
       );
     default:
+      // How it looks, then the sidebar and the folders that sort its chats, then what reaches you and the keys.
       return (
         <div className="settings-body">
           <section className="settings-section" aria-labelledby="settings-appearance-title">
             <div className="settings-section-head">
               <h3 className="settings-section-title" id="settings-appearance-title">Appearance</h3>
             </div>
-            <ThemeSetting />
-            <TableSetting />
+            <ThemeSetting>
+              <TableSetting />
+            </ThemeSetting>
           </section>
-          <NotificationsSetting />
-          <ShortcutsSetting />
           <SidebarSetting />
           <FoldersSection {...folderProps} />
+          <NotificationsSetting />
+          <ShortcutsSetting />
         </div>
       );
   }
@@ -634,19 +641,21 @@ const AGENT_CHATTINESS_OPTIONS: { key: AgentChattiness; label: string; hint: str
   { key: "high", label: "High", hint: "Up to 4 collaborative back-and-forth replies." },
 ];
 
-function AgentsSection() {
+/** Settings → Agents: routing between custom agents, then Rye's own subagents (two sections). */
+function AgentsSections() {
   const { settings, updateSettings } = useAgents();
   const activeHint =
     AGENT_CHATTINESS_OPTIONS.find((o) => o.key === settings.chattiness)?.hint ??
     "Controls how eagerly and how many times agents can reply to each other.";
 
   return (
+    <>
     <section className="settings-section" aria-labelledby="settings-agents-title">
       <div className="settings-section-head">
-        <h3 className="settings-section-title" id="settings-agents-title">Agents</h3>
+        <h3 className="settings-section-title" id="settings-agents-title">Routing between agents</h3>
         <p className="settings-section-desc">
-          Control how custom agents participate in generic chats. Explicit <code>@handle</code> mentions always work.
-          Automatic routing and agent-to-agent replies require the Decision model above to be enabled.
+          Control how custom agents take part in generic chats. Explicit <code>@handle</code> mentions always work.
+          Automatic routing and agent-to-agent replies need a decision model, set under Models → Decision model.
         </p>
       </div>
       <div className="settings-task-list">
@@ -709,8 +718,10 @@ function AgentsSection() {
           </div>
         )}
       </div>
+    </section>
 
-      {/* Subagents are Rye's own, not custom agents: separate model calls the agent in a chat can hand a job to. */}
+    {/* Subagents are Rye's own, not custom agents: separate model calls the agent in a chat can hand a job to. */}
+    <section className="settings-section" aria-labelledby="settings-subagents-title">
       <div className="settings-section-head">
         <h3 className="settings-section-title" id="settings-subagents-title">Subagents</h3>
         <p className="settings-section-desc">
@@ -755,6 +766,7 @@ function AgentsSection() {
         </div>
       </div>
     </section>
+    </>
   );
 }
 

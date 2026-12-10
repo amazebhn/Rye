@@ -15,7 +15,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { ASSIGNEE_ME, ASSIGNEE_RYE, TASK_STATUSES, dayKey, formatTaskRef, type Task, type TaskActivity, type TaskEvent, type TaskLink, type TaskListResponse, type TaskParse, type TaskRun, type TaskRunNotice, type TaskWhen } from "@rye/shared";
+import { ASSIGNEE_ME, ASSIGNEE_RYE, TASK_PRIORITIES, TASK_STATUSES, dayKey, formatTaskRef, type Task, type TaskActivity, type TaskComment, type TaskCommentPage, type TaskEvent, type TaskLink, type TaskListResponse, type TaskParse, type TaskRun, type TaskRunNotice, type TaskWhen } from "@rye/shared";
 import type { BackgroundRuns } from "../chat/background.js";
 import { readUserProfile, userTimeZone } from "../profile/store.js";
 import { systemNotifier, type NativeNotifier } from "./notify.js";
@@ -35,6 +35,7 @@ export const NOTES_MAX = 50_000;
 export const LABEL_MAX = 40;
 export const LABELS_MAX = 20;
 export const LINKS_MAX = 50;
+export const COMMENT_MAX = 20_000;
 /** The List keeps done tasks this long. */
 export const DONE_KEEP_MS = 30 * 24 * 3_600_000;
 
@@ -59,6 +60,7 @@ const FieldsSchema = z.object({
   title: z.string().transform(oneLine).pipe(z.string().min(1, "A task needs a title.").max(TITLE_MAX, `Keep the title to ${TITLE_MAX} characters or fewer.`)),
   notes: z.string().max(NOTES_MAX, "The notes are too long."),
   status: z.enum(TASK_STATUSES),
+  priority: z.enum(TASK_PRIORITIES, { errorMap: () => ({ message: 'priority is "none", "low", "medium", "high" or "urgent".' }) }),
   assignee: z.string().trim().min(1).max(100).nullable(),
   dueAt: Time,
   dueAllDay: z.boolean(),
@@ -296,6 +298,63 @@ export class TasksService {
     return this.store()!.activity(id);
   }
 
+  // ── Comments ──────────────────────────────────────────────────────────────
+
+  /** A page of a task's comments, oldest first (the latest `limit`, or those before the comment `before`). */
+  comments(id: number, options: { before?: number; limit?: number } = {}): TaskCommentPage {
+    this.get(id);
+    return this.store()!.comments(id, options);
+  }
+
+  /**
+   * Adds a comment as `actor` ("user", "rye" or an agent's id): how an agent reports on a task without
+   * rewriting the user's notes. Announced like any change, so open tabs read the thread again.
+   */
+  addComment(id: number, body: unknown, actor = "user"): TaskComment {
+    this.get(id);
+    const comment = this.store()!.addComment(id, actor, this.commentBody(body), this.now());
+    this.changed([id]);
+    return comment;
+  }
+
+  /** Changes a comment's text. Only its author can. */
+  editComment(id: number, commentId: number, body: unknown, actor = "user"): TaskComment {
+    const text = this.commentBody(body);
+    this.ownComment(id, commentId, actor, "edit");
+    const comment = this.store()!.editComment(id, commentId, text, this.now());
+    if (!comment) throw new TaskError("There is no such comment.", 404, "not_found");
+    this.changed([id]);
+    return comment;
+  }
+
+  /**
+   * Deletes a comment (kept out of sight until the task is purged). An agent can delete only its own; the user
+   * can delete any, since it is their list.
+   */
+  removeComment(id: number, commentId: number, actor = "user"): void {
+    if (actor !== "user") this.ownComment(id, commentId, actor, "delete");
+    else this.get(id);
+    if (!this.store()!.removeComment(id, commentId, this.now())) throw new TaskError("There is no such comment.", 404, "not_found");
+    this.changed([id]);
+  }
+
+  private ownComment(id: number, commentId: number, actor: string, what: "edit" | "delete"): TaskComment {
+    this.get(id);
+    const comment = this.store()!.comment(id, commentId);
+    if (!comment) throw new TaskError("There is no such comment.", 404, "not_found");
+    if (comment.author !== actor) throw new TaskError(`Only whoever wrote a comment can ${what} it.`, 409, "not_yours");
+    return comment;
+  }
+
+  private commentBody(body: unknown): string {
+    if (typeof body !== "string") throw new TaskError("A comment is text.");
+    // Trailing spaces and blank lines go; the text itself is kept as written.
+    const text = body.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").replace(/\s+$/, "").replace(/^\s*\n/, "");
+    if (!text.trim()) throw new TaskError("A comment needs some text.");
+    if (text.length > COMMENT_MAX) throw new TaskError(`Keep a comment to ${COMMENT_MAX.toLocaleString("en-US")} characters or fewer.`);
+    return text;
+  }
+
   /** How a quick-add line reads right now, in the user's zone. Stores nothing. */
   parse(line: string): TaskParse {
     return parseTaskLine(line, {
@@ -365,6 +424,7 @@ export class TasksService {
       title: given.title ?? read?.title ?? "",
       notes: given.notes ?? "",
       status: given.status ?? "open",
+      priority: given.priority ?? read?.priority ?? "none",
       assignee: given.assignee !== undefined ? given.assignee : read?.assignee ?? null,
       dueAt: given.dueAt !== undefined ? given.dueAt : read?.dueAt ?? null,
       dueAllDay: given.dueAllDay ?? (given.dueAt !== undefined ? false : read?.dueAllDay ?? false),

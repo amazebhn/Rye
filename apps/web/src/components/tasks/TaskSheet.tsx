@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Bell, CalendarDays, Check, ChevronLeft, ChevronRight, CircleDot, History, Link2, Tag, Trash2, UserRound, X } from "lucide-react";
-import { dayKey, formatTaskRef, isClosed, type Task, type TaskActivity, type TaskLink, type TaskStatus } from "@rye/shared";
+import { Bell, CalendarDays, Check, ChevronLeft, ChevronRight, Circle, CircleCheck, CircleDot, CircleSlash, Flag, History, Link2, Tag, Trash2, UserRound, X } from "lucide-react";
+import { dayKey, dayNumber, formatTaskRef, isClosed, type Task, type TaskActivity, type TaskLink, type TaskStatus } from "@rye/shared";
 import Collapse from "../shared/Collapse";
 import type { LiveMarkdownEditorHandle } from "../shared/LiveMarkdownEditor";
 import CodeMenu from "../code/CodeMenu";
@@ -9,13 +9,20 @@ import { notePagePath, openAppPath } from "../../utils/routes";
 import { useIsMobile } from "../../utils/viewport";
 import { clockLabel, dayLabel, parseTaskWhen, taskActivity, undoTaskActivity, updateTask, whenLabelFull, type TaskPatch } from "../../utils/tasksApi";
 import { AssigneePicker, assigneeName } from "./Assignee";
-import { TaskCheck } from "./TaskRow";
+import { PriorityPicker } from "./Priority";
+import TaskComments from "./TaskComments";
 import { RunsField } from "./TaskRun";
 
 /*
  * A task opened (docs/design/tasks.md §2.3): a small sheet at the right of the Tasks page, a full-screen sheet on
- * a phone. It edits the title, where the task stands and who it is for, when it is due and when it reminds, its
- * labels and its notes, and shows its links and its activity (where an agent's change can be undone).
+ * a phone. It reads, top to bottom: the title; one compact block of property rows (Status, Assignee, Priority,
+ * Due with how far it is, Remind, Labels, Links), each a label column and a value edited in place; the notes; the
+ * runs; the comments (TaskComments.tsx); the activity (where an agent's change can be undone).
+ *
+ * - **No checkbox in the head** (the user: "the editor doesn't need a check box on top"): Status is the first row
+ *   and says and changes where the task stands. The head is the task's number (a click copies it), delete, close.
+ * - **Nothing moves when a value changes**: every row is one height, a choice is a quiet button of fixed height,
+ *   and the deadline's distance ("in 3 days", "2 days late") sits in room its field keeps free.
  *
  * - **The notes are the Notes page's editor** (`LiveMarkdownEditor`, loaded when a task is first opened): Markdown
  *   drawn as it is typed, a `- [ ]` step a box to tick in place, which is why there is no separate checklist. The
@@ -47,12 +54,27 @@ function fullWhen(at: number, allDay: boolean, now: number, timeZone: string): s
   return allDay ? day : `${day} · ${clockLabel(at, timeZone)}`;
 }
 
+/**
+ * How far a deadline is, beside its date: "in 3 days", "in 2 weeks", "2 days late", "late" (a time earlier today).
+ * Nothing for today and tomorrow, which the date already says, and nothing for an open day still to come.
+ */
+export function dueDistance(at: number, allDay: boolean, now: number, timeZone: string): { text: string; late: boolean } | null {
+  const days = dayNumber(dayKey(at, timeZone)) - dayNumber(dayKey(now, timeZone));
+  if (days < 0) return { text: `${-days} ${days === -1 ? "day" : "days"} late`, late: true };
+  if (days === 0) return !allDay && at < now ? { text: "late", late: true } : null;
+  if (days === 1) return null;
+  if (days < 14) return { text: `in ${days} days`, late: false };
+  if (days < 60) return { text: `in ${Math.round(days / 7)} weeks`, late: false };
+  return { text: `in ${Math.round(days / 30)} months`, late: false };
+}
+
 function WhenField({
   field,
   label,
   icon: Icon,
   at,
   allDay,
+  relative = null,
   note,
   now,
   timeZone,
@@ -63,6 +85,8 @@ function WhenField({
   icon: typeof Bell;
   at: number | null;
   allDay: boolean;
+  /** How far it is, said quietly at the field's right end ("in 3 days", "2 days late"). */
+  relative?: { text: string; late: boolean } | null;
   /** A muted line under the field (when the reminder went out). */
   note?: string;
   now: number;
@@ -117,7 +141,7 @@ function WhenField({
         <Icon size={13} aria-hidden="true" />
         {label}
       </label>
-      <div className={`task-when${editing ? " is-editing" : ""}`}>
+      <div className={`task-when${editing ? " is-editing" : ""}${relative ? " has-relative" : ""}`}>
         <input
           ref={inputRef}
           id={id}
@@ -153,6 +177,8 @@ function WhenField({
             }
           }}
         />
+        {/* Over the input's right end, in room the input keeps free for it (`has-relative`), so nothing moves. */}
+        {relative && !editing && <span className={`task-when-relative${relative.late ? " is-late" : ""}`}>{relative.text}</span>}
         {at !== null && !editing && (
           <button type="button" className="task-field-clear" onClick={() => onChange(null, false)} aria-label={`Clear ${label.toLowerCase()}`} title="Clear">
             <X size={13} aria-hidden="true" />
@@ -265,7 +291,7 @@ function Links({ links: all }: { links: TaskLink[] }) {
   );
 }
 
-const FIELD_NAMES: Record<string, string> = { title: "the title", notes: "the notes", dueAt: "the due date", dueAllDay: "the due date", remindAt: "the reminder", labels: "the labels", links: "the links", status: "the status", assignee: "the assignee", position: "the order" };
+const FIELD_NAMES: Record<string, string> = { title: "the title", notes: "the notes", priority: "the priority", dueAt: "the due date", dueAllDay: "the due date", remindAt: "the reminder", labels: "the labels", links: "the links", status: "the status", assignee: "the assignee", position: "the order" };
 
 function activityLine(entry: TaskActivity, who: string): string {
   switch (entry.action) {
@@ -348,11 +374,30 @@ const STATUS_CHOICES: Array<{ value: TaskStatus; label: string }> = [
   { value: "cancelled", label: "Cancelled" },
 ];
 
+/** A status's small mark: an open ring, a ring with a dot while it is under way, the amber dot when it waits for you. */
+function StatusIcon({ status }: { status: TaskStatus }) {
+  if (status === "waiting") return <span className="task-status-icon"><span className="task-run-dot" /></span>;
+  const Icon = status === "doing" ? CircleDot : status === "done" ? CircleCheck : status === "cancelled" ? CircleSlash : Circle;
+  return <Icon size={14} className={`task-status-icon is-${status}`} aria-hidden="true" />;
+}
+
 /** The opened task's "Status" field: the Board's columns (and Cancelled), as the app's menu. */
 function StatusPicker({ status, onChange }: { status: TaskStatus; onChange: (status: TaskStatus) => void }) {
   const current = STATUS_CHOICES.find((s) => s.value === status)?.label ?? status;
   return (
-    <CodeMenu label={`Status: ${current}`} title="Where it stands" align="left" triggerClassName="task-field-button" menuClassName="task-assignee-menu" trigger={<span>{current}</span>}>
+    <CodeMenu
+      label={`Status: ${current}`}
+      title="Where it stands"
+      align="left"
+      triggerClassName="task-field-button"
+      menuClassName="task-assignee-menu"
+      trigger={
+        <>
+          <StatusIcon status={status} />
+          <span>{current}</span>
+        </>
+      }
+    >
       {(close) => (
         <>
           <p className="code-menu-heading">Status</p>
@@ -368,7 +413,10 @@ function StatusPicker({ status, onChange }: { status: TaskStatus; onChange: (sta
                 if (choice.value !== status) onChange(choice.value);
               }}
             >
-              <span>{choice.label}</span>
+              <span className="task-priority-option">
+                <StatusIcon status={choice.value} />
+                <span>{choice.label}</span>
+              </span>
               {choice.value === status && <Check size={15} aria-hidden="true" />}
             </button>
           ))}
@@ -533,8 +581,7 @@ export default function TaskSheet({ task, now, timeZone, onClose, onDelete }: Pr
             <ChevronLeft size={18} aria-hidden="true" />
           </button>
         )}
-        <TaskCheck checked={closed} onChange={(next) => save({ status: next ? "done" : "open" })} label={closed ? "Reopen this task" : "Mark this task done"} />
-        <span className="task-sheet-state">{task.status === "cancelled" ? "Cancelled" : closed ? "Done" : "Open"}</span>
+        {/* No box to tick up here: Status, the first field, says and changes where it stands. */}
         <TaskNumberCopy task={task} />
         <span className="task-sheet-spacer" />
         {error && <span className="task-sheet-error" role="alert" title={error}>Couldn't save</span>}
@@ -585,12 +632,20 @@ export default function TaskSheet({ task, now, timeZone, onClose, onDelete }: Pr
             </span>
             <AssigneePicker assignee={task.assignee} onChange={(assignee) => save({ assignee })} />
           </div>
+          <div className="task-field">
+            <span className="task-field-label">
+              <Flag size={13} aria-hidden="true" />
+              Priority
+            </span>
+            <PriorityPicker priority={task.priority ?? "none"} onChange={(priority) => save({ priority })} />
+          </div>
           <WhenField
             field="due"
             label="Due"
             icon={CalendarDays}
             at={task.dueAt}
             allDay={task.dueAllDay}
+            relative={closed || task.dueAt === null ? null : dueDistance(task.dueAt, task.dueAllDay, now, timeZone)}
             now={now}
             timeZone={timeZone}
             onChange={(at, allDay) => save({ dueAt: at, dueAllDay: allDay })}
@@ -609,7 +664,6 @@ export default function TaskSheet({ task, now, timeZone, onClose, onDelete }: Pr
           <LabelsField labels={task.labels} onChange={(labels) => save({ labels })} />
           <Links links={task.links} />
         </div>
-        <RunsField task={task} now={now} timeZone={timeZone} />
         {/* The Notes page's editor: a "- [ ] step" is a box to tick right here, so the checklist needs no list of
             its own above the notes. Until its chunk arrives the notes show as plain text in the same box. */}
         <div className="task-sheet-notes">
@@ -624,6 +678,8 @@ export default function TaskSheet({ task, now, timeZone, onClose, onDelete }: Pr
             />
           </React.Suspense>
         </div>
+        <RunsField task={task} now={now} timeZone={timeZone} />
+        <TaskComments task={task} now={now} timeZone={timeZone} />
         <Activity task={task} now={now} timeZone={timeZone} />
       </div>
     </aside>

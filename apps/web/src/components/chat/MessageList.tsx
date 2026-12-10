@@ -28,13 +28,14 @@ import AgentAvatar from "../agents/AgentAvatar";
 import AgentHoverCard, { AgentMentionPill, AgentMentionText } from "../agents/AgentHoverCard";
 import { StepContext } from "./stepContext";
 import { sentCommandSpan } from "../../utils/slashCommands";
-import MentionComposer from "./MentionComposer";
 import AttachmentChips from "./AttachmentChips";
 import SelectionActions, { clipRangeTo, type SelectionAction } from "../shared/SelectionActions";
 import { ListPlus } from "lucide-react";
 import { addAsTask, AddAsTaskButton, TaskSourceContext } from "../tasks/addAsTask";
-import { remarkTaskRefs, TASK_REF_ATTR, TaskRefPill } from "../tasks/TaskRefPill";
-import type { QuoteSource } from "../../utils/attachments";
+import { remarkTaskRefs, TASK_REF_ATTR } from "../tasks/TaskRefPill";
+import type { AttachmentRef, ContextRef, QuoteSource } from "../../utils/attachments";
+import MessageEditor from "./MessageEditor";
+import { LINK_KIND_ATTR, LINK_TARGET_ATTR, RefPill, RefText, remarkContextLinks, ReplyTaskRef } from "./RefPill";
 import { addContextToChat, quoteRef } from "../../utils/contextRefs";
 import { useAgents } from "../../contexts/AgentContext";
 import {
@@ -69,13 +70,15 @@ const NEAR_TOP_PX = 600;
  */
 function UserMessageText({ text }: { text: string }) {
   const inCode = React.useContext(StepContext) !== null;
-  const span = inCode ? null : sentCommandSpan(text);
-  if (!span) return <AgentMentionText text={text} />;
+  // A code session's engine reads the text as written, so its messages show it that way.
+  if (inCode) return <AgentMentionText text={text} />;
+  const span = sentCommandSpan(text);
+  if (!span) return <RefText text={text} />;
   return (
     <>
       {text.slice(0, span.start)}
       <span className="user-command">{text.slice(span.start, span.end)}</span>
-      <AgentMentionText text={text.slice(span.end)} />
+      <RefText text={text.slice(span.end)} />
     </>
   );
 }
@@ -787,7 +790,8 @@ interface Props {
   onOpenArtifact: (id: string, version: number) => void;
   onContinue: () => void;
   canResubmit: boolean;
-  onResubmit: (userIndex: number, text: string) => void;
+  /** Retry (`edited` left out: the message's own files and references) or edit (what the edit box holds). */
+  onResubmit: (userIndex: number, text: string, edited?: { files: AttachmentRef[]; refs: ContextRef[] }) => void;
   pendingPrompt?: PendingPrompt;
   onPromptAnswer: (answer: string) => void;
   /** Drawn under a reply (after its cards), given the index of the reply's last message: a code chat's changes summary. */
@@ -811,7 +815,7 @@ interface MessageProps {
   onContinue: () => void;
   canResubmit: boolean;
   onRetry?: () => void;
-  onEdit?: (text: string) => void;
+  onEdit?: (text: string, edited: { files: AttachmentRef[]; refs: ContextRef[] }) => void;
   pendingPrompt?: PendingPrompt;
   onPromptAnswer: (answer: string) => void;
   continuing: boolean;
@@ -1209,7 +1213,7 @@ export default function MessageList({
                 }
                 onEdit={
                   messages[start].role === "user"
-                    ? (text) => onResubmit(start, text)
+                    ? (text, edited) => onResubmit(start, text, edited)
                     : undefined
                 }
                 {...msgProps}
@@ -1259,9 +1263,15 @@ const ANSWER_COMPONENTS: Components = {
   span: ({ children, node: _node, ...props }) => {
     const slug = (props as Record<string, unknown>)["data-agent-mention"];
     if (typeof slug === "string") return <ReplyMention slug={slug}>{children}</ReplyMention>;
-    // "T-12": a pill that opens the task, when there is one with that number.
+    // "T-12": a pill that opens the task, with its card on hover, when there is one with that number.
     const taskNumber = (props as Record<string, unknown>)[TASK_REF_ATTR];
-    if (typeof taskNumber === "string") return <TaskRefPill number={Number(taskNumber)}>{children}</TaskRefPill>;
+    if (typeof taskNumber === "string") return <ReplyTaskRef number={Number(taskNumber)}>{children}</ReplyTaskRef>;
+    // A note or chat link the reply wrote (or repeated): the same pill as in the user's message.
+    const linkKind = (props as Record<string, unknown>)[LINK_KIND_ATTR];
+    const linkTarget = (props as Record<string, unknown>)[LINK_TARGET_ATTR];
+    if ((linkKind === "note" || linkKind === "chat") && typeof linkTarget === "string") {
+      return <RefPill kind={linkKind} target={linkTarget} label={typeof children === "string" ? children : String(linkTarget)} />;
+    }
     return <span {...props}>{children}</span>;
   },
 };
@@ -1332,7 +1342,7 @@ function AssistantSegment({
         {(!failure || answer) && (
           <ChartSessionContext.Provider value={sessionId}>
           <ReactMarkdown
-            remarkPlugins={[remarkGfm, remarkTableTitles, remarkAgentMentions, remarkTaskRefs]}
+            remarkPlugins={[remarkGfm, remarkTableTitles, remarkAgentMentions, remarkTaskRefs, remarkContextLinks]}
             components={ANSWER_COMPONENTS}
           >
             {narrating || held ? "" : answer + (streaming && !showTyping ? "▋" : "")}
@@ -1419,11 +1429,9 @@ export function Message({
     !pendingPrompt &&
     (isHeldLeadIn(lastMsg) || (!lastMsg.content.trim() && (lastMsg.toolCalls ?? []).every((tc) => tc.result !== undefined)));
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState("");
   const editButtonRef = useRef<HTMLButtonElement>(null);
 
   function startEdit() {
-    setDraft(msg.content);
     setEditing(true);
   }
 
@@ -1432,12 +1440,12 @@ export function Message({
     requestAnimationFrame(() => editButtonRef.current?.focus());
   }
 
-  // A message that had files can be sent again with no text; it keeps its files.
   const hasFiles = (msg.attachments?.length ?? 0) > 0 || (msg.references?.length ?? 0) > 0;
-  function submitEdit() {
-    if (!onEdit || !canResubmit || (!draft.trim() && !hasFiles)) return;
+  // The edit sends the files and references its box holds (MessageEditor), which may differ from the message's.
+  function submitEdit(text: string, edited: { files: AttachmentRef[]; refs: ContextRef[] }) {
+    if (!onEdit || !canResubmit) return;
     setEditing(false);
-    onEdit(draft);
+    onEdit(text, edited);
   }
 
   function continueRun() {
@@ -1511,39 +1519,14 @@ export function Message({
         {!isUserMessage && afterReply?.(index + msgs.length - 1)}
         {isUserMessage &&
           (editing ? (
-            <div className="user-edit">
-              {hasFiles && <AttachmentChips sent={msg.attachments} refs={msg.references} className="attachment-chips--message" />}
-              {/* The chat composer's editor, so agent tags show as pills and @ suggests agents here too. */}
-              <div className="user-edit-field">
-                <MentionComposer
-                  value={draft}
-                  onChange={setDraft}
-                  onSend={submitEdit}
-                  onCancel={cancelEdit}
-                  placeholder="Edit your message"
-                  ariaLabel="Edit message"
-                  autoFocusTrigger={editing}
-                  className="user-edit-input"
-                />
-              </div>
-              <div className="user-edit-actions">
-                <button
-                  type="button"
-                  className="btn btn--sm btn--ghost"
-                  onClick={cancelEdit}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className="btn btn--sm btn--primary"
-                  onClick={submitEdit}
-                  disabled={!canResubmit || (!draft.trim() && !hasFiles)}
-                >
-                  Send
-                </button>
-              </div>
-            </div>
+            <MessageEditor
+              text={msg.content}
+              files={msg.attachments ?? []}
+              refs={msg.references ?? []}
+              canSend={Boolean(onEdit && canResubmit)}
+              onSend={submitEdit}
+              onCancel={cancelEdit}
+            />
           ) : (
             <>
               {hasFiles && <AttachmentChips sent={msg.attachments} refs={msg.references} className="attachment-chips--message" />}

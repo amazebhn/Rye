@@ -163,10 +163,44 @@ describe("tasks: the store", () => {
     expect(store.columns("tasks")).toEqual(expect.arrayContaining([
       "id", "title", "notes", "status", "assignee", "due_at", "due_all_day", "remind_at", "reminded_at", "remind_late", "remind_via",
       "start_at", "repeat_rule", "if_missed", "next_run_at", "labels", "links", "created_by", "position", "created_at", "updated_at",
-      "completed_at", "deleted_at", "number",
+      "completed_at", "deleted_at", "number", "priority",
     ]));
     expect(store.columns("task_activity")).toEqual(["id", "task_id", "at", "actor", "action", "changes"]);
+    expect(store.columns("task_comments")).toEqual(["id", "task_id", "author", "body", "at", "edited_at", "deleted_at"]);
     store.close();
+  }));
+
+  test("schema 3 adds priority and comments to a database from before, keeping its rows", tasks((t) => {
+    const service = t.service();
+    service.create({ title: "Old" });
+    service.close();
+    // A version 2 database: no priority column, no comments table.
+    const raw = new Database(t.dbPath);
+    raw.exec("ALTER TABLE tasks DROP COLUMN priority");
+    raw.exec("DROP TABLE task_comments");
+    raw.exec("UPDATE meta SET value = '2' WHERE key = 'schema_version'");
+    raw.close();
+    const store = new TaskStore(t.dbPath);
+    expect(store.schemaVersion()).toBe(3);
+    expect(store.list()).toMatchObject([{ title: "Old", priority: "none", comments: 0, commentsAt: 0 }]);
+    store.close();
+  }));
+
+  test("a day's tasks list the more pressing first; days and the rest keep their order", tasks((t) => {
+    const service = t.service();
+    service.create({ title: "Today 9", remindAt: wall("2026-12-08 09:00") });
+    service.create({ title: "Today 17 urgent", remindAt: wall("2026-12-08 17:00"), priority: "urgent" });
+    service.create({ title: "Today all day high", dueAt: wall("2026-12-08"), dueAllDay: true, priority: "high" });
+    service.create({ title: "Friday low", dueAt: wall("2026-12-11"), dueAllDay: true, priority: "low" });
+    service.create({ title: "Thursday", dueAt: wall("2026-12-10"), dueAllDay: true });
+    service.create({ title: "Undated" });
+    service.create({ title: "Undated medium", priority: "medium" });
+    const groups = groupTasks(service.list().tasks, t.clock.now, NY).map((g) => [g.id, g.tasks.map((x) => x.title)]);
+    expect(groups).toEqual([
+      ["today", ["Today 17 urgent", "Today all day high", "Today 9"]],
+      ["week", ["Thursday", "Friday low"]],
+      ["none", ["Undated medium", "Undated"]],
+    ]);
   }));
 
   test("a database from an older version gains the missing columns and keeps its rows", tasks((t) => {

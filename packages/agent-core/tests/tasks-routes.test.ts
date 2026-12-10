@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import type { Task, TaskActivity, TaskListResponse, TaskParse } from "@rye/shared";
+import type { Task, TaskActivity, TaskComment, TaskCommentPage, TaskListResponse, TaskParse } from "@rye/shared";
 import { tasksRoutes } from "../src/tasks/routes.js";
 import { HOUR, NY, tasks, wall, type TempTasks } from "./tasks-test-utils.js";
 
@@ -144,6 +144,48 @@ describe("/tasks/ routes", () => {
     expect((await r.call("PATCH", `/${task.id}`, { notes: "ok" }, { ...JSON_HEADERS, Origin: "http://127.0.0.1:7337" })).status).toBe(200);
     const list = await r.list();
     expect(list.tasks.map((x) => x.title)).toEqual(["Still mine"]);
+  }));
+
+  test("priority by PATCH and quick add; comments: add, page, edit, delete, local origin only", tasks(async (t) => {
+    const r = routes(t);
+    const task = await r.create({ line: "fix the login page !urgent friday" });
+    expect(task).toMatchObject({ title: "fix the login page", priority: "urgent", comments: 0, commentsAt: 0 });
+    expect((await r.json<{ task: Task }>(r.patch(`/${task.id}`, { priority: "low" }))).task.priority).toBe("low");
+    expect(await r.json(r.patch(`/${task.id}`, { priority: "asap" }))).toMatchObject({ code: "invalid" });
+
+    const added: TaskComment[] = [];
+    for (let i = 1; i <= 4; i++) {
+      t.clock.now += HOUR;
+      const res = await r.post(`/${task.id}/comments`, { body: `Note ${i}` });
+      expect(res.status).toBe(200);
+      added.push((await r.json<{ comment: TaskComment }>(res)).comment);
+    }
+    expect(added[0]).toMatchObject({ author: "user", body: "Note 1", editedAt: null });
+    expect(await r.json<TaskCommentPage>(r.get(`/${task.id}/comments`))).toEqual({ comments: added, earlier: 0 });
+    expect(await r.json<TaskCommentPage>(r.get(`/${task.id}/comments?limit=2`))).toEqual({ comments: added.slice(2), earlier: 2 });
+    expect(await r.json<TaskCommentPage>(r.get(`/${task.id}/comments?limit=2&before=${added[2].id}`))).toEqual({ comments: added.slice(0, 2), earlier: 0 });
+    expect((await r.get(`/${task.id}/comments?before=x`)).status).toBe(400);
+    expect((await r.list()).tasks[0]).toMatchObject({ comments: 4, commentsAt: t.clock.now });
+
+    const edited = await r.json<{ comment: TaskComment }>(r.patch(`/${task.id}/comments/${added[0].id}`, { body: "Note one" }));
+    expect(edited.comment).toMatchObject({ body: "Note one", editedAt: t.clock.now });
+    expect((await r.del(`/${task.id}/comments/${added[1].id}`)).status).toBe(200);
+    expect((await r.del(`/${task.id}/comments/${added[1].id}`)).status).toBe(404);
+    expect((await r.json<TaskCommentPage>(r.get(`/${task.id}/comments`))).comments.map((c) => c.body)).toEqual(["Note one", "Note 3", "Note 4"]);
+    // An agent's comment: the user can delete it, not edit it.
+    const marvins = r.service.addComment(task.id, "From Marvin", "agt_marvin");
+    expect((await r.patch(`/${task.id}/comments/${marvins.id}`, { body: "x" })).status).toBe(409);
+    expect((await r.del(`/${task.id}/comments/${marvins.id}`)).status).toBe(200);
+    expect(await r.json(r.post(`/${task.id}/comments`, { body: "  " }))).toMatchObject({ error: "A comment needs some text." });
+    expect((await r.post("/999/comments", { body: "x" })).status).toBe(404);
+    // A comment of one task named through another isn't found.
+    const other = await r.create({ title: "Other" });
+    expect((await r.patch(`/${other.id}/comments/${added[0].id}`, { body: "x" })).status).toBe(404);
+
+    for (const [method, path, body] of [["POST", `/${task.id}/comments`, { body: "x" }], ["PATCH", `/${task.id}/comments/${added[0].id}`, { body: "x" }], ["DELETE", `/${task.id}/comments/${added[0].id}`, undefined]] as const) {
+      expect((await r.call(method, path, body, { "Content-Type": "text/plain" })).status).toBe(415);
+      expect((await r.call(method, path, body, { ...JSON_HEADERS, Origin: "https://evil.example" })).status).toBe(403);
+    }
   }));
 
   test("events: changes and due reminders reach a listening tab, which then stops counting when it goes", tasks(async (t) => {

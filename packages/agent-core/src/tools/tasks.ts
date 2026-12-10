@@ -28,7 +28,8 @@
 
 import { type Tool } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { ASSIGNEE_ME, ASSIGNEE_RYE, checklistItems, formatTaskRef, groupTasks, isClosed, isLiveRun, parseTaskRef, toggleChecklistItem, zonedEpoch, type Task, type TaskLink } from "@rye/shared";
+import { ASSIGNEE_ME, ASSIGNEE_RYE, TASK_PRIORITIES, checklistItems, formatTaskRef, groupTasks, isClosed, isLiveRun, parseTaskRef, toggleChecklistItem, zonedEpoch, type Task, type TaskComment, type TaskLink, type TaskPriority } from "@rye/shared";
+import { piiCut } from "../pii/service.js";
 import { TaskError, type TasksService } from "../tasks/service.js";
 
 export const TASK_TOOL_NAMES = ["list_tasks_tool", "read_task_tool", "create_task_tool", "update_task_tool", "complete_task_tool"] as const;
@@ -53,6 +54,17 @@ const ASSIGNEE = "'me' (the user), 'self' (you), an agent's @tag or id, or 'none
 const USER_ASKED = "Set true only when the user asked in this chat for that agent to take the task: it then starts on it in the background.";
 /** A task, as every result names it. A bare number is taken too, since models drop the prefix. */
 const TASK_ID = () => Type.Union([Type.String(), Type.Number()], { description: "The task's number: 'T-12'." });
+const PRIORITY = () => Type.Optional(Type.Union(TASK_PRIORITIES.map((p) => Type.Literal(p)), { description: "'none' clears it." }));
+
+/** Characters of notes one read returns; the rest is read with `notes_offset`. */
+export const NOTES_CHARS = 2_000;
+/** Comments one read shows: the latest few, each cut to `COMMENT_CHARS`. */
+export const LATEST_COMMENTS = 5;
+export const COMMENT_CHARS = 400;
+/** One comment read on its own (`comment`) is shown up to this. */
+const ONE_COMMENT_CHARS = 8_000;
+/** Activity entries shown when asked for. */
+const ACTIVITY_ENTRIES = 8;
 
 export const taskTools: Tool[] = [
   {
@@ -69,8 +81,14 @@ export const taskTools: Tool[] = [
   },
   {
     name: "read_task_tool",
-    description: "Read one task in full: its notes (with any checklist), links, times, assignee and recent activity.",
-    parameters: Type.Object({ id: TASK_ID() }),
+    description: "Read one task: its line, notes (long ones in parts), links and latest comments. Ask for more with notes_offset, comments_before or comment; for its change log, activity.",
+    parameters: Type.Object({
+      id: TASK_ID(),
+      notes_offset: Type.Optional(Type.Number({ description: "Read the notes from this character on (a cut read says where)." })),
+      comments_before: Type.Optional(Type.String({ description: "Earlier comments: those before this one ('c41')." })),
+      comment: Type.Optional(Type.String({ description: "One comment in full ('c41')." })),
+      activity: Type.Optional(Type.Boolean({ description: "Add the last few changes: who changed what." })),
+    }),
   },
   {
     name: "create_task_tool",
@@ -81,6 +99,7 @@ export const taskTools: Tool[] = [
       notes: Type.Optional(Type.String({ description: "Markdown: context, a checklist ('- [ ] step'), what done means." })),
       due: Type.Optional(Type.String({ description: WHEN })),
       remind: Type.Optional(Type.String({ description: WHEN })),
+      priority: PRIORITY(),
       labels: Type.Optional(Type.Array(Type.String())),
       assignee: Type.Optional(Type.String({ description: `${ASSIGNEE} Leave out for nobody.` })),
       user_asked: Type.Optional(Type.Boolean({ description: USER_ASKED })),
@@ -89,11 +108,13 @@ export const taskTools: Tool[] = [
   {
     name: "update_task_tool",
     description:
-      "Change a task: only the fields given. `notes` replaces the notes; `tick` ticks checklist items without rewriting them. The user sees who changed what and can undo it.",
+      "Change a task: only the fields given. `tick` ticks checklist items; `comment` adds a comment (report progress there, not by rewriting the notes). The user sees who did what and can undo it.",
     parameters: Type.Object({
       id: TASK_ID(),
+      comment: Type.Optional(Type.String({ description: "Markdown, under your name." })),
       title: Type.Optional(Type.String()),
-      notes: Type.Optional(Type.String()),
+      notes: Type.Optional(Type.String({ description: "Replaces the notes." })),
+      priority: PRIORITY(),
       status: Type.Optional(Type.Union([Type.Literal("open"), Type.Literal("doing"), Type.Literal("waiting")], { description: "'waiting' means waiting for the user. Use complete_task_tool to finish it." })),
       due: Type.Optional(Type.String({ description: `${WHEN} 'none' clears it.` })),
       remind: Type.Optional(Type.String({ description: `${WHEN} 'none' clears it.` })),
@@ -193,15 +214,20 @@ function whenText(tasks: TasksService, at: number, allDay: boolean): string {
   return tasks.describeWhen(at, allDay);
 }
 
-/** One line for a task: `T-12 Call the bank [open] · remind Wed, Dec 9, 3:00 PM · #money · for you`. */
+/**
+ * One line for a task: `T-12 Call the bank [open] · priority high · remind Wed, Dec 9, 3:00 PM · #money · for you · 2 comments`.
+ * Priority and the comment count only when there are any; never a comment's words (read_task_tool has those).
+ */
 export function taskLine(tasks: TasksService, task: Task): string {
   const parts = [`${formatTaskRef(task)} ${task.title} [${task.status}]`];
+  if (task.priority !== "none") parts.push(`priority ${task.priority}`);
   if (task.dueAt !== null) parts.push(`due ${whenText(tasks, task.dueAt, task.dueAllDay)}`);
   if (task.remindAt !== null) parts.push(`${task.remindedAt !== null ? "reminded" : "remind"} ${whenText(tasks, task.remindAt, false)}`);
   const checklist = checklistItems(task.notes);
   if (checklist.length > 0) parts.push(`checklist ${checklist.filter((i) => i.checked).length}/${checklist.length}`);
   if (task.labels.length > 0) parts.push(task.labels.map((l) => `#${l}`).join(" "));
   if (task.assignee !== null) parts.push(`for ${tasks.assigneeName(task.assignee)}`);
+  if (task.comments > 0) parts.push(`${task.comments} ${task.comments === 1 ? "comment" : "comments"}`);
   return parts.join(" · ");
 }
 
@@ -210,6 +236,11 @@ export function taskLine(tasks: TasksService, task: Task): string {
  * the turn's context): its name, its line as the tools write it, and its notes. Null when tasks
  * aren't available here or the task is gone.
  */
+/** The id of the task with this number ("T-12" → its id), or null when there is none. */
+export function taskIdForNumber(number: number): number | null {
+  return service?.tasks.find({ number })?.id ?? null;
+}
+
 export function referencedTask(id: number): { ref: string; line: string; notes: string } | null {
   const task = service?.tasks.find({ id });
   if (!service || !task) return null;
@@ -244,20 +275,125 @@ function describeLink(link: TaskLink): string {
   return `- ${link.type}: ${link.title ? `${link.title} (${link.ref})` : link.ref}`;
 }
 
-function readTask(tasks: TasksService, args: Args): string {
-  const task = taskOf(tasks, args);
-  const id = task.id;
-  const out = [taskLine(tasks, task), `created by ${actorName(tasks, task.createdBy)}`];
-  out.push("", "Notes:", task.notes.trim() ? "```markdown\n" + task.notes.trim() + "\n```" : "(none)");
-  if (task.links.length > 0) out.push("", "Links:", ...task.links.map(describeLink));
-  const activity = tasks.activity(id).slice(-8);
-  out.push("", "Recent activity:");
-  for (const entry of activity) {
-    const fields = entry.action === "updated" ? ` ${Object.keys(entry.changes).join(", ")}` : "";
+/** A fence longer than any run of backticks in `text`, so the text can't close it. */
+function fenceFor(text: string): string {
+  const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
+  return "`".repeat(Math.max(3, longest + 1));
+}
+
+const fenced = (text: string, lang = "markdown") => {
+  const fence = fenceFor(text);
+  return `${fence}${lang}\n${text}\n${fence}`;
+};
+
+const thousands = (n: number) => n.toLocaleString("en-US");
+
+/**
+ * The part of the notes from `offset`, at most `NOTES_CHARS` (in PII mode never cut through a value,
+ * `piiCut`), ending at a line end when one is near; and where the next part starts.
+ */
+function notesPart(notes: string, offset: number): { text: string; end: number } {
+  const rest = notes.slice(offset);
+  let text = piiCut(rest, NOTES_CHARS, "");
+  if (text.length < rest.length) {
+    const lineEnd = text.lastIndexOf("\n");
+    if (lineEnd > text.length * 0.6) text = text.slice(0, lineEnd + 1);
+  }
+  return { text, end: offset + text.length };
+}
+
+/** The notes block of a read: the part asked for, and how to read on when there is more. */
+function notesBlock(task: Task, offset: number): string[] {
+  const notes = task.notes.trim();
+  if (!notes) return ["Notes: (none)"];
+  if (offset >= notes.length) return [`Notes: nothing from character ${thousands(offset)} on (they are ${thousands(notes.length)} characters).`];
+  const { text, end } = notesPart(notes, offset);
+  const whole = offset === 0 && end >= notes.length;
+  const head = whole ? "Notes:" : `Notes, characters ${thousands(offset + 1)}–${thousands(end)} of ${thousands(notes.length)}:`;
+  const out = [head, fenced(text.replace(/\n+$/, ""))];
+  if (end < notes.length) out.push(`More: read_task_tool(id="${formatTaskRef(task)}", notes_offset=${end}).`);
+  return out;
+}
+
+/** "c41", "41" or 41: a comment as reads name it. */
+function commentRef(value: unknown): number | null {
+  const digits = typeof value === "number" ? String(value) : typeof value === "string" ? /^\s*c?(\d{1,9})\s*$/i.exec(value)?.[1] : undefined;
+  const n = digits === undefined ? NaN : Number(digits);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+/** A comment as reads show it: its name, who and when, then its words indented (cut at `max`, saying how to read the rest). */
+function commentBlock(tasks: TasksService, task: Task, comment: TaskComment, max: number): string {
+  const head = `- c${comment.id} · ${actorName(tasks, comment.author)} · ${whenText(tasks, comment.at, false)}${comment.editedAt !== null ? " (edited)" : ""}`;
+  let body = piiCut(comment.body, max, "");
+  if (body.length < comment.body.length) {
+    body = `${body}…\n(${thousands(comment.body.length - body.length)} more characters: read_task_tool(id="${formatTaskRef(task)}", comment="c${comment.id}"))`;
+  }
+  return `${head}\n${body.replace(/^/gm, "  ")}`;
+}
+
+/** A page of comments: `before` a comment, or the latest. */
+function commentsBlock(tasks: TasksService, task: Task, before?: number): string[] {
+  const page = tasks.comments(task.id, { before, limit: LATEST_COMMENTS });
+  if (page.comments.length === 0) return before === undefined ? [] : ["No earlier comments."];
+  const which = before !== undefined
+    ? `Comments before c${before}, oldest first`
+    : page.earlier > 0 ? `Comments, the latest ${page.comments.length} of ${task.comments}, oldest first` : "Comments, oldest first";
+  const out = [`${which}:`, ...page.comments.map((c) => commentBlock(tasks, task, c, COMMENT_CHARS))];
+  if (page.earlier > 0) out.push(`${page.earlier} earlier: read_task_tool(id="${formatTaskRef(task)}", comments_before="c${page.comments[0].id}").`);
+  return out;
+}
+
+function activityBlock(tasks: TasksService, task: Task): string[] {
+  const all = tasks.activity(task.id);
+  const out = [all.length > ACTIVITY_ENTRIES ? `Recent activity, the last ${ACTIVITY_ENTRIES} of ${all.length}:` : "Activity:"];
+  for (const entry of all.slice(-ACTIVITY_ENTRIES)) {
+    const fields = entry.action === "updated" ? ` ${Object.keys(entry.changes).filter((f) => f !== "outcome").join(", ")}` : "";
     const outcome = (entry.changes as { outcome?: { to?: unknown } }).outcome?.to;
     out.push(`- ${whenText(tasks, entry.at, false)}: ${actorName(tasks, entry.actor)} ${entry.action}${fields}${typeof outcome === "string" ? `: ${outcome}` : ""}`);
   }
+  return out;
+}
+
+/**
+ * read_task_tool. Small by default: the task's line, who made it, the first `NOTES_CHARS` of the notes, its
+ * links and its latest `LATEST_COMMENTS` comments (each cut to `COMMENT_CHARS`), each part saying how to read
+ * more. A call for more (`notes_offset`, `comments_before`, `comment`) returns the line and that part alone,
+ * so paging never repeats what was read. The change log only with `activity`.
+ */
+function readTask(tasks: TasksService, args: Args): string {
+  const task = taskOf(tasks, args);
+  const line = taskLine(tasks, task);
+  if (args.comment !== undefined) {
+    const id = commentRef(args.comment);
+    const comment = id === null ? null : tasks.comments(task.id, { before: id + 1, limit: 1 }).comments.find((c) => c.id === id);
+    if (!comment) return `Not done: ${formatTaskRef(task)} has no comment ${typeof args.comment === "string" ? `"${args.comment}"` : String(args.comment)}.`;
+    return [line, "", commentBlock(tasks, task, comment, ONE_COMMENT_CHARS)].join("\n");
+  }
+  if (args.comments_before !== undefined) {
+    const before = commentRef(args.comments_before);
+    if (before === null) return "Not done: comments_before names a comment as reads show it: 'c41'.";
+    return [line, "", ...commentsBlock(tasks, task, before)].join("\n");
+  }
+  if (args.notes_offset !== undefined) {
+    const offset = Math.max(0, Math.floor(Number(args.notes_offset) || 0));
+    return [line, "", ...notesBlock(task, offset)].join("\n");
+  }
+  const out = [line, `Created by ${actorName(tasks, task.createdBy)}.`, "", ...notesBlock(task, 0)];
+  if (task.links.length > 0) out.push("", "Links:", ...task.links.map(describeLink));
+  const comments = commentsBlock(tasks, task);
+  if (comments.length > 0) out.push("", ...comments);
+  if (args.activity === true) out.push("", ...activityBlock(tasks, task));
   return out.join("\n");
+}
+
+/** `{priority}` when `args.priority` names one ("High" and "none" too); nothing when it is left out. */
+function priorityOf(args: Args): { priority: TaskPriority } | Record<string, never> {
+  if (args.priority === undefined || args.priority === null) return {};
+  const value = String(args.priority).trim().toLowerCase().replace(/^!/, "");
+  const priority = value === "" || value === "clear" ? "none" : value === "med" ? "medium" : value;
+  if (!(TASK_PRIORITIES as readonly string[]).includes(priority)) throw new TaskError("priority is 'none', 'low', 'medium', 'high' or 'urgent'.");
+  return { priority: priority as TaskPriority };
 }
 
 function createTask(tasks: TasksService, args: Args, actor: string, ctx: TaskToolContext): string {
@@ -274,6 +410,7 @@ function createTask(tasks: TasksService, args: Args, actor: string, ctx: TaskToo
       ...(typeof args.notes === "string" ? { notes: args.notes } : {}),
       ...(dueAt ? { dueAt: dueAt.at, dueAllDay: dueAt.allDay } : {}),
       ...(remindAt ? { remindAt: remindAt.at } : {}),
+      ...priorityOf(args),
       ...(Array.isArray(args.labels) ? { labels: args.labels.map(String) } : {}),
       ...assignment(tasks, args, actor),
       // Made in a chat: the task points back at it.
@@ -327,12 +464,19 @@ function updateTask(tasks: TasksService, args: Args, actor: string): string {
   }
   if (typeof args.remind === "string") patch.remindAt = CLEAR.test(args.remind.trim()) ? null : readWhen(tasks, args.remind, "remind").at;
   if (Array.isArray(args.labels)) patch.labels = args.labels.map(String);
-  Object.assign(patch, assignment(tasks, args, actor));
-  if (Object.keys(patch).length === 0) return `Nothing to change. ${taskLine(tasks, before)}`;
-  const after = tasks.update(id, patch, actor, {}, { start: args.user_asked === true });
-  if (JSON.stringify({ ...after, updatedAt: 0 }) === JSON.stringify({ ...before, updatedAt: 0 })) return `Nothing changed: it already was that way. ${taskLine(tasks, after)}`;
+  Object.assign(patch, priorityOf(args), assignment(tasks, args, actor));
+  const comment = typeof args.comment === "string" && args.comment.trim() ? args.comment : undefined;
+  if (Object.keys(patch).length === 0 && comment === undefined) return `Nothing to change. ${taskLine(tasks, before)}`;
+  const after = Object.keys(patch).length > 0 ? tasks.update(id, patch, actor, {}, { start: args.user_asked === true }) : before;
+  // After the fields, so a refused change adds no comment that speaks of it.
+  const added = comment === undefined ? null : tasks.addComment(id, comment, actor);
+  const now = added ? tasks.get(id) : after;
+  const commented = added ? `Commented (c${added.id}) on ${formatTaskRef(now)}; the user sees it under your name.` : "";
+  if (JSON.stringify({ ...after, updatedAt: 0 }) === JSON.stringify({ ...before, updatedAt: 0 })) {
+    return added ? `${commented}\n${taskLine(tasks, now)}` : `Nothing changed: it already was that way. ${taskLine(tasks, after)}`;
+  }
   const theirs = before.createdBy === "user" && before.assignee !== actor;
-  return `Updated: ${taskLine(tasks, after)}${theirs ? "\nThis was the user's own task: the change is in its activity under your name, where they can undo it. Mention it in your reply." : ""}${startedNote(tasks, before, after)}`;
+  return `Updated: ${taskLine(tasks, now)}${added ? `\n${commented}` : ""}${theirs ? "\nThis was the user's own task: the change is in its activity under your name, where they can undo it. Mention it in your reply." : ""}${startedNote(tasks, before, after)}`;
 }
 
 function completeTask(tasks: TasksService, args: Args, actor: string): string {

@@ -153,3 +153,84 @@ export const refLabel = (ref: ContextRef): string =>
 /** The refs of composer attachments that finished uploading. */
 export const readyRefs = (items: PendingAttachment[]): AttachmentRef[] =>
   items.flatMap((a) => (a.status === "ready" && a.ref ? [a.ref] : []));
+
+/** What a file stacks with in the chips: images, PDFs, or other files. */
+export type FileGroup = "image" | "pdf" | "file";
+/** What anything on a message stacks with: a kind of file, or a kind of reference. */
+export type StackGroup = FileGroup | ContextRef["type"];
+
+/**
+ * This many items of one kind are one stacked pill ("2 images", "3 SOPs") instead of a pill each. Two, so the row
+ * above the composer stays short however much is added (the user asked: "ideally never gets too crowded").
+ */
+export const STACK_AT = 2;
+
+/** Items in order, with each group that has `STACK_AT` or more gathered into one stack where its first item was. */
+export function stackUnits<T extends { group: StackGroup }>(items: T[]): Array<T | T[]> {
+  const byGroup = new Map<StackGroup, T[]>();
+  for (const f of items) byGroup.set(f.group, [...(byGroup.get(f.group) ?? []), f]);
+  const units: Array<T | T[]> = [];
+  for (const f of items) {
+    const group = byGroup.get(f.group)!;
+    if (group.length < STACK_AT) units.push(f);
+    else if (group[0] === f) units.push(group);
+  }
+  return units;
+}
+
+const STACK_NAMES: Record<StackGroup, [string, string]> = {
+  image: ["image", "images"],
+  pdf: ["PDF", "PDFs"],
+  file: ["file", "files"],
+  sop: ["SOP", "SOPs"],
+  tool: ["tool", "tools"],
+  task: ["task", "tasks"],
+  quote: ["quote", "quotes"],
+};
+export const stackLabel = (group: StackGroup, n: number) => `${n} ${STACK_NAMES[group][n === 1 ? 0 : 1]}`;
+
+/** A stack's fanned cards: their size, and a hand of cards spread as wide as `room` allows and no wider. */
+export const FAN_CARD = 116;
+const FAN_PAD = 14;
+export function fanLayout(n: number, room: number): { width: number; height: number; cards: Array<{ x: number; y: number; r: number }> } {
+  const mid = (n - 1) / 2;
+  // The outer cards lean at most 10°, and the sides leave room for their top corners, which lean out past them.
+  const turn = mid > 0 ? Math.min(6, 10 / mid) : 0;
+  const side = FAN_PAD + Math.ceil(FAN_CARD * Math.sin((mid * turn * Math.PI) / 180));
+  const step = n > 1 ? Math.max(0, Math.min(FAN_CARD * 0.72, (room - FAN_CARD - side * 2) / (n - 1))) : 0;
+  const cards = Array.from({ length: n }, (_, i) => {
+    const off = mid > 0 ? (i - mid) / mid : 0;
+    return { x: side + i * step, y: FAN_PAD + 6 + off * off * 10, r: (i - mid) * turn };
+  });
+  return { width: FAN_CARD + step * (n - 1) + side * 2, height: FAN_CARD + FAN_PAD * 2 + 22, cards };
+}
+
+/** Files already sent, as composer items (ready, keyed by their id), so an edit can keep or remove them. */
+export const sentAsPending = (items: AttachmentRef[]): PendingAttachment[] =>
+  items.map((ref) => ({ key: ref.id, name: ref.name, size: ref.size, status: "ready", ref }));
+
+/**
+ * Adds files to a composer's list and uploads each: as many as there is room for (`room`), shown at once as
+ * uploading (an image with a local preview), then ready or refused. `update` changes that composer's list.
+ */
+export function addAndUpload(files: File[], room: number, update: (fn: (items: PendingAttachment[]) => PendingAttachment[]) => void): void {
+  const picked = files.slice(0, Math.max(0, room)).map((file) => ({
+    file,
+    pending: {
+      key: crypto.randomUUID(),
+      name: file.name,
+      size: file.size,
+      status: "uploading" as const,
+      ...(file.type.startsWith("image/") ? { previewUrl: URL.createObjectURL(file) } : {}),
+    },
+  }));
+  if (picked.length === 0) return;
+  update((items) => [...items, ...picked.map((p) => p.pending)]);
+  for (const { file, pending } of picked) {
+    uploadAttachment(file)
+      .then((ref) => update((items) => items.map((a) => (a.key === pending.key ? { ...a, status: "ready", ref } : a))))
+      .catch((err: unknown) =>
+        update((items) => items.map((a) => (a.key === pending.key ? { ...a, status: "error", error: err instanceof Error ? err.message : String(err) } : a))),
+      );
+  }
+}

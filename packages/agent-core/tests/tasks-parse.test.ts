@@ -169,12 +169,54 @@ describe("quick add: lines it reads nothing from", () => {
 
   test("empty and odd input", () => {
     const ctx = { now: wall("2026-12-08 10:15"), timeZone: NY };
-    expect(parseTaskLine("", ctx)).toEqual({ title: "", dueAt: null, dueAllDay: false, remindAt: null, labels: [], assignee: null, past: false, read: [] });
+    expect(parseTaskLine("", ctx)).toEqual({ title: "", dueAt: null, dueAllDay: false, remindAt: null, labels: [], assignee: null, priority: "none", past: false, read: [] });
     expect(parseTaskLine("   ", ctx).title).toBe("");
     expect(parseTaskLine("line\nbreak\ttab tomorrow", ctx).title).toBe("line break tab");
     // All date: the words stay as the title, since a task needs one.
     expect(parseTaskLine("tomorrow 3pm", ctx)).toMatchObject({ title: "tomorrow 3pm", remindAt: wall("2026-12-09 15:00") });
     expect(parseTaskLine("#home", ctx)).toMatchObject({ title: "#home", labels: ["home"] });
+  });
+});
+
+describe("quick add: priority", () => {
+  const ctx = { now: wall("2026-12-08 10:15"), timeZone: NY };
+  const read = (line: string) => {
+    const { title, priority, dueAt, labels } = parseTaskLine(line, ctx);
+    return { title, priority, dueAt, labels };
+  };
+
+  test("!low, !medium (or !med), !high and !urgent set it, anywhere in the line, and leave the title", () => {
+    expect(read("call the bank !high")).toEqual({ title: "call the bank", priority: "high", dueAt: null, labels: [] });
+    expect(read("!urgent fix the login page friday #web")).toEqual({ title: "fix the login page", priority: "urgent", dueAt: wall("2026-12-11"), labels: ["web"] });
+    expect(read("tidy the garage !low")).toMatchObject({ title: "tidy the garage", priority: "low" });
+    expect(read("water plants !med")).toMatchObject({ title: "water plants", priority: "medium" });
+    expect(read("water plants !Medium")).toMatchObject({ title: "water plants", priority: "medium" });
+    expect(read("renew passport !high.")).toMatchObject({ title: "renew passport", priority: "high" });
+    // The first one counts; a second stays a word.
+    expect(read("this !high or !low")).toMatchObject({ title: "this or !low", priority: "high" });
+    // It is said in what was read, so the page can show it.
+    expect(parseTaskLine("call the bank !high", ctx).read).toEqual([{ kind: "priority", text: "!high", start: 14, end: 19 }]);
+  });
+
+  test("ordinary words are never a priority", () => {
+    for (const line of [
+      "urgent: call the plumber",
+      "call the plumber, urgent!",
+      "high five the team",
+      "low battery on the remote",
+      "p1 incident review",
+      "fix the !important css",
+      "wow!high scores",
+      "!! read this",
+      "medium rare steak",
+      "!highest score board",
+    ]) {
+      expect(parseTaskLine(line, ctx)).toMatchObject({ priority: "none", title: line.replace(/\s+/g, " ") });
+    }
+  });
+
+  test("a date field never takes one", () => {
+    expect(parseWhen("friday !high", "due", ctx)).toBeNull();
   });
 });
 

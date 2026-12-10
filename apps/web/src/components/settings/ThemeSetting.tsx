@@ -10,8 +10,9 @@ const OPTIONS: { value: ThemePreference; label: string }[] = [
 /**
  * Settings row with a three-way theme choice. "System" follows the OS and switches with it.
  * Uses the same row and segmented-control classes as the task-routing rows in SettingsPanel.
+ * `children` are more Appearance rows (striped tables), drawn in the same card under the accent.
  */
-export default function ThemeSetting() {
+export default function ThemeSetting({ children }: { children?: React.ReactNode }) {
   const [preference, setPreference] = useThemePreference();
   const groupRef = useRef<HTMLDivElement>(null);
 
@@ -58,6 +59,7 @@ export default function ThemeSetting() {
         </div>
       </div>
       <AccentRow />
+      {children}
     </div>
   );
 }

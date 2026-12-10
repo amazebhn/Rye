@@ -4,6 +4,8 @@ import {
   dayNumber,
   type Task,
   type TaskActivity,
+  type TaskComment,
+  type TaskCommentPage,
   type TaskEvent,
   type TaskListResponse,
   type TaskParse,
@@ -149,7 +151,7 @@ export async function createTask(body: ({ line: string } & TaskPatch) | (TaskPat
   return task;
 }
 
-export type TaskPatch = Partial<Pick<Task, "title" | "notes" | "status" | "assignee" | "dueAt" | "dueAllDay" | "remindAt" | "labels" | "links" | "position">>;
+export type TaskPatch = Partial<Pick<Task, "title" | "notes" | "status" | "priority" | "assignee" | "dueAt" | "dueAllDay" | "remindAt" | "labels" | "links" | "position">>;
 
 /** Changes a task: shown at once, then saved. A save that fails puts the server's version back and throws. */
 export async function updateTask(id: number, patch: TaskPatch): Promise<Task> {
@@ -201,6 +203,42 @@ export async function undoTaskActivity(id: number, entryId: number): Promise<voi
   const { task } = await call<{ task: Task | null }>(`/${id}/activity/${entryId}/undo`, { method: "POST", headers: JSON_HEADERS });
   if (task) put(task);
   else drop(id);
+}
+
+// ---------------------------------------------------------------------------
+// Comments: a thread on each task, by you or an agent
+// ---------------------------------------------------------------------------
+
+/** A page of a task's comments, oldest first: the latest `limit`, or those before the comment `before`. */
+export async function taskComments(id: number, options: { before?: number; limit?: number; signal?: AbortSignal } = {}): Promise<TaskCommentPage> {
+  const query = new URLSearchParams();
+  if (options.before !== undefined) query.set("before", String(options.before));
+  if (options.limit !== undefined) query.set("limit", String(options.limit));
+  const qs = query.toString();
+  return call<TaskCommentPage>(`/${id}/comments${qs ? `?${qs}` : ""}`, { signal: options.signal });
+}
+
+/** The task's count goes up at once, so its row and card don't wait for the server's event. */
+function bumpComments(id: number, by: number) {
+  const task = state.tasks.find((t) => t.id === id);
+  if (task) put({ ...task, comments: Math.max(0, task.comments + by), commentsAt: Date.now() });
+}
+
+export async function addTaskComment(id: number, body: string): Promise<TaskComment> {
+  const { comment } = await call<{ comment: TaskComment }>(`/${id}/comments`, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ body }) });
+  bumpComments(id, 1);
+  return comment;
+}
+
+export async function editTaskComment(id: number, commentId: number, body: string): Promise<TaskComment> {
+  const { comment } = await call<{ comment: TaskComment }>(`/${id}/comments/${commentId}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify({ body }) });
+  bumpComments(id, 0);
+  return comment;
+}
+
+export async function deleteTaskComment(id: number, commentId: number): Promise<void> {
+  await call<unknown>(`/${id}/comments/${commentId}`, { method: "DELETE", headers: JSON_HEADERS });
+  bumpComments(id, -1);
 }
 
 // ---------------------------------------------------------------------------

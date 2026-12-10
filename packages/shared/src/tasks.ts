@@ -60,6 +60,44 @@ export interface TaskRun {
   costUsd: number;
 }
 
+/**
+ * How much a task matters, when someone said so: "none" (the default: nothing is shown), then low to urgent.
+ * Quick add reads it from "!low", "!medium", "!high" or "!urgent"; within a day of the List, higher comes first.
+ */
+export const TASK_PRIORITIES = ["none", "low", "medium", "high", "urgent"] as const;
+export type TaskPriority = (typeof TASK_PRIORITIES)[number];
+
+export const TASK_PRIORITY_LABELS: Record<TaskPriority, string> = {
+  none: "No priority",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  urgent: "Urgent",
+};
+
+/** Higher is more pressing: none 0 … urgent 4. */
+export const priorityRank = (priority: TaskPriority | undefined): number => Math.max(0, TASK_PRIORITIES.indexOf(priority ?? "none"));
+
+/** One comment on a task: the user's, or an agent's report on how its work is going. */
+export interface TaskComment {
+  id: number;
+  taskId: number;
+  /** "user", or the agent that wrote it ("rye", an agent's id). */
+  author: string;
+  /** Markdown. */
+  body: string;
+  at: number;
+  /** When it was last edited; null when it never was. */
+  editedAt: number | null;
+}
+
+/** A page of a task's comments (`GET /tasks/:id/comments`), oldest first. */
+export interface TaskCommentPage {
+  comments: TaskComment[];
+  /** How many come before the first one here. */
+  earlier: number;
+}
+
 export interface Task {
   id: number;
   /**
@@ -72,6 +110,8 @@ export interface Task {
   /** Markdown. A checklist in it (`- [ ]`) is the task's subtasks. */
   notes: string;
   status: TaskStatus;
+  /** "none" unless someone set one. */
+  priority: TaskPriority;
   /** null (nobody), "me", "rye" or an agent's id. Given to "rye" or an agent by the user, the task runs (`run`). */
   assignee: string | null;
   /** When it should be done. With `dueAllDay`, the start of that day in the user's zone. */
@@ -94,6 +134,10 @@ export interface Task {
   completedAt: number | null;
   /** Its latest run, when it has been given to an agent; null for a task no agent has run. */
   run: TaskRun | null;
+  /** How many comments it has (deleted ones aren't counted). */
+  comments: number;
+  /** When its comments last changed (one added, edited or deleted); 0 when it never had any. */
+  commentsAt: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -229,10 +273,12 @@ export interface TaskParse {
   labels: string[];
   /** Who an `@tag` in the line gives it to: "me", "rye", an agent's id, or null when it names nobody. */
   assignee: string | null;
+  /** From "!low", "!medium", "!high" or "!urgent"; "none" when the line names none. */
+  priority: TaskPriority;
   /** The time it read has already passed ("today 9am" said at noon). */
   past: boolean;
   /** The pieces of the line that were understood, in the order they appear. */
-  read: Array<{ kind: "remind" | "due" | "label" | "assignee"; text: string; start: number; end: number }>;
+  read: Array<{ kind: "remind" | "due" | "label" | "assignee" | "priority"; text: string; start: number; end: number }>;
 }
 
 /** A date or time typed into one field of an opened task (`POST /tasks/parse` with `field`). */
@@ -455,8 +501,14 @@ export function groupTasks<T extends Task>(tasks: readonly T[], now: number, tim
     if (bucket) bucket.push(task);
     else buckets.set(id, [task]);
   }
-  const byTime = (a: T, b: T) => (taskWhen(a)?.at ?? 0) - (taskWhen(b)?.at ?? 0) || a.position - b.position || a.id - b.id;
-  const byPosition = (a: T, b: T) => a.position - b.position || b.createdAt - a.createdAt || b.id - a.id;
+  // Within one day, the more pressing first, then by time; across days (This week, Later), the day still decides.
+  const dayOf = (task: T) => {
+    const when = taskWhen(task);
+    return when ? dayNumber(dayKey(when.at, timeZone)) : 0;
+  };
+  const byPriority = (a: T, b: T) => priorityRank(b.priority) - priorityRank(a.priority);
+  const byTime = (a: T, b: T) => dayOf(a) - dayOf(b) || byPriority(a, b) || (taskWhen(a)?.at ?? 0) - (taskWhen(b)?.at ?? 0) || a.position - b.position || a.id - b.id;
+  const byPosition = (a: T, b: T) => byPriority(a, b) || a.position - b.position || b.createdAt - a.createdAt || b.id - a.id;
   const byCompleted = (a: T, b: T) => (b.completedAt ?? b.updatedAt) - (a.completedAt ?? a.updatedAt) || b.id - a.id;
   return TASK_GROUPS.flatMap((id) => {
     const bucket = buckets.get(id);

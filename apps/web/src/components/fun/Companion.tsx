@@ -7,7 +7,7 @@ import { createRenderer, CSS_W, GROUND_Y, pixelSize, PX_PER_UNIT } from "./toonR
 
 /**
  * A small low-poly animal that lives on the top edge of the chat composer (or the foot of the window when there is
- * none), for morale: a capybara or a duck (Settings → General → Appearance). Toon-shaded and a little pixelated
+ * none), for morale: a capybara or a duck (Settings → Advanced → Companion). Toon-shaded and a little pixelated
  * (toonRenderer.ts); the two differ only in their models and a few numbers (capybaraModel.ts, duckModel.ts), and
  * everything here is shared.
  *

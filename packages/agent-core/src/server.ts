@@ -78,7 +78,7 @@ import { getPendingDraft, clearPendingDraft, setAgentStore, setAttachmentStore, 
 import { AttachmentStore, isAttachmentId, type Attachment } from "./chat/attachments.js";
 import { attachmentRoutes } from "./chat/attachment-routes.js";
 import { ollamaImageDescriber } from "./chat/describe-image.js";
-import { parseContextRefs, REFERENCES_ERROR } from "./agent/references.js";
+import { parseContextRefs, REFERENCES_ERROR, setReferenceSources } from "./agent/references.js";
 import { CORE_GROUP, getToolGroups, LOAD_TOOLS_TOOL_NAME } from "./tools/groups.js";
 import { groupTitle, toolTitle } from "./tools/titles.js";
 import { toolGroupReport } from "./tools/availability.js";
@@ -1091,6 +1091,21 @@ const tasksService = createTasksService(DATA_DIR, {
   },
 });
 app.route("/tasks/", tasksRoutes(() => tasksService));
+// Notes and chats the user names in a message (the composer's pills, [[note:…|…]] and [[chat:…|…]]) are read in for
+// the model here (agent/references.ts). Reading a note never creates the vault: a missing one just can't be read.
+setReferenceSources({
+  note: (path) => {
+    const file = (notesService ??= new NotesService({ ...notesLocation(DATA_DIR, settings.notes.dir), watch: true })).read(path);
+    return { path: file.path, title: file.title, content: file.content };
+  },
+  chat: (id) => {
+    const chat = chatStore.get(id);
+    if (!chat) return null;
+    const messages = (chat.messages ?? []) as RunMessage[];
+    const lastQuestion = [...messages].reverse().find((m) => m.role === "user" && !m.kind)?.content ?? "";
+    return { id: chat.id, title: chat.title || "Untitled chat", lastQuestion, lastAnswer: lastReplyText(messages), messages: messages.length };
+  },
+});
 // The agent's task tools work on the same list, and link a task made in a chat back to that chat.
 setTaskToolService({
   tasks: tasksService,

@@ -99,6 +99,8 @@ interface Props {
    * app actions given here.
    */
   slash?: { goal?: boolean; newChat?: () => void; search?: () => void; quickChat?: () => void };
+  /** Escape in the field (when no menu takes it): an edit of a sent message is left unchanged (`MessageEditor`). */
+  onCancel?: () => void;
 }
 
 export default function MessageInput({
@@ -130,6 +132,7 @@ export default function MessageInput({
   voice,
   toolbarStatus,
   slash,
+  onCancel,
 }: Props) {
   const [canVoice] = React.useState(voiceModeSupported);
   const { agents } = useAgents();
@@ -318,6 +321,7 @@ export default function MessageInput({
             // Where a message can carry references (not a code session's composer), "#" and "T-" suggest tasks.
             onTaskRef={onAddReference}
             slash={slashSetup}
+            onCancel={onCancel}
           />
           {slashSetup && onAddFiles && (
             // "/file": the same file picker as the + menu's Upload files.

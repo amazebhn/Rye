@@ -1,11 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AtSign, AudioLines, BookOpen, Kanban, Paperclip, Search, SquarePen, Target, Wrench, Zap, type LucideIcon,
+  AtSign, AudioLines, BookOpen, Kanban, MessageSquare, NotebookPen, Paperclip, Search, SquarePen, Target, Wrench, Zap, type LucideIcon,
 } from "lucide-react";
-import { formatTaskRef, isClosed, suggestTasks, TASK_STATUS_LABELS, typedTaskRef, type Task } from "@rye/shared";
+import {
+  findContextLinks, findTaskRefs, formatContextLink, formatTaskRef, isClosed, suggestTasks, TASK_STATUS_LABELS, typedTaskRef,
+  type ContextLinkKind, type Task,
+} from "@rye/shared";
 import type { AgentRecord } from "../../utils/types";
-import { refKey, taskRef, type ContextRef, type TaskContextRef } from "../../utils/attachments";
+import { refKey, type ContextRef, type TaskContextRef } from "../../utils/attachments";
 import { useTasksWhen } from "../../utils/tasksApi";
+import { suggestLinkTargets, useLinkTargets, type LinkTarget } from "../../utils/contextLinks";
+import { RefHoverCard, refIconSvg, useRefCard, type RefKind } from "./RefPill";
 import { filterRefOptions, readRecentRefs, recordRecentRef, useRefOptions, type RefOption } from "../../utils/refOptions";
 import { matchSlashCommands, typedSlash, type SlashAction, type SlashCommand, type TypedSlash } from "../../utils/slashCommands";
 import { useAgents } from "../../contexts/AgentContext";
@@ -51,6 +56,47 @@ function createMentionPillNode(agent: AgentRecord): HTMLSpanElement {
 }
 
 /**
+ * A task, note or chat in the message (RefPill.tsx): a pill like an agent's, which writes itself back as `token`
+ * ("T-12", "[[note:path|label]]", "[[chat:id|label]]"), the text the model and the server read.
+ */
+interface RefPillSpec {
+  kind: RefKind;
+  token: string;
+  target: string;
+  label: string;
+  /** A task's number, shown muted before its title. */
+  number?: string;
+}
+
+const taskPillSpec = (task: Task): RefPillSpec => ({ kind: "task", token: formatTaskRef(task), target: String(task.id), label: task.title, number: formatTaskRef(task) });
+
+function linkPillSpec(link: { kind: ContextLinkKind; target: string; label: string }): RefPillSpec | null {
+  const token = formatContextLink(link.kind, link.target, link.label);
+  return token ? { kind: link.kind, token, target: link.target, label: link.label } : null;
+}
+
+function createRefPillNode(spec: RefPillSpec): HTMLSpanElement {
+  const pill = document.createElement("span");
+  pill.className = `ref-pill ref-pill--${spec.kind} ref-pill--inline`;
+  pill.contentEditable = "false";
+  pill.dataset.ref = spec.token;
+  pill.dataset.refKind = spec.kind;
+  pill.dataset.refTarget = spec.target;
+  pill.dataset.refLabel = spec.label;
+  pill.appendChild(refIconSvg(spec.kind));
+  const label = document.createElement("span");
+  label.className = "ref-pill-label";
+  if (spec.number) {
+    const number = document.createElement("span");
+    number.className = "ref-pill-number";
+    number.textContent = spec.number;
+    label.append(number, ` ${spec.label}`);
+  } else label.textContent = spec.label;
+  pill.appendChild(label);
+  return pill;
+}
+
+/**
  * The command at the start of the message ("/goal", "/sop") is coloured, so the field shows a command is on and what
  * follows is for it. Drawn with the CSS Custom Highlight API (`::highlight(rye-slash-command)` in chat.css), which
  * styles a range of the text without changing the field's DOM: the text stays plain text, so typing, the caret and
@@ -77,7 +123,7 @@ function leadingCommandRange(root: HTMLElement, names: ReadonlySet<string>): Ran
   const lead = document.createRange();
   lead.setStart(root, 0);
   lead.setEnd(first, 0);
-  if (lead.toString() !== "" || lead.cloneContents().querySelector("[data-mention-slug], br")) return null;
+  if (lead.toString() !== "" || lead.cloneContents().querySelector("[data-mention-slug], [data-ref], br")) return null;
   const name = /^\/([a-z]+)(?=[\s ]|$)/.exec(first.textContent ?? "")?.[1];
   if (!name || !names.has(name)) return null;
   const range = document.createRange();
@@ -101,6 +147,10 @@ function serializeEditor(root: HTMLElement): string {
       out += `@${slug}`;
       return;
     }
+    if (el.dataset.ref) {
+      out += el.dataset.ref;
+      return;
+    }
     if (el.tagName === "BR") {
       // Ignore a solitary trailing <br> browsers insert as a line-end sentinel.
       if (isRootChild && isLastChild && (out === "" || out.endsWith("\n"))) return;
@@ -118,10 +168,14 @@ function serializeEditor(root: HTMLElement): string {
   return out;
 }
 
-/** Append plain text (upgrading any valid @slug mentions into inline pills) to a fragment. */
+/**
+ * Append plain text to a fragment, upgrading into inline pills: valid @slug mentions, a known task's number ("T-12",
+ * when `taskByNumber` has it) and note and chat links.
+ */
 function buildNodesFromText(
   text: string,
   agentBySlug: ReadonlyMap<string, AgentRecord>,
+  taskByNumber?: ReadonlyMap<number, Task>,
 ): DocumentFragment {
   const frag = document.createDocumentFragment();
   const lines = text.split("\n");
@@ -129,20 +183,30 @@ function buildNodesFromText(
     if (lineIdx > 0) frag.appendChild(document.createElement("br"));
     if (!line) return;
 
-    let last = 0;
+    const hits: Array<{ start: number; end: number; node: () => HTMLElement }> = [];
     for (const m of line.matchAll(MENTION_TOKEN_RE)) {
-      const idx = m.index ?? 0;
-      const prefix = m[1];
-      const slug = m[2];
-      const agent = agentBySlug.get(slug.toLowerCase());
+      const agent = agentBySlug.get(m[2].toLowerCase());
       if (!agent) continue;
-
-      const mentionStart = idx + prefix.length;
-      if (mentionStart > last) {
-        frag.appendChild(document.createTextNode(line.slice(last, mentionStart)));
+      const start = (m.index ?? 0) + m[1].length;
+      hits.push({ start, end: (m.index ?? 0) + m[0].length, node: () => createMentionPillNode(agent) });
+    }
+    if (taskByNumber && taskByNumber.size > 0) {
+      for (const ref of findTaskRefs(line)) {
+        const task = taskByNumber.get(ref.number);
+        if (task) hits.push({ start: ref.start, end: ref.end, node: () => createRefPillNode(taskPillSpec(task)) });
       }
-      frag.appendChild(createMentionPillNode(agent));
-      last = idx + m[0].length;
+    }
+    for (const link of findContextLinks(line)) {
+      const spec = linkPillSpec(link);
+      if (spec) hits.push({ start: link.start, end: link.end, node: () => createRefPillNode(spec) });
+    }
+    hits.sort((a, b) => a.start - b.start);
+    let last = 0;
+    for (const hit of hits) {
+      if (hit.start < last) continue;
+      if (hit.start > last) frag.appendChild(document.createTextNode(line.slice(last, hit.start)));
+      frag.appendChild(hit.node());
+      last = hit.end;
     }
     if (last < line.length) {
       frag.appendChild(document.createTextNode(line.slice(last)));
@@ -151,17 +215,18 @@ function buildNodesFromText(
   return frag;
 }
 
+/** An inline pill: an agent's tag, or a task, note or chat. */
 function isMentionPill(node: Node | null): node is HTMLElement {
   return Boolean(
     node &&
       node.nodeType === Node.ELEMENT_NODE &&
-      (node as HTMLElement).dataset.mentionSlug,
+      ((node as HTMLElement).dataset.mentionSlug || (node as HTMLElement).dataset.ref),
   );
 }
 
 interface ActiveQuery {
   /** What is being typed at the caret: an agent's tag ("@mar"), a task ("#", "#invoice", "T-1") or a command ("/go"). */
-  kind: "agent" | "task" | "slash";
+  kind: "agent" | "task" | "slash" | "link";
   textNode: Text;
   atOffset: number;
   endOffset: number;
@@ -216,6 +281,12 @@ function getActiveQueryAtCaret(root: HTMLElement, tasks: boolean, commands: Slas
   if (m) {
     const atOffset = range.startOffset - m[1].length - 1;
     return { kind: "agent", textNode, atOffset, endOffset: range.startOffset, query: m[1] };
+  }
+  // A note or chat: "[[" and what narrows it (Obsidian's way of linking), not inside code.
+  const link = tasks ? /\[\[([^\]|\n[]{0,60})$/.exec(before) : null;
+  const inCode = link ? (textBeforeCaret(root, range).slice(0, -(link[0].length)).match(/`/g) ?? []).length % 2 === 1 : false;
+  if (link && !inCode) {
+    return { kind: "link", textNode, atOffset: range.startOffset - link[1].length - 2, endOffset: range.startOffset, query: link[1] };
   }
   // A task: "#…" or "T-…". Read from the whole message so far (what is code depends on earlier lines), and
   // only when this stretch of text could hold one; it must lie in this text node to be replaced.
@@ -415,7 +486,13 @@ export default function MentionComposer({
 
   // Tasks, from the tab's list: asked for the first time a "#", "T-" or "/task" is typed, never before.
   const typingTask = Boolean(onTaskRef) && activeQuery?.kind === "task";
-  const taskList = useTasksWhen(typingTask || listing === "task");
+  // Also when the text holds a task's number, so a draft or an edited message draws it as a pill.
+  const hasTaskText = Boolean(onTaskRef) && /\bT-\d/.test(value);
+  const taskList = useTasksWhen(typingTask || listing === "task" || hasTaskText);
+  const taskByNumber = useMemo(() => new Map(taskList.tasks.map((t) => [t.number, t] as const)), [taskList.tasks]);
+  // Notes and other chats, asked for the first time "[[" is typed.
+  const typingLink = Boolean(onTaskRef) && activeQuery?.kind === "link";
+  const linkTargets = useLinkTargets(typingLink);
   /**
    * The "#", "T-" or "/" the user turned down, by where it starts: Escape, or (a task) a space typed when nothing
    * matched. It stays plain text however the words after it go on, until the caret leaves it. (`dismissed` alone
@@ -425,6 +502,9 @@ export default function MentionComposer({
   const declined = Boolean(activeQuery && declinedTask.current?.node === activeQuery.textNode && declinedTask.current.offset === activeQuery.atOffset);
   const taskMatches: Task[] = typingTask && !dismissed && !declined && activeQuery
     ? suggestTasks(taskList.tasks, activeQuery.query, Date.now(), taskList.timeZone)
+    : [];
+  const linkMatches: LinkTarget[] = typingLink && !dismissed && !declined && activeQuery && linkTargets.loaded
+    ? suggestLinkTargets(linkTargets, activeQuery.query)
     : [];
   const nothingAfterSpace = typingTask && !declined && taskList.loaded && taskMatches.length === 0 && Boolean(activeQuery && /\s/.test(activeQuery.query));
   useEffect(() => {
@@ -454,7 +534,7 @@ export default function MentionComposer({
   }, [slashOpen, typed, listing, taskList, agents, refList.options, recentRefs]);
 
   /** How many suggestions can be chosen right now (only one list shows at a time). */
-  const suggested = matches.length || taskMatches.length || commandMatches.length || (slashPicks?.length ?? 0);
+  const suggested = matches.length || taskMatches.length || linkMatches.length || commandMatches.length || (slashPicks?.length ?? 0);
 
   // Focus when requested (e.g. after streaming completes)
   useEffect(() => {
@@ -490,30 +570,37 @@ export default function MentionComposer({
 
   // Hydrate DOM only on external value changes (send clear, chat switch, starter pick, queued edit)
   // or when the agent list finishes loading while a draft already contains @mentions.
+  const lastHydratedTaskCountRef = useRef(0);
   useEffect(() => {
     const el = editorRef.current;
     if (!el) return;
     const agentsJustLoaded =
       lastHydratedAgentCountRef.current === 0 && agentBySlug.size > 0 && value.includes("@");
+    // The same for a draft holding a task's number, once the task list arrives (only when one isn't a pill yet, and
+    // never while the field is being typed in: "T-1" on its way to "T-12" must not turn into T-1's pill).
+    const tasksJustLoaded =
+      lastHydratedTaskCountRef.current === 0 && taskByNumber.size > 0 && hasTaskText &&
+      document.activeElement !== el && !el.querySelector("[data-ref-kind='task']");
     // Note that the agents have loaded even when nothing is redrawn now. Otherwise the first "@" typed
     // or pasted later looks like "agents just loaded" and redraws the field, which moves the caret to
     // the end and leaves the browser's undo history pointing at nodes that are gone.
     lastHydratedAgentCountRef.current = agentBySlug.size;
-    if (value === lastEmittedRef.current && !agentsJustLoaded) return;
+    lastHydratedTaskCountRef.current = taskByNumber.size;
+    if (value === lastEmittedRef.current && !agentsJustLoaded && !tasksJustLoaded) return;
 
     lastEmittedRef.current = value;
     lastHydratedAgentCountRef.current = agentBySlug.size;
 
     el.innerHTML = "";
     if (value) {
-      el.appendChild(buildNodesFromText(value, agentBySlug));
+      el.appendChild(buildNodesFromText(value, agentBySlug, onTaskRef ? taskByNumber : undefined));
       // If focused, keep caret at the end after external insertion (e.g. clicking an example).
       if (document.activeElement === el && el.lastChild) {
         placeCaretAfter(el.lastChild);
       }
     }
     setActiveQuery(null);
-  }, [value, agentBySlug]);
+  }, [value, agentBySlug, taskByNumber, hasTaskText, onTaskRef]);
 
   /*
    * Arrowing through a tag takes three steps: the caret beside it, then "in" it (the tag ringed, the
@@ -522,6 +609,22 @@ export default function MentionComposer({
    * the step is remembered here and dropped as soon as the caret moves anywhere else.
    */
   const focusedPillRef = useRef<HTMLElement | null>(null);
+  // A task, note or chat pill's card: shown while it is hovered, clicked, or stepped into with the arrows.
+  const card = useRefCard();
+  const cardRef = useRef(card);
+  cardRef.current = card;
+  // A card opened by a click or tap closes on a press anywhere but its pill or itself (a phone has no hover to end).
+  useEffect(() => {
+    const anchor = card.anchor;
+    if (!anchor) return;
+    const away = (e: PointerEvent) => {
+      const target = e.target as Element | null;
+      if (!target || anchor.contains(target) || target.closest(".ref-card")) return;
+      cardRef.current.close();
+    };
+    document.addEventListener("pointerdown", away, true);
+    return () => document.removeEventListener("pointerdown", away, true);
+  }, [card.anchor]);
   const focusPill = useCallback((pill: HTMLElement | null) => {
     const el = editorRef.current;
     const previous = focusedPillRef.current;
@@ -529,6 +632,8 @@ export default function MentionComposer({
     focusedPillRef.current = pill;
     pill?.classList.add("is-caret");
     el?.classList.toggle("has-caret-pill", Boolean(pill));
+    if (pill?.dataset.ref) cardRef.current.show(pill, 0);
+    else if (previous?.dataset.ref) cardRef.current.close();
   }, []);
 
   useEffect(() => {
@@ -626,52 +731,18 @@ export default function MentionComposer({
   const chooseSlashPick = useCallback(
     (query: ActiveQuery, pick: SlashPick) => {
       if (pick.type === "agent") return replaceWithPillRef.current(query.textNode, query.atOffset, query.endOffset, pick.agent);
+      if (pick.type === "task") return replaceWithPillRef.current(query.textNode, query.atOffset, query.endOffset, taskPillSpec(pick.task));
       replaceTyped(query, "");
-      if (pick.type === "task") return slash?.onRef(taskRef(pick.task));
       if (pick.option.ref.type === "sop" || pick.option.ref.type === "tool") recordRecentRef(pick.option.ref.type, refKey(pick.option.ref));
       slash?.onRef(pick.option.ref);
     },
     [replaceTyped, slash],
   );
 
-  /**
-   * A task chosen from the suggestions: what was typed ("#", "#invoice", "t-1") becomes its number ("T-12", and a space
-   * unless one follows), so the sentence reads as written, and the task goes to the message as a chip.
-   */
-  const chooseTask = useCallback(
-    (query: ActiveQuery, task: Task) => {
-      const { textNode, atOffset, endOffset } = query;
-      const full = textNode.textContent ?? "";
-      if (!textNode.parentNode || endOffset > full.length) return;
-      const text = `${formatTaskRef(task)}${/^\s/.test(full.slice(endOffset)) ? "" : " "}`;
-      const sel = window.getSelection();
-      if (!sel) return;
-      // Undoably: select what was typed and replace it (see insertHtmlUndoable).
-      const typed = document.createRange();
-      typed.setStart(textNode, atOffset);
-      typed.setEnd(textNode, endOffset);
-      sel.removeAllRanges();
-      sel.addRange(typed);
-      if (!insertTextUndoable(text)) {
-        textNode.textContent = `${full.slice(0, atOffset)}${text}${full.slice(endOffset)}`;
-        const caret = document.createRange();
-        caret.setStart(textNode, atOffset + text.length);
-        caret.collapse(true);
-        sel.removeAllRanges();
-        sel.addRange(caret);
-      }
-      setActiveQuery(null);
-      setMentionIndex(0);
-      setDismissed(false);
-      emitChange();
-      onTaskRef?.(taskRef(task));
-    },
-    [emitChange, onTaskRef],
-  );
-
   /** Replace an @query range inside a text node with an atomic pill + trailing space. */
   const replaceWithPill = useCallback(
-    (textNode: Text, atOffset: number, endOffset: number, agent: AgentRecord, trailingChar = " ") => {
+    (textNode: Text, atOffset: number, endOffset: number, agent: AgentRecord | RefPillSpec, trailingChar = " ") => {
+      const makePill = () => ("slug" in agent ? createMentionPillNode(agent) : createRefPillNode(agent));
       const full = textNode.textContent ?? "";
       const before = full.slice(0, atOffset);
       const after = full.slice(endOffset);
@@ -688,7 +759,7 @@ export default function MentionComposer({
         current.removeAllRanges();
         current.addRange(typed);
         const replacement = document.createDocumentFragment();
-        const marked = createMentionPillNode(agent);
+        const marked = makePill();
         marked.dataset.mentionNew = "1";
         replacement.appendChild(marked);
         replacement.appendChild(document.createTextNode(trailingChar));
@@ -710,7 +781,7 @@ export default function MentionComposer({
 
       const frag = document.createDocumentFragment();
       if (before) frag.appendChild(document.createTextNode(before));
-      const pill = createMentionPillNode(agent);
+      const pill = makePill();
       frag.appendChild(pill);
       const afterText = document.createTextNode(`${trailingChar}${after}`);
       frag.appendChild(afterText);
@@ -734,14 +805,32 @@ export default function MentionComposer({
     },
     [emitChange],
   );
-  /** For "/agent", chosen above (`chooseSlashPick`). */
+  /** For "/agent" and "/task", chosen above (`chooseSlashPick`). */
   const replaceWithPillRef = useRef(replaceWithPill);
   replaceWithPillRef.current = replaceWithPill;
+
+  /**
+   * A task chosen from the suggestions: what was typed ("#", "#invoice", "t-1") becomes the task's pill in the text
+   * (written back as its number, "T-12"), so the sentence reads as written: "take another look at T-12".
+   */
+  const chooseTask = useCallback(
+    (query: ActiveQuery, task: Task) => replaceWithPill(query.textNode, query.atOffset, query.endOffset, taskPillSpec(task)),
+    [replaceWithPill],
+  );
+
+  /** A note or chat chosen after "[[": what was typed becomes its pill (written back as `[[note:…|…]]`). */
+  const chooseLink = useCallback(
+    (query: ActiveQuery, target: LinkTarget) => {
+      const spec = linkPillSpec(target);
+      if (spec) replaceWithPill(query.textNode, query.atOffset, query.endOffset, spec);
+    },
+    [replaceWithPill],
+  );
 
   /** Auto-upgrade a manually typed `@slug ` into an inline pill on space. */
   const tryAutoUpgradeTypedMention = useCallback(() => {
     const el = editorRef.current;
-    if (!el || agentBySlug.size === 0) return false;
+    if (!el || (agentBySlug.size === 0 && taskByNumber.size === 0)) return false;
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0 || !sel.isCollapsed) return false;
     const range = sel.getRangeAt(0);
@@ -749,6 +838,14 @@ export default function MentionComposer({
 
     const textNode = range.startContainer as Text;
     const before = (textNode.textContent ?? "").slice(0, range.startOffset).replace(/\u00A0/g, " ");
+    // A task's number typed out ("T-12 ") becomes its pill, when there is such a task.
+    const typedTask = onTaskRef ? /(?:^|[\s(])T-(\d{1,6})([\s])$/.exec(before) : null;
+    const task = typedTask ? taskByNumber.get(Number(typedTask[1])) : undefined;
+    if (typedTask && task) {
+      const end = range.startOffset;
+      replaceWithPill(textNode, end - typedTask[1].length - 2 - typedTask[2].length, end, taskPillSpec(task), typedTask[2]);
+      return true;
+    }
     const m = before.match(COMPLETED_MENTION_RE);
     if (!m) return false;
     const agent = agentBySlug.get(m[1].toLowerCase());
@@ -757,7 +854,7 @@ export default function MentionComposer({
     const atOffset = range.startOffset - m[1].length - m[2].length - 1;
     replaceWithPill(textNode, atOffset, range.startOffset, agent, m[2]);
     return true;
-  }, [agentBySlug, replaceWithPill]);
+  }, [agentBySlug, taskByNumber, onTaskRef, replaceWithPill]);
 
   function handleInput() {
     paintCommand();
@@ -786,6 +883,7 @@ export default function MentionComposer({
         if (commandMatches.length > 0) chooseCommand(activeQuery, commandMatches[mentionIndex % commandMatches.length]);
         else if (slashPicks && slashPicks.length > 0) chooseSlashPick(activeQuery, slashPicks[mentionIndex % slashPicks.length]);
         else if (taskMatches.length > 0) chooseTask(activeQuery, taskMatches[mentionIndex % taskMatches.length]);
+        else if (linkMatches.length > 0) chooseLink(activeQuery, linkMatches[mentionIndex % linkMatches.length]);
         else replaceWithPill(activeQuery.textNode, activeQuery.atOffset, activeQuery.endOffset, matches[mentionIndex % matches.length]);
         return;
       }
@@ -862,6 +960,14 @@ export default function MentionComposer({
       }
     }
 
+    // Escape closes a pill's card before anything else it would do.
+    if (e.key === "Escape" && card.anchor) {
+      e.preventDefault();
+      card.close();
+      return;
+    }
+    if (card.anchor && e.key !== "Shift") card.close();
+
     if (e.key === "Escape" && onCancel) {
       e.preventDefault();
       onCancel();
@@ -915,10 +1021,11 @@ export default function MentionComposer({
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0) return;
     // One undo step for the whole paste (see insertHtmlUndoable); the editor is pre-wrap, so spacing survives.
-    if (!insertHtmlUndoable(fragmentHtml(buildNodesFromText(text, agentBySlug)))) {
+    const tasksForPaste = onTaskRef ? taskByNumber : undefined;
+    if (!insertHtmlUndoable(fragmentHtml(buildNodesFromText(text, agentBySlug, tasksForPaste)))) {
       const range = sel.getRangeAt(0);
       range.deleteContents();
-      const frag = buildNodesFromText(text, agentBySlug);
+      const frag = buildNodesFromText(text, agentBySlug, tasksForPaste);
       const lastInserted = frag.lastChild;
       range.insertNode(frag);
       if (lastInserted) placeCaretAfter(lastInserted);
@@ -1109,6 +1216,32 @@ export default function MentionComposer({
         </div>
       )}
 
+      {linkMatches.length > 0 && activeQuery && (
+        <div role="listbox" aria-label="Link a note or chat" className="mention-popover mention-popover--links">
+          {linkMatches.map((t, i) => {
+            const active = i === mentionIndex % linkMatches.length;
+            const Icon = t.kind === "note" ? NotebookPen : MessageSquare;
+            return (
+              <button
+                key={`${t.kind}:${t.target}`}
+                type="button"
+                role="option"
+                aria-selected={active}
+                className={`mention-popover-item mention-link${active ? " is-active" : ""}`}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  chooseLink(activeQuery, t);
+                }}
+              >
+                <Icon size={14} className="mention-link-icon" aria-hidden="true" />
+                <span className="mention-link-label">{t.label}</span>
+                <span className="mention-link-detail">{t.detail}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       <div
         ref={editorRef}
         className={`${className} chat-input--rich`}
@@ -1121,9 +1254,31 @@ export default function MentionComposer({
         onInput={handleInput}
         onKeyDown={handleKeyDown}
         onKeyUp={refreshQuery}
-        onClick={refreshQuery}
+        onClick={(e) => {
+          refreshQuery();
+          // A click on a task, note or chat pill shows its card at once (a touch screen has no hover).
+          const pill = (e.target as HTMLElement).closest<HTMLElement>("[data-ref]");
+          if (pill) card.show(pill, 0);
+        }}
         onPaste={handlePaste}
+        onPointerOver={(e) => {
+          const pill = (e.target as HTMLElement).closest<HTMLElement>("[data-ref]");
+          if (pill && e.pointerType === "mouse") card.show(pill);
+        }}
+        onPointerOut={(e) => {
+          if ((e.target as HTMLElement).closest("[data-ref]")) card.hide();
+        }}
       />
+      {card.anchor?.isConnected && card.anchor.dataset.refKind && (
+        <RefHoverCard
+          anchor={card.anchor}
+          kind={card.anchor.dataset.refKind as RefKind}
+          target={card.anchor.dataset.refTarget ?? ""}
+          label={card.anchor.dataset.refLabel ?? ""}
+          task={card.anchor.dataset.refKind === "task" ? taskList.tasks.find((t) => String(t.id) === card.anchor?.dataset.refTarget) : undefined}
+          onHold={card.hold}
+        />
+      )}
     </>
   );
 }

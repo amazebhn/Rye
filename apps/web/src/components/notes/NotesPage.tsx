@@ -21,6 +21,7 @@ import SidebarButton from "../shell/SidebarButton";
 import { attachmentUrl, createNote, createNoteFolder, fetchNote, fetchNoteLinks, fetchNoteOutline, fetchNotesTree, moveNote, NotesApiError, subscribeNotesEvents, trashNote } from "../../utils/notesApi";
 import { useSyncRefresh } from "../../utils/sync";
 import { useIsMobile } from "../../utils/viewport";
+import { isImagePath } from "./editor/blocks";
 import type { CompletionData } from "./editor/completions";
 import type { LinkClick } from "./editor/livePreviewPlugin";
 import NoteEditor, { type NoteEditorHandle, type OutlineEntry } from "./editor/NoteEditor";
@@ -334,6 +335,14 @@ export default function NotesPage({ path, focus = null, onNavigate }: NotesPageP
 
   const catalog = useMemo(() => (tree ? linkCatalog(tree.notes, tree.attachments.map((file) => file.path)) : null), [tree]);
   const linkExists = useCallback((target: string) => !catalog || !path || resolveNoteLink(catalog, target, path) !== null, [catalog, path]);
+  // A picture the note names (`![[a.png]]`, `![](pics/a.png)`), found the way links are, served from the vault.
+  const resolveImage = useCallback(
+    (target: string) => {
+      const found = catalog && path ? resolveNoteLink(catalog, target, path) : null;
+      return found && isImagePath(found) ? attachmentUrl(found) : null;
+    },
+    [catalog, path],
+  );
   const completion = useMemo<CompletionData>(() => ({ path: path ?? "", notes: tree?.notes ?? [], tags: tree?.tags ?? [], outline: fetchNoteOutline }), [tree, path]);
 
   const fail = useCallback((err: unknown) => {
@@ -780,7 +789,7 @@ export default function NotesPage({ path, focus = null, onNavigate }: NotesPageP
       <div className="notes-columns">
         <div className="notes-body">
         {bar}
-        {ready && <NotePrint getText={printText} />}
+        {ready && <NotePrint getText={printText} resolveImage={resolveImage} />}
         {ready ? (
           <NoteEditor
             key={readyKey}
@@ -793,6 +802,7 @@ export default function NotesPage({ path, focus = null, onNavigate }: NotesPageP
             label={name}
             completion={completion}
             linkExists={linkExists}
+            resolveImage={resolveImage}
             onChange={() => sessionRef.current?.changed()}
             onBlur={() => void sessionRef.current?.flush()}
             onLink={onLink}

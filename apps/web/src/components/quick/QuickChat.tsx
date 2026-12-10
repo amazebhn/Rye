@@ -90,15 +90,19 @@ export default function QuickChat({ replyModel, canNew, canSave, onNew, onSave, 
   const toggleKey = shortcutLabel(useShortcut("quickChat"));
   const panelRef = useRef<HTMLDivElement>(null);
 
-  // Focus moves into the composer on open and goes back where it was on close.
+  // Focus moves into the composer on open and goes back where it was on close: the element that had it, else the
+  // chat's composer, so a keyboard user who opened it with "/quick" or the shortcut carries on typing. Never an
+  // element inside the card itself (mounted again while it had focus, it took its own composer as "where it was",
+  // which is gone once it closes, and focus fell to the page). Left alone when focus went somewhere on purpose.
   useEffect(() => {
     const active = document.activeElement;
-    const back = active instanceof HTMLElement && active !== document.body ? active : null;
+    const back = active instanceof HTMLElement && active !== document.body && !active.closest(".quick-chat") ? active : null;
     focusQuickChatComposer();
     return () => {
-      if (back?.isConnected && (!document.activeElement || document.activeElement === document.body)) {
-        requestAnimationFrame(() => back.focus({ preventScroll: true }));
-      }
+      if (document.activeElement && document.activeElement !== document.body) return;
+      const target =
+        back?.isConnected ? back : [...document.querySelectorAll<HTMLElement>(".chat-input")].find((el) => !el.closest(".quick-chat")) ?? null;
+      if (target) requestAnimationFrame(() => target.focus({ preventScroll: true }));
     };
   }, []);
 

@@ -31,6 +31,7 @@
 
 import type { SyntaxNode, SyntaxNodeRef, Tree } from "@lezer/common";
 import { parseWikiLink } from "@rye/shared";
+import { calloutAt, calloutDefaultTitle, CHECKBOX_COLS, type CalloutSpec } from "./blocks";
 import { frontMatterRange } from "./noteSyntax";
 
 export interface TextLine {
@@ -59,12 +60,19 @@ export type WidgetSpec =
   | { kind: "bullet" }
   | { kind: "rule" }
   /** In place of a code block's opening fence: its language, or nothing. */
-  | { kind: "codeinfo"; lang: string };
+  | { kind: "codeinfo"; lang: string }
+  /**
+   * In place of a callout's `[!type]` (and its fold sign): its icon, then its type as the title when it
+   * has none of its own (`title`).
+   */
+  | { kind: "callout"; icon: string; title: string | null }
+  /** After a folding callout's title, as in Obsidian: the chevron that opens or closes its body (`open`: it shows). */
+  | { kind: "calloutFold"; open: boolean };
 
 export type Deco =
   /** Not drawn at all. Atomic. */
   | { type: "hide"; from: number; to: number }
-  /** Drawn as a widget instead. Atomic. */
+  /** Drawn as a widget instead (atomic); where `from` is `to`, a widget inserted there, replacing nothing. */
   | { type: "widget"; from: number; to: number; widget: WidgetSpec }
   | { type: "mark"; from: number; to: number; class: string; attrs?: Record<string, string> }
   /** A class on the whole line; `cols` is how many fixed-width columns its prefix takes (a list's hanging indent). */
@@ -77,10 +85,22 @@ export interface PreviewOptions {
   viewport?: readonly Span[];
   /** Whether a wikilink's target exists; when given, links that lead nowhere are marked `is-unresolved`. */
   linkExists?: (target: string) => boolean;
+  /**
+   * The images drawn under their line (blocks.ts, `blockLayout`), by where their syntax starts; `only`:
+   * the line holds nothing else. Others stay as written. Default: none.
+   */
+  images?: (from: number) => { only: boolean } | null;
+  /** Whether a folded callout's body is hidden, by the callout's start. Default: its fold sign is `-` and no selection is in its body. */
+  calloutCollapsed?: (callout: CalloutSpec) => boolean;
+  /**
+   * Whether a block of pictures is drawn under the line starting at `lineFrom` (blocks.ts, `imagesBelow`).
+   * A callout's last line with one under it doesn't close the box: the pictures, drawn in its tint, do.
+   */
+  blockBelow?: (lineFrom: number) => boolean;
 }
 
-/** How wide a rendered checkbox is, in the fixed-width columns list prefixes are measured in. */
-export const CHECKBOX_COLS = 2;
+/** How wide a rendered checkbox is, in the fixed-width columns list prefixes are measured in (kept in blocks.ts, which needs it too). */
+export { CHECKBOX_COLS };
 const TAB_COLS = 4;
 
 /** Blocks that are raw as a whole while the selection is anywhere inside them. */
@@ -206,10 +226,13 @@ export function livePreview(doc: DocLike, tree: Tree, selections: readonly Span[
     else hide(node.from, node.to);
   };
 
-  /** A quote's `>` shows while the cursor is on its line. */
+  /**
+   * A quote's `>` shows while the cursor is on its line, and on every line of a block that is raw as a
+   * whole (a quoted table or code block with the cursor in it), so its columns line up as typed.
+   */
   const quoteMark = (node: SyntaxNodeRef) => {
     const line = doc.lineAt(node.from);
-    if (lineTouched(line)) mark(node.from, node.to, "cm-md-mark");
+    if (lineTouched(line) || inRawBlock(line.from, line.to)) mark(node.from, node.to, "cm-md-mark");
     else hide(node.from, node.to + (line.text[node.to - line.from] === " " ? 1 : 0));
   };
 
@@ -297,7 +320,8 @@ export function livePreview(doc: DocLike, tree: Tree, selections: readonly Span[
     // The item's other lines hang from where its text starts.
     eachLine({ from: first.to + 1, to: item.to }, within, (line) => {
       if (line.from <= first.from || !line.text.trim()) return;
-      const shown = lineTouched(line);
+      // A quote's `>` takes columns where it shows (quoteMark).
+      const shown = lineTouched(line) || inRawBlock(line.from, line.to);
       let end = line.from;
       while (end < line.to && /[ \t>]/.test(line.text[end - line.from])) end++;
       const info = lineInfo(line.from);
@@ -308,6 +332,33 @@ export function livePreview(doc: DocLike, tree: Tree, selections: readonly Span[
       info.classes.delete("is-done");
       info.classes.add("cm-md-li-cont");
     });
+  };
+
+  const collapsed =
+    options.calloutCollapsed ??
+    ((callout: CalloutSpec) => callout.fold === "-" && callout.to > callout.headerTo && !touches(callout.headerTo + 1, callout.to));
+
+  /**
+   * A callout: a box in its type's colour, drawn line by line (so its body stays live preview; each
+   * line's `>` follows the cursor like a quote's), headed by its icon. `[!type]` shows, muted, while
+   * the cursor is on the first line. A folded one's body is hidden by blocksField.ts; its first line
+   * then closes the box.
+   */
+  const calloutLines = (callout: CalloutSpec, within: Span) => {
+    const shut = collapsed(callout);
+    const header = doc.lineAt(callout.from);
+    const last = shut ? header : doc.lineAt(callout.to);
+    eachLine(callout, within, (line) => {
+      const first = line.from === header.from;
+      const closes = line.from === last.from && !options.blockBelow?.(line.from);
+      lineClass(line.from, `cm-md-callout cm-md-callout-${callout.style.color}${first ? " is-first is-title" : ""}${closes ? " is-last" : ""}`);
+    });
+    if (header.from < within.from || header.from > within.to) return;
+    if (lineTouched(header)) mark(callout.markerFrom, callout.markerTo, "cm-md-mark");
+    else {
+      widget(callout.markerFrom, callout.markerTo, { kind: "callout", icon: callout.style.icon, title: callout.title ? null : calloutDefaultTitle(callout.type) });
+      if (callout.fold) widget(callout.titleTo, callout.titleTo, { kind: "calloutFold", open: !shut });
+    }
   };
 
   const visit = (node: SyntaxNodeRef, within: Span): boolean | void => {
@@ -412,13 +463,19 @@ export function livePreview(doc: DocLike, tree: Tree, selections: readonly Span[
         return;
       }
       case "Image":
-        // Shown as written until images are drawn in place.
-        mark(node.from, node.to, "cm-md-embed");
+        // Drawn under its line (blocksField.ts). On a line of its own the line becomes the image away
+        // from the cursor; beside other text its syntax hides like any inline element's.
+        if (options.images?.(node.from)?.only === false && !touches(node.from, node.to)) hide(node.from, node.to);
+        else mark(node.from, node.to, "cm-md-embed");
         return false;
 
       case "Wikilink":
       case "Embed": {
         const embed = name === "Embed";
+        if (embed && options.images?.(node.from)?.only === false && !touches(node.from, node.to)) {
+          hide(node.from, node.to);
+          return false;
+        }
         const innerFrom = node.from + (embed ? 3 : 2);
         const innerTo = node.to - 2;
         const inner = doc.sliceString(innerFrom, innerTo);
@@ -446,7 +503,22 @@ export function livePreview(doc: DocLike, tree: Tree, selections: readonly Span[
 
       case "Blockquote": {
         let depth = 1;
-        for (let up = node.node.parent; up; up = up.parent) if (up.name === "Blockquote") depth++;
+        let outermost: SyntaxNode = node.node;
+        for (let up = node.node.parent; up; up = up.parent) {
+          if (up.name !== "Blockquote") continue;
+          depth++;
+          outermost = up;
+        }
+        const callout = node.node.parent?.name === "Document" ? calloutAt(doc, node.from, node.to) : null;
+        if (callout) {
+          calloutLines(callout, within);
+          return;
+        }
+        // A quote inside a callout is drawn inside its box: a bar at the box's text, in the box's colour.
+        if (depth > 1 && outermost.parent?.name === "Document" && calloutAt(doc, outermost.from, outermost.to)) {
+          eachLine(node, within, (line) => lineClass(line.from, `cm-md-callout-quote${depth > 2 ? " cm-md-callout-quote-2" : ""}`));
+          return;
+        }
         eachLine(node, within, (line) => lineClass(line.from, `cm-md-quote${depth > 1 ? ` cm-md-quote-${Math.min(depth, 3)}` : ""}`));
         return;
       }
@@ -498,8 +570,11 @@ export function livePreview(doc: DocLike, tree: Tree, selections: readonly Span[
         return false;
       }
       case "Table":
-        // Raw, in a fixed-width face so the columns line up as typed, until tables are drawn.
+        // What a table is while a selection is in it (or it isn't at the top level): its lines as typed, in
+        // a fixed-width face so the columns line up. Otherwise blocksField.ts draws it over these lines.
         eachLine(node, within, (line) => lineClass(line.from, "cm-md-table"));
+        // A table in a quote or a callout still has the quote's marks on its lines.
+        for (let child = node.node.firstChild; child; child = child.nextSibling) if (child.name === "QuoteMark") quoteMark(child);
         return false;
 
       case "HTMLBlock":
@@ -536,7 +611,7 @@ export function livePreview(doc: DocLike, tree: Tree, selections: readonly Span[
 
 /** The hidden and replaced ranges: what the cursor steps over whole. */
 export function atomicSpans(decos: readonly Deco[]): Span[] {
-  return decos.flatMap((deco) => (deco.type === "hide" || deco.type === "widget" ? [{ from: deco.from, to: deco.to }] : []));
+  return decos.flatMap((deco) => ((deco.type === "hide" || deco.type === "widget") && deco.to > deco.from ? [{ from: deco.from, to: deco.to }] : []));
 }
 
 // ── Edits ────────────────────────────────────────────────────────────────

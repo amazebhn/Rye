@@ -272,7 +272,8 @@ import { mightBeWrittenToolCall, parseWrittenToolCalls, toToolCalls } from "./te
 import { attachmentsForModel, mentionsAttachments, withoutImages } from "./attachments.js";
 import type { Attachment, AttachmentStore } from "../chat/attachments.js";
 import { READ_ATTACHMENT_TOOL } from "../tools/attachments.js";
-import { referencesForModel, refLogName, type ContextRef } from "./references.js";
+import { inlineRefs, referencesForModel, refLogName, type ContextRef } from "./references.js";
+import { taskIdForNumber } from "../tools/tasks.js";
 
 const SESSIONS_DIR = join(DATA_DIR, "sessions");
 
@@ -937,8 +938,10 @@ async function* runAgentTurn(
   if (leanAgent && agent.tool_groups.includes(CORE_GROUP)) enabledGroups.add(CORE_GROUP);
   // Files attached now or earlier in the chat can be read again.
   if (!leanAgent && ((attachments?.items.length ?? 0) > 0 || mentionsAttachments(history))) enabledGroups.add("attachments");
-  // SOPs and tools the user picked for this message. A low-context agent's tool set stays fixed.
-  const referenced = referencesForModel(refs ?? [], { sops: sopStore, toolGroups });
+  // SOPs and tools the user picked for this message, and the tasks, notes and chats named in its text (the composer's
+  // pills: "T-12", [[note:…|…]], [[chat:…|…]]). A low-context agent's tool set stays fixed.
+  refs = [...(refs ?? []), ...inlineRefs(userMessage, taskIdForNumber, refs ?? [])];
+  const referenced = referencesForModel(refs, { sops: sopStore, toolGroups });
   if (!leanAgent) for (const g of referenced.groups) if (g !== CORE_GROUP) enabledGroups.add(g);
   // An investigation group brings the investigation log's tools with it (GROUP_COMPANIONS).
   if (!leanAgent) for (const g of withCompanions([...enabledGroups], toolGroups)) enabledGroups.add(g);

@@ -338,6 +338,7 @@
    (measured). The line is padded by the prefix and its first row pulled back by it: wrapped rows
    hang under the item's text. */
 .notes-editor .cm-md-quote,
+.notes-editor .cm-md-callout,
 .notes-editor .cm-md-li,
 .notes-editor .cm-md-li-cont {
   padding-left: calc(var(--md-quote-pad, 0px) + var(--md-cols, 0) * var(--md-ch, 0.6em));
@@ -392,10 +393,147 @@
 .notes-editor .cm-line.cm-md-codeblock.is-first.is-last { border-radius: var(--radius-md); box-shadow: inset 0 0 0 1px var(--main-border); }
 .notes-editor .cm-md-codeinfo { color: var(--main-fg-faint); font-family: var(--font-ui); font-size: 11.5px; }
 
-/* Front matter and tables stay as typed, in a fixed-width face. */
+/* Front matter stays as typed, in a fixed-width face; so does a table while the cursor is in it. */
 .notes-editor .cm-md-frontmatter { color: var(--main-fg-faint); font-family: var(--notes-mono); font-size: 12.5px; font-variant-ligatures: none; }
 .notes-editor .cm-md-frontmatter.is-last { padding-bottom: 8px; }
 .notes-editor .cm-md-table { font-family: var(--notes-mono); font-size: 13px; font-variant-ligatures: none; }
+
+/* A table away from the cursor (blocksField.ts): the app's document tables, hairlines between rows and
+   a header on the surface. A wide one scrolls sideways inside its own frame, never the page. */
+/* `contain: inline-size`: the table's own width never widens the editor's column (its content is a
+   flex item that would otherwise grow to fit the widest row and slide out from under the note). */
+.notes-editor .cm-md-table-widget { padding: 4px 0 8px; cursor: text; contain: inline-size; }
+.notes-editor .cm-md-table-scroll { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; }
+/* A side with more of the table beyond it fades out (blocksField.ts `watchEdges` sets the classes as it
+   scrolls and resizes), since the scrollbar may be hidden until used. A mask: only its opacity counts,
+   so any opaque token draws it, and nothing in the layout moves. The second layer keeps a scrollbar
+   that takes room (--md-scrollbar, 0 for an overlay one) whole. */
+.notes-editor .cm-md-table-scroll.is-fade-start,
+.notes-editor .cm-md-table-scroll.is-fade-end {
+  --md-fade: 32px;
+  --md-fade-a: var(--main-fg);
+  --md-fade-b: var(--main-fg);
+  -webkit-mask-image: linear-gradient(to right, var(--md-fade-a), var(--main-fg) var(--md-fade), var(--main-fg) calc(100% - var(--md-fade)), var(--md-fade-b)), linear-gradient(var(--main-fg), var(--main-fg));
+  mask-image: linear-gradient(to right, var(--md-fade-a), var(--main-fg) var(--md-fade), var(--main-fg) calc(100% - var(--md-fade)), var(--md-fade-b)), linear-gradient(var(--main-fg), var(--main-fg));
+  -webkit-mask-size: 100% 100%, 100% var(--md-scrollbar, 0px);
+  mask-size: 100% 100%, 100% var(--md-scrollbar, 0px);
+  -webkit-mask-position: 0 0, 0 100%;
+  mask-position: 0 0, 0 100%;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+}
+.notes-editor .cm-md-table-scroll.is-fade-start { --md-fade-a: transparent; }
+.notes-editor .cm-md-table-scroll.is-fade-end { --md-fade-b: transparent; }
+/* Cells wrap between words only (the editor's lines may break anywhere), so a table too wide for the
+   column keeps its words whole and scrolls instead. How each column may be squeezed is read from what
+   it holds (blocks.ts `tableColumns`): figures and short cells stay on one line; a column of longer
+   text wraps but keeps a reading measure, so it isn't crushed to a word a line by wide neighbours. */
+.notes-editor .cm-md-rtable { min-width: 100%; border-collapse: collapse; font-size: 14px; line-height: 1.5; white-space: normal; overflow-wrap: normal; word-break: normal; }
+.notes-editor .cm-md-rtable th,
+.notes-editor .cm-md-rtable td {
+  min-width: 3em;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--main-border);
+  text-align: left;
+  vertical-align: top;
+  color: var(--main-fg);
+}
+.notes-editor .cm-md-rtable th { border-top: 1px solid var(--main-border); background: var(--main-surface); color: var(--main-fg-muted); font-size: 12.5px; font-weight: 600; }
+.notes-editor .cm-md-rtable .is-number,
+.notes-editor .cm-md-rtable .is-short,
+.notes-editor .cm-md-rtable th.is-nowrap { white-space: nowrap; }
+.notes-editor .cm-md-rtable .is-number { font-variant-numeric: tabular-nums; }
+.notes-editor .cm-md-rtable .is-text { min-width: 10em; }
+.notes-editor .cm-md-rtable .is-center { text-align: center; }
+.notes-editor .cm-md-rtable .is-right { text-align: right; }
+.notes-editor .cm-md-rtable .cm-md-code { white-space: nowrap; }
+.notes-editor .cm-md-cell-image { max-width: 100%; max-height: 240px; height: auto; vertical-align: middle; border-radius: var(--radius-xs); }
+
+/* Callouts: a box tinted with their type's colour, drawn line by line like a code block, so the body
+   stays live preview. The first line is the title, in the type's colour. */
+.notes-editor .cm-md-callout,
+.notes-editor .cm-md-callout-blue { --callout: var(--accent-blue); }
+.notes-editor .cm-md-callout-teal { --callout: var(--accent-teal); }
+.notes-editor .cm-md-callout-green { --callout: var(--main-success); }
+.notes-editor .cm-md-callout-orange { --callout: var(--accent-orange); }
+.notes-editor .cm-md-callout-warning { --callout: var(--main-warning); }
+.notes-editor .cm-md-callout-danger { --callout: var(--color-danger); }
+.notes-editor .cm-md-callout-purple { --callout: var(--accent-purple); }
+.notes-editor .cm-md-callout-grey { --callout: var(--main-fg-muted); }
+.notes-editor .cm-line.cm-md-callout {
+  --md-quote-pad: 16px;
+  padding-right: 16px;
+  background: color-mix(in srgb, var(--callout) 8%, var(--main-bg));
+  color: var(--main-fg);
+}
+.notes-editor .cm-line.cm-md-callout.is-first { padding-top: 8px; border-radius: var(--radius-md) var(--radius-md) 0 0; }
+.notes-editor .cm-line.cm-md-callout.is-last { padding-bottom: 8px; border-radius: 0 0 var(--radius-md) var(--radius-md); }
+.notes-editor .cm-line.cm-md-callout.is-first.is-last { border-radius: var(--radius-md); }
+.notes-editor .cm-line.cm-md-callout.is-title { color: var(--callout); font-weight: 600; }
+/* A quote inside a callout (a nested callout's lines too, whose [!type] stays as written): its bar sits
+   at the box's text, in the box's colour; the shadows paint the tint, then the bar, from the left edge. */
+.notes-editor .cm-line.cm-md-callout.cm-md-callout-quote {
+  --md-quote-pad: 32px;
+  --md-callout-tint: color-mix(in srgb, var(--callout) 8%, var(--main-bg));
+  --md-callout-bar: color-mix(in srgb, var(--callout) 30%, var(--main-bg));
+  box-shadow: inset 16px 0 0 var(--md-callout-tint), inset 19px 0 0 var(--md-callout-bar);
+  color: var(--main-fg-muted);
+}
+.notes-editor .cm-line.cm-md-callout.cm-md-callout-quote-2 {
+  --md-quote-pad: 46px;
+  box-shadow: inset 16px 0 0 var(--md-callout-tint), inset 19px 0 0 var(--md-callout-bar), inset 30px 0 0 var(--md-callout-tint), inset 33px 0 0 var(--md-callout-bar);
+}
+.notes-editor .cm-md-callout-head { display: inline-flex; align-items: center; gap: 7px; margin-right: 7px; color: var(--callout); text-indent: 0; vertical-align: -3px; }
+.notes-editor .cm-md-callout-icon { width: 17px; height: 17px; flex-shrink: 0; }
+.notes-editor .cm-md-callout-title { line-height: 1; }
+/* After the title, as in Obsidian. */
+.notes-editor .cm-md-callout-fold {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin: 0 0 0 4px;
+  vertical-align: -4px;
+  text-indent: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--callout);
+  cursor: pointer;
+}
+.notes-editor .cm-md-callout-fold:hover { background: color-mix(in srgb, var(--callout) 14%, transparent); }
+.notes-editor .cm-md-callout-chevron { width: 15px; height: 15px; transition: transform 0.15s ease; }
+.notes-editor .cm-md-callout-fold.is-open .cm-md-callout-chevron { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .notes-editor .cm-md-callout-chevron { transition: none; } }
+
+/* Pictures, under their line (or in its place, away from the cursor, when the line holds nothing else). */
+.notes-editor .cm-md-images { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; padding: 4px 0 8px; contain: inline-size; }
+.notes-editor .cm-md-image-frame { display: block; max-width: 100%; }
+.notes-editor .cm-md-image { display: block; max-width: 100%; height: auto; border-radius: var(--radius-sm); }
+.notes-editor .cm-md-image-broken { color: var(--main-fg-faint); font-size: 13px; }
+
+/* A table or pictures drawn whole are drawn as part of what they sit in (blocks.ts `BlockFrame`):
+   inside a callout's tint, its text's inset and, as its last line, its rounded foot; beside a quote's
+   bar; under a list item's text. */
+.notes-editor .cm-md-table-widget.in-callout,
+.notes-editor .cm-md-images.in-callout {
+  padding-left: 16px;
+  padding-right: 16px;
+  background: color-mix(in srgb, var(--callout) 8%, var(--main-bg));
+}
+.notes-editor .cm-md-table-widget.in-callout.is-last,
+.notes-editor .cm-md-images.in-callout.is-last { padding-bottom: 12px; border-radius: 0 0 var(--radius-md) var(--radius-md); }
+.notes-editor .cm-md-table-widget.in-callout .cm-md-rtable th { background: color-mix(in srgb, var(--callout) 6%, var(--main-surface)); }
+.notes-editor .cm-md-table-widget.in-quote,
+.notes-editor .cm-md-images.in-quote { padding-left: 17px; box-shadow: inset 3px 0 0 var(--main-border); }
+.notes-editor .cm-md-table-widget.in-quote.is-depth-2,
+.notes-editor .cm-md-images.in-quote.is-depth-2 { padding-left: 31px; box-shadow: inset 3px 0 0 var(--main-border), inset 14px 0 0 var(--main-bg), inset 17px 0 0 var(--main-border); }
+.notes-editor .cm-md-table-widget.in-quote.is-depth-3,
+.notes-editor .cm-md-images.in-quote.is-depth-3 { padding-left: 45px; box-shadow: inset 3px 0 0 var(--main-border), inset 14px 0 0 var(--main-bg), inset 17px 0 0 var(--main-border), inset 28px 0 0 var(--main-bg), inset 31px 0 0 var(--main-border); }
+.notes-editor .cm-md-table-widget.in-list,
+.notes-editor .cm-md-images.in-list { padding-left: calc(var(--md-block-cols, 0) * var(--md-ch, 0.6em)); }
 
 /* Suggestions ([[ and #): the app's menu. */
 .notes-editor .cm-tooltip {
@@ -443,6 +581,20 @@
 .notes-editor .cm-search button[name="close"]:hover { background: var(--main-surface); color: var(--main-fg); }
 .notes-editor .cm-searchMatch { background: color-mix(in srgb, var(--main-warning) 28%, transparent); }
 .notes-editor .cm-searchMatch-selected { background: color-mix(in srgb, var(--main-warning) 55%, transparent); }
+
+/* A callout in the note's print copy (NotePrint, noteForPrint.ts `calloutForPrint`): the editor's box, on paper. */
+.notes-print .note-print-callout { --callout: var(--accent-blue); margin: 0.8em 0; padding: 8px 14px; border-radius: var(--radius-md); background: color-mix(in srgb, var(--callout) 8%, var(--main-bg)); break-inside: avoid; }
+.notes-print .note-print-callout.is-teal { --callout: var(--accent-teal); }
+.notes-print .note-print-callout.is-green { --callout: var(--main-success); }
+.notes-print .note-print-callout.is-orange { --callout: var(--accent-orange); }
+.notes-print .note-print-callout.is-warning { --callout: var(--main-warning); }
+.notes-print .note-print-callout.is-danger { --callout: var(--color-danger); }
+.notes-print .note-print-callout.is-purple { --callout: var(--accent-purple); }
+.notes-print .note-print-callout.is-grey { --callout: var(--main-fg-muted); }
+.notes-print .note-print-callout > :first-child { margin-top: 0; }
+.notes-print .note-print-callout > :last-child { margin-bottom: 0; }
+.notes-print .note-print-callout-title { color: var(--callout); font-weight: 600; }
+.notes-print .note-print-callout-title strong { color: inherit; }
 
 /* ── Phone width ──────────────────────────────────────────────────────── */
 

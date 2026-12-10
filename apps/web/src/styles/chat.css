@@ -1622,7 +1622,7 @@ svg.link-chip-icon {
   color: var(--main-fg-faint);
 }
 .attach-picker-label.is-code,
-.attachment-file-name.is-code { font-family: 'Fira Code', 'Menlo', monospace; font-size: 12px; }
+.context-pill-label.is-code { font-family: 'Fira Code', 'Menlo', monospace; font-size: 12px; }
 .attach-picker-detail {
   font-size: 12px;
   color: var(--main-fg-muted);
@@ -1640,6 +1640,8 @@ svg.link-chip-icon {
 .attachment-chips {
   display: flex;
   flex-wrap: wrap;
+  /* Pills sit level with each other and centred beside an image's thumbnail. */
+  align-items: center;
   gap: 6px;
   margin: 0;
   padding: 0;
@@ -1647,80 +1649,12 @@ svg.link-chip-icon {
 }
 .attachment-chips--message { justify-content: flex-end; margin-bottom: 6px; }
 .attachment-chip { position: relative; max-width: 100%; }
-.attachment-open { display: block; color: inherit; text-decoration: none; border-radius: var(--radius-sm); }
-.attachment-open:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 2px; }
-.attachment-thumb {
-  position: relative;
-  display: block;
-  width: 72px;
-  height: 72px;
-  border-radius: var(--radius-sm);
-  overflow: hidden;
-  border: 1px solid var(--main-border);
-  background: var(--main-surface);
-}
-.attachment-chips--message .attachment-thumb { width: 120px; height: 90px; }
-.attachment-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.attachment-thumb-busy {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: color-mix(in srgb, var(--main-bg) 60%, transparent);
-  color: var(--main-fg);
-}
-.attachment-file {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  max-width: 260px;
-  padding: 6px 10px 6px 8px;
-  border: 1px solid var(--main-border);
-  border-radius: var(--radius-sm);
-  background: var(--main-surface);
-}
-.attachment-file-icon {
-  flex-shrink: 0;
-  width: 28px;
-  height: 28px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--radius-xs);
-  background: var(--main-surface-alt);
-  color: var(--main-fg-muted);
-}
-.attachment-file-text { display: flex; flex-direction: column; min-width: 0; }
-.attachment-file-name { font-size: 13px; color: var(--main-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.attachment-file-detail { font-size: 12px; color: var(--main-fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.attachment-chip.is-error .attachment-file { border-color: color-mix(in srgb, var(--color-danger) 45%, var(--main-border)); }
-.attachment-chip.is-error .attachment-file-icon,
-.attachment-chip.is-error .attachment-file-detail { color: var(--color-danger); }
-.attachment-remove {
-  position: absolute;
-  top: -6px;
-  right: -6px;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--main-border);
-  border-radius: 50%;
-  background: var(--main-bg);
-  color: var(--main-fg-muted);
-  cursor: pointer;
-  box-shadow: var(--shadow-xs);
-}
-.attachment-remove:hover { color: var(--main-fg); background: var(--main-surface); }
-.attachment-remove:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
 .attachment-chips--composer { padding: 2px 2px 4px; }
 
-/* A quote (QuoteChip): a slim one-line pill; hovering or focusing it shows the whole excerpt in a card
-   above it (below it on a sent message). */
-.quote-pill {
+/* Every context item (ContextPill: SOPs, tools, tasks, quotes, files, images): a slim one-line pill. A quote's or an
+   image's pill shows a card above it (below it on a sent message) with the whole excerpt or the bigger image: while
+   hovered or keyboard-focused, or pinned open by a click or tap (`.is-shown`, `.is-pinned`). */
+.context-pill {
   display: inline-flex;
   align-items: center;
   max-width: min(320px, 100%);
@@ -1731,7 +1665,7 @@ svg.link-chip-icon {
   background: var(--main-surface);
   color: var(--main-fg);
 }
-.quote-pill-main {
+.context-pill-main {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1739,17 +1673,43 @@ svg.link-chip-icon {
   height: 100%;
   padding: 0 10px 0 9px;
   border-radius: var(--radius-pill);
+  color: inherit;
+  text-decoration: none;
   font-size: 12.5px;
   line-height: 1;
   white-space: nowrap;
   cursor: default;
 }
-.quote-pill:has(.quote-pill-remove) .quote-pill-main { padding-right: 2px; }
-.quote-pill-main:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
-.quote-pill-icon { flex-shrink: 0; color: var(--main-fg-muted); }
-.quote-pill-label { flex-shrink: 0; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
-.quote-pill-snippet { min-width: 0; max-width: 24ch; overflow: hidden; text-overflow: ellipsis; color: var(--main-fg-muted); }
-.quote-pill-remove {
+a.context-pill-main,
+.context-pill-main[role="button"] { cursor: pointer; }
+/* An image's own picture in the icon's place. */
+.attachment-chip.is-image .context-pill-main { padding-left: 5px; }
+.context-pill-thumb { display: block; width: 18px; height: 18px; border-radius: var(--radius-xs); object-fit: cover; background: var(--main-surface-alt); }
+/* A stack's icon: up to three of its pictures overlapping, each ringed in the pill's colour. */
+.attachment-chip.is-stack .context-pill-main { padding-left: 5px; }
+.context-pill-stack { display: inline-flex; align-items: center; }
+.context-pill-stack img {
+  display: block;
+  width: 18px;
+  height: 18px;
+  box-sizing: border-box;
+  border: 1.5px solid var(--main-surface);
+  border-radius: var(--radius-xs);
+  object-fit: cover;
+  background: var(--main-surface-alt);
+}
+.context-pill-stack img + img { margin-left: -9px; }
+a.context-pill-main:hover .context-pill-label { text-decoration: underline; text-underline-offset: 2px; }
+.context-pill:has(.context-pill-remove) .context-pill-main { padding-right: 2px; }
+.context-pill-main:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+.context-pill-icon { flex-shrink: 0; display: inline-flex; color: var(--main-fg-muted); }
+/* The name gives way before the detail is gone entirely: both trim, the name keeps the larger share. */
+.context-pill-label { flex: 0 1 auto; min-width: 2em; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.context-pill-detail { flex: 0 1 auto; min-width: 0; max-width: 24ch; overflow: hidden; text-overflow: ellipsis; color: var(--main-fg-muted); }
+.attachment-chip.is-error .context-pill { border-color: color-mix(in srgb, var(--color-danger) 45%, var(--main-border)); }
+.attachment-chip.is-error .context-pill-icon,
+.attachment-chip.is-error .context-pill-detail { color: var(--color-danger); }
+.context-pill-remove {
   flex-shrink: 0;
   width: 22px;
   height: 22px;
@@ -1764,9 +1724,9 @@ svg.link-chip-icon {
   color: var(--main-fg-muted);
   cursor: pointer;
 }
-.quote-pill-remove:hover { color: var(--main-fg); background: var(--main-surface-alt); }
-.quote-pill-remove:focus-visible { outline: 2px solid var(--main-accent); outline-offset: -1px; }
-.attachment-quote-pop {
+.context-pill-remove:hover { color: var(--main-fg); background: var(--main-surface-alt); }
+.context-pill-remove:focus-visible { outline: 2px solid var(--main-accent); outline-offset: -1px; }
+.attachment-pop {
   position: absolute;
   /* Clear of the composer's top border, which sits just above the chips. */
   bottom: calc(100% + 14px);
@@ -1791,18 +1751,199 @@ svg.link-chip-icon {
   transition: opacity 0.12s ease-out, visibility 0s linear 0.12s;
 }
 /* A bridge over the gap, so the pointer can move onto the excerpt and scroll it. */
-.attachment-quote-pop::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 16px; }
-.attachment-chip.is-quote:hover .attachment-quote-pop,
-.attachment-chip.is-quote:has(.quote-pill-main:focus-visible) .attachment-quote-pop {
+.attachment-pop::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 16px; }
+.attachment-chip.is-shown .attachment-pop {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
   transition-delay: 0.15s, 0s;
 }
-.attachment-chips--message .attachment-quote-pop { bottom: auto; top: calc(100% + 6px); left: auto; right: 0; }
-.attachment-chips--message .attachment-quote-pop::after { top: auto; bottom: 100%; height: 8px; }
-.attachment-quote-pop-head { font-size: 12px; color: var(--main-fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.attachment-quote-pop-text {
+/* Opened by a click or tap: at once. */
+.attachment-chip.is-pinned .attachment-pop { transition-delay: 0s, 0s; }
+.attachment-chips--message .attachment-pop { bottom: auto; top: calc(100% + 6px); left: auto; right: 0; }
+.attachment-chips--message .attachment-pop::after { top: auto; bottom: 100%; height: 8px; }
+.attachment-pop-head { font-size: 12px; color: var(--main-fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* An image's card is the image alone, at its own proportions (never stretched: nothing here is a flex item that
+   stretches it), with its name and size in a see-through pill along its foot. A small image sits centred on a
+   quiet field big enough for the pill. */
+.attachment-chip.is-image .attachment-pop { display: block; padding: 0; }
+.attachment-pop-image-link { display: block; border-radius: calc(var(--radius-lg) - 1px); cursor: zoom-in; }
+.attachment-pop-image-link:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 2px; }
+.attachment-pop-figure {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 180px;
+  min-height: 110px;
+  border-radius: calc(var(--radius-lg) - 1px);
+  overflow: hidden;
+  background: var(--main-surface-alt);
+}
+.attachment-pop-image {
+  display: block;
+  flex: none;
+  width: auto;
+  height: auto;
+  max-width: min(360px, calc(100vw - 34px));
+  max-height: 280px;
+}
+.attachment-pop-caption {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  max-width: calc(100% - 16px);
+  box-sizing: border-box;
+  padding: 4px 9px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--main-bg) 72%, transparent);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  color: var(--main-fg);
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* A stack's card: its files fanned out like a hand of photos (FileStack, fanLayout). No surface of its own: the
+   cards are the surface. Closed, they sit gathered in the middle; shown, they spread to their places, a little
+   after one another. The card pointed at lifts and straightens over the others. */
+.attachment-chip.is-stack:not(.is-ref-stack) .attachment-pop {
+  display: block;
+  padding: 0;
+  max-width: none;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+.attachment-chip.is-ref-stack .context-pill-main { padding-left: 8px; }
+/* A stack of references (RefStack): its card is the menus' list, a row each with its own ×. */
+.attachment-chip.is-ref-stack .attachment-pop { padding: 4px; min-width: 220px; max-width: min(360px, calc(100vw - 32px)); }
+.attachment-stack-list { display: flex; flex-direction: column; gap: 1px; }
+.attachment-stack-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 0 4px 0 8px;
+  border-radius: var(--radius-md);
+  font-size: 12.5px;
+}
+.attachment-stack-row:hover { background: var(--sidebar-menu-hover, var(--main-surface-alt)); }
+.attachment-stack-row-icon { display: inline-flex; flex-shrink: 0; color: var(--main-fg-muted); }
+.attachment-stack-row-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attachment-stack-row-label.is-code { font-family: var(--font-mono); font-size: 12px; }
+.attachment-stack-row-detail { color: var(--main-fg-muted); }
+.attachment-stack-row-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--main-fg-muted);
+  cursor: pointer;
+}
+.attachment-stack-row-remove:hover { background: var(--main-surface-alt); color: var(--main-fg); }
+.attachment-fan { position: relative; display: block; }
+.attachment-fan-card {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 116px;
+  height: 116px;
+  box-sizing: border-box;
+  border: 1px solid var(--sidebar-menu-border);
+  border-radius: var(--radius-lg);
+  background: var(--sidebar-menu-bg);
+  box-shadow: var(--sidebar-menu-shadow);
+  transform: translate(var(--stack-x), 24px) rotate(calc(var(--fan-r) * 0.3));
+  transform-origin: 50% 100%;
+  transition: transform 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition-delay: calc(var(--fan-i) * 18ms);
+}
+.attachment-chip.is-shown .attachment-fan-card { transform: translate(var(--fan-x), var(--fan-y)) rotate(var(--fan-r)); }
+.attachment-chip.is-shown .attachment-fan-card:is(:hover, :focus-within) {
+  z-index: 100 !important;
+  transform: translate(var(--fan-x), calc(var(--fan-y) - 10px)) rotate(0deg) scale(1.04);
+  transition-delay: 0s;
+}
+.attachment-fan-card.is-error { border-color: color-mix(in srgb, var(--color-danger) 45%, var(--main-border)); }
+.attachment-fan-card.is-error :is(.attachment-fan-icon, .attachment-fan-detail) { color: var(--color-danger); }
+.attachment-fan-face {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 2px;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 10px;
+  border-radius: calc(var(--radius-lg) - 1px);
+  overflow: hidden;
+  color: var(--sidebar-menu-fg);
+  text-decoration: none;
+}
+a.attachment-fan-face { cursor: zoom-in; }
+a.attachment-fan-face:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 2px; }
+/* A picture fills its card, cropped rather than stretched, with its name in the see-through pill. */
+.attachment-fan-card.is-image .attachment-fan-face { padding: 0; background: var(--main-surface-alt); }
+.attachment-fan-image { display: block; width: 100%; height: 100%; object-fit: cover; }
+.attachment-fan-card .attachment-pop-caption { left: 6px; bottom: 6px; max-width: calc(100% - 12px); padding: 3px 7px; font-size: 11px; }
+.attachment-fan-icon { margin-bottom: auto; color: var(--main-fg-muted); }
+.attachment-fan-name {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.attachment-fan-detail { font-size: 11px; color: var(--main-fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.attachment-fan-status {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--main-bg) 72%, transparent);
+  color: var(--main-fg);
+}
+/* Top left: the part of each card the next one never covers, so it can be reached on a touch screen too. */
+.attachment-fan-remove {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--main-bg) 72%, transparent);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  color: var(--main-fg);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.attachment-fan-card:is(:hover, :focus-within) .attachment-fan-remove { opacity: 1; }
+.attachment-fan-remove:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+@media (hover: none) { .attachment-fan-remove { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .attachment-fan-card { transition: none; } }
+.attachment-pop-text {
   /* About eight lines, then it scrolls. */
   max-height: calc(8 * 1.45em);
   overflow: auto;
@@ -1812,8 +1953,8 @@ svg.link-chip-icon {
   overflow-wrap: anywhere;
   color: var(--main-fg);
 }
-.attachment-quote-pop-text.is-code { font-family: 'Fira Code', 'Menlo', monospace; font-size: 12px; white-space: pre; overflow-wrap: normal; }
-@media (prefers-reduced-motion: reduce) { .attachment-quote-pop { transition: none; } }
+.attachment-pop-text.is-code { font-family: 'Fira Code', 'Menlo', monospace; font-size: 12px; white-space: pre; overflow-wrap: normal; }
+@media (prefers-reduced-motion: reduce) { .attachment-pop { transition: none; } }
 
 /* SelectionActions: the small floating bar of icon buttons under a text selection. */
 .selection-actions {
@@ -3158,42 +3299,21 @@ button.timeline-step-head:hover,
   flex: 1;
 }
 
+/* The edit box is the chat's compact composer (MessageEditor): its files and references as pills, the + menu,
+   send. Here it sits flush in the message's column, and a long message scrolls inside it. */
 .user-edit {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
-
-.user-edit-input {
-  width: 100%;
-  box-sizing: border-box;
-  max-height: 320px;
-  overflow-y: auto;
-  resize: none;
-  padding: 8px 12px;
-  border: 1px solid var(--main-border);
-  border-radius: var(--radius-sm);
-  background: var(--main-surface);
-  color: var(--main-fg);
-  font: inherit;
-  font-size: 14px;
-  line-height: 1.55;
-}
-
-/* The inline editor is the chat composer's mention editor; its tag suggestions open below it. */
-.user-edit-field { position: relative; }
-.user-edit-field .mention-popover { top: calc(100% + 6px); bottom: auto; z-index: 20; }
-.user-edit-input.chat-input--rich { min-height: calc(1.55em + 18px); }
-
-.user-edit-input:focus {
-  outline: none;
-  border-color: var(--main-accent);
-}
+.user-edit .input-bar-wrap.input-bar-wrap--compact { padding: 0; }
+.user-edit .input-bar-wrap--compact .chat-input { max-height: 320px; }
 
 .user-edit-actions {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
-  gap: 6px;
+  gap: 8px;
 }
 
 /* Fenced code blocks in replies: language label and copy button above the code. */
@@ -3534,3 +3654,93 @@ button.timeline-step-head:hover,
   .prompt-card { padding: 12px 32px 12px 12px; }
   .prompt-card-text { min-height: 0; -webkit-line-clamp: 2; line-clamp: 2; }
 }
+
+/* ── A task, note or chat inside a message (RefPill.tsx; built in the composer by MentionComposer) ──
+   The agent tag's shape (authoring.css .agent-mention-pill), on the page's quiet surface instead of the accent
+   tint, so an agent still stands out as the one who will answer. Icon, then the name; a task's number muted
+   before its title. One line, cut short, never taller than the text round it. */
+.ref-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: min(320px, 100%);
+  /* The negative block margin keeps the pill's share of its line under the text's line height, so a line holding
+     one is no taller than one that doesn't (measured: lines stay 21px apart in the composer). */
+  margin: -1px 1px;
+  padding: 1px 8px 1px 6px;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-pill);
+  background: var(--main-surface);
+  color: var(--main-fg);
+  font: inherit;
+  font-family: var(--font-ui);
+  font-size: 0.92em;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  vertical-align: middle;
+  transform: translateY(-1px);
+  user-select: none;
+  cursor: pointer;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease;
+}
+.ref-pill > svg { flex-shrink: 0; color: var(--main-fg-muted); }
+.ref-pill-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ref-pill-number { color: var(--main-fg-muted); font-variant-numeric: tabular-nums; }
+.ref-pill:hover { border-color: color-mix(in srgb, var(--main-accent) 40%, var(--main-border)); background: var(--main-surface-alt); }
+.ref-pill:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+.ref-pill.is-done .ref-pill-label { color: var(--main-fg-muted); }
+/* In a sent message (a user bubble). */
+.user-bubble .ref-pill, .message-user .ref-pill { background: var(--main-bg); }
+/* In the composer: the caret touching it rings it, as an agent's tag (Backspace takes it whole). */
+.ref-pill--inline { cursor: default; }
+.ref-pill--inline.is-caret {
+  border-color: var(--main-accent);
+  box-shadow: inset 0 0 0 1px var(--main-accent);
+  background: color-mix(in srgb, var(--main-accent) 10%, var(--main-surface));
+}
+@media (prefers-reduced-motion: reduce) { .ref-pill { transition: none; } }
+
+/* Its card: what the pill names, in the hover cards' layer (400), the menus' surface. */
+.ref-card {
+  position: fixed;
+  z-index: 400;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: max-content;
+  min-width: 220px;
+  max-width: min(360px, calc(100vw - 24px));
+  padding: 10px 12px;
+  border: 1px solid var(--sidebar-menu-border);
+  border-radius: var(--radius-lg);
+  background: var(--sidebar-menu-bg);
+  box-shadow: var(--shadow-float);
+  color: var(--main-fg);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.ref-card-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.ref-card-kind { color: var(--main-fg-muted); font-size: 11.5px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.ref-card-status { font-size: 11.5px; color: var(--main-fg); }
+.ref-card-status.is-done { color: var(--main-fg-muted); }
+.ref-card-title { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.ref-card-muted { color: var(--main-fg-muted); font-size: 11.5px; }
+.ref-card-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ref-card-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 5;
+  line-clamp: 5;
+  overflow: hidden;
+  color: var(--main-fg-muted);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+/* The list under "[[": notes and chats, one line each (icon, name, where it is). */
+.mention-link { gap: 8px; min-height: 30px; }
+.mention-link-icon { flex-shrink: 0; color: var(--main-fg-muted); }
+.mention-link-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.mention-link-detail { flex-shrink: 0; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--main-fg-faint); font-size: 11.5px; }

@@ -11,6 +11,10 @@
  *   POST   /tasks/:id/restore          undo a delete
  *   GET    /tasks/:id/activity         who changed what
  *   POST   /tasks/:id/activity/:entry/undo   take one of those changes back
+ *   GET    /tasks/:id/comments?before=&limit=   its comments, oldest first: the latest page, or the one before a comment
+ *   POST   /tasks/:id/comments         {body}: add one, as the user
+ *   PATCH  /tasks/:id/comments/:c      {body}: edit one of the user's own
+ *   DELETE /tasks/:id/comments/:c      delete one (kept out of sight until the task is purged)
  *   GET    /tasks/:id/runs             its runs, newest first
  *   POST   /tasks/:id/run              run again (a task with an agent on it and nothing going)
  *   POST   /tasks/:id/stop             stop its run
@@ -151,6 +155,23 @@ export function tasksRoutes(service: () => TasksService): Hono {
   r.post("/:id{[0-9]+}/stop", write((c, tasks) => ({ task: tasks.stop(taskId(c)) }), false));
   // Takes back one logged change (an agent's edit to the user's task): `task` is null when that deleted it.
   r.post("/:id{[0-9]+}/activity/:entry{[0-9]+}/undo", write((c, tasks) => ({ task: tasks.undo(taskId(c), Number(c.req.param("entry"))) }), false));
+  // The thread: the latest page (or the page before `before`, a comment's id), then add, edit and delete.
+  r.get("/:id{[0-9]+}/comments", read((c, tasks) => {
+    const number = (name: string) => {
+      const raw = c.req.query(name);
+      if (raw === undefined || raw === "") return undefined;
+      const n = Number(raw);
+      if (!Number.isSafeInteger(n) || n <= 0) throw new TaskError(`${name} must be a positive whole number.`);
+      return n;
+    };
+    return tasks.comments(taskId(c), { before: number("before"), limit: number("limit") });
+  }));
+  r.post("/:id{[0-9]+}/comments", write((c, tasks, body) => ({ comment: tasks.addComment(taskId(c), body.body) })));
+  r.patch("/:id{[0-9]+}/comments/:comment{[0-9]+}", write((c, tasks, body) => ({ comment: tasks.editComment(taskId(c), Number(c.req.param("comment")), body.body) })));
+  r.delete("/:id{[0-9]+}/comments/:comment{[0-9]+}", write((c, tasks) => {
+    tasks.removeComment(taskId(c), Number(c.req.param("comment")));
+    return { deleted: true };
+  }, false));
 
   r.notFound((c) => c.json({ error: "Not found.", code: "not_found" }, 404));
   return r;

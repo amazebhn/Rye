@@ -172,7 +172,7 @@ function QuickAdd({ now, timeZone, inputRef, onAdded, defaultAssignee }: QuickAd
           </div>
         ) : (
           <span className="tasks-add-hint">
-            {typed ? "Reading…" : defaultAssignee === null ? "Dates, times, #labels and @someone are read as you type. Enter adds it." : "Added here, a task is yours unless you @tag someone. Enter adds it."}
+            {typed ? "Reading…" : defaultAssignee === null ? "Dates, times, #labels, !high and @someone are read as you type. Enter adds it." : "Added here, a task is yours unless you @tag someone. Enter adds it."}
           </span>
         )}
       </div>

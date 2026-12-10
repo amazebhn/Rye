@@ -62,11 +62,25 @@ export default function ChatSearchModal({ chats, chatsLoading = false, agentName
   const errors = sections.flatMap((section) => (section.error ? [section.error] : []));
   const summary = shown.flatMap((section) => (section.summary ? [section.summary] : [])).join(" · ");
 
-  // Put focus back where it was when the dialog closes.
-  useEffect(() => {
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    return () => previous?.focus();
-  }, []);
+  // Put focus back where it was when the dialog closes, caret included (the composer, after "/search" or ⌘K, so a
+  // keyboard user carries on typing). Read during the first render: the search field's `autoFocus` takes focus when
+  // the dialog mounts, before any effect runs, so an effect would only find the field itself.
+  const [returnTo] = useState(() => {
+    const el = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+    const selection = window.getSelection();
+    const range = el && selection && selection.rangeCount > 0 && el.contains(selection.getRangeAt(0).startContainer) ? selection.getRangeAt(0).cloneRange() : null;
+    return { el, range };
+  });
+  useEffect(() => () => {
+    const { el, range } = returnTo;
+    if (!el?.isConnected) return;
+    el.focus({ preventScroll: true });
+    if (range && range.startContainer.isConnected) {
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+    }
+  }, [returnTo]);
 
   // A different set of rows starts again from the first.
   const optionKeys = options.map((option) => option.key).join("\n");

@@ -16,7 +16,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { AlertCircle, BarChart3, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
+import { AlertCircle, BarChart3, Plus, Search, Trash2 } from "lucide-react";
 import { formatModelName } from "../../utils/modelNames";
 import { useSyncRefresh } from "../../utils/sync";
 import { clockOptions } from "../../utils/clock";
@@ -289,22 +289,22 @@ export default function UsageSection({ onStatus }: { onStatus?: (status: SaveSta
           <p className="settings-section-desc">Model calls, tokens and tool use over the last {days} days, with the cost estimated from your model prices.</p>
         </div>
         <div className="usage-toolbar">
-          <div className="analytics-range" role="group" aria-label="Time range">
+          {/* The app's segmented control, as everywhere else in Settings. No refresh button (the user's call): the
+              figures reload when the window is focused or shown again, and when another tab changes prices. */}
+          <div className="sop-diff-tabs" role="radiogroup" aria-label="Time range" aria-busy={loading || undefined}>
             {RANGES.map((r) => (
               <button
                 key={r}
                 type="button"
-                className={`analytics-range-btn${days === r ? " active" : ""}`}
-                aria-pressed={days === r}
+                role="radio"
+                aria-checked={days === r}
+                className={`sop-diff-tab${days === r ? " active" : ""}`}
                 onClick={() => setDays(r)}
               >
-                {r}d
+                {r} days
               </button>
             ))}
           </div>
-          <button type="button" className="icon-btn faint usage-refresh" onClick={() => void load()} title="Refresh" aria-label="Refresh usage">
-            <RefreshCw size={14} className={loading ? "spin" : ""} />
-          </button>
         </div>
 
         {!data && loading && <p className="settings-placeholder">Loading usage…</p>}

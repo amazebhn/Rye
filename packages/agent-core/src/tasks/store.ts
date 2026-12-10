@@ -19,15 +19,23 @@
  * given out twice: the last one issued is kept in `meta.last_task_number`, so a task that is deleted
  * and purged still takes its number with it. Tasks made before numbers existed get theirs when the
  * store opens, oldest first (`numberTasks`).
+ *
+ * **Priority and comments** (schema 3): `priority` is a column ("none" by default), and `task_comments`
+ * holds each task's thread. A comment is written by the user or an agent and is not an activity entry
+ * (the thread is its own record); its task's readers carry how many it has (`comments`) and when they
+ * last changed (`commentsAt`), so a page can tell when to read the thread again.
  */
 
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { TASK_RUN_STATES, TASK_STATUSES, type Task, type TaskActivity, type TaskLink, type TaskRun, type TaskRunState, type TaskStatus } from "@rye/shared";
+import { TASK_PRIORITIES, TASK_RUN_STATES, TASK_STATUSES, type Task, type TaskActivity, type TaskComment, type TaskLink, type TaskPriority, type TaskRun, type TaskRunState, type TaskStatus } from "@rye/shared";
 
-/** Bump when a migration step is added below. */
-export const SCHEMA_VERSION = 2;
+/**
+ * Bump when a migration step is added below.
+ * 2: task numbers. 3: `priority`, and `task_comments` (a thread on each task, soft-deleted like tasks).
+ */
+export const SCHEMA_VERSION = 3;
 
 /** How long a deleted task can still be restored. */
 export const DELETED_KEEP_MS = 7 * 24 * 3_600_000;
@@ -63,7 +71,34 @@ const COLUMNS: Array<[name: string, decl: string]> = [
   ["deleted_at", "INTEGER"],
   // "T-12": issued in order, never reused (see `numberTasks` and `insert`). Null only until the store next opens.
   ["number", "INTEGER"],
+  // "none" | "low" | "medium" | "high" | "urgent" (schema 3).
+  ["priority", "TEXT NOT NULL DEFAULT 'none'"],
 ];
+
+/**
+ * `task_comments` (schema 3): a thread on each task, by the user or an agent (`author`, like the activity's
+ * `actor`). A deleted comment is kept (`deleted_at`) until its task is purged, and never shown again.
+ */
+const COMMENT_COLUMNS: Array<[name: string, decl: string]> = [
+  ["task_id", "INTEGER NOT NULL DEFAULT 0"],
+  ["author", "TEXT NOT NULL DEFAULT 'user'"],
+  ["body", "TEXT NOT NULL DEFAULT ''"],
+  ["at", "INTEGER NOT NULL DEFAULT 0"],
+  ["edited_at", "INTEGER"],
+  ["deleted_at", "INTEGER"],
+];
+
+interface CommentDbRow {
+  id: number;
+  task_id: number;
+  author: string;
+  body: string;
+  at: number;
+  edited_at: number | null;
+  deleted_at: number | null;
+}
+
+const toComment = (r: CommentDbRow): TaskComment => ({ id: r.id, taskId: r.task_id, author: r.author, body: r.body, at: r.at, editedAt: r.edited_at });
 
 const ACTIVITY_COLUMNS: Array<[name: string, decl: string]> = [
   ["task_id", "INTEGER NOT NULL DEFAULT 0"],
@@ -94,6 +129,7 @@ interface TaskDbRow {
   completed_at: number | null;
   deleted_at: number | null;
   number: number | null;
+  priority: string | null;
 }
 
 interface ActivityDbRow {
@@ -124,6 +160,7 @@ function toTask(r: TaskDbRow): Task {
     title: r.title,
     notes: r.notes,
     status: (TASK_STATUSES as readonly string[]).includes(r.status) ? (r.status as TaskStatus) : "open",
+    priority: r.priority && (TASK_PRIORITIES as readonly string[]).includes(r.priority) ? (r.priority as TaskPriority) : "none",
     assignee: r.assignee,
     dueAt: r.due_at,
     dueAllDay: r.due_all_day === 1,
@@ -137,8 +174,10 @@ function toTask(r: TaskDbRow): Task {
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     completedAt: r.completed_at,
-    // Attached by the store's readers (`withRun`), which know the runs.
+    // Attached by the store's readers, which know the runs and the comments.
     run: null,
+    comments: 0,
+    commentsAt: 0,
   };
 }
 
@@ -197,6 +236,7 @@ export interface TaskFields {
   title: string;
   notes: string;
   status: TaskStatus;
+  priority: TaskPriority;
   assignee: string | null;
   dueAt: number | null;
   dueAllDay: boolean;
@@ -210,6 +250,7 @@ const FIELD_COLUMNS: Record<keyof TaskFields, string> = {
   title: "title",
   notes: "notes",
   status: "status",
+  priority: "priority",
   assignee: "assignee",
   dueAt: "due_at",
   dueAllDay: "due_all_day",
@@ -263,11 +304,14 @@ export class TaskStore {
       CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY AUTOINCREMENT);
       CREATE TABLE IF NOT EXISTS task_activity (id INTEGER PRIMARY KEY AUTOINCREMENT);
       CREATE TABLE IF NOT EXISTS task_runs (id INTEGER PRIMARY KEY AUTOINCREMENT);
+      CREATE TABLE IF NOT EXISTS task_comments (id INTEGER PRIMARY KEY AUTOINCREMENT);
     `);
     this.addColumns("tasks", COLUMNS);
     this.addColumns("task_activity", ACTIVITY_COLUMNS);
     this.addColumns("task_runs", RUN_COLUMNS);
+    this.addColumns("task_comments", COMMENT_COLUMNS);
     this.db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_task_comments_task ON task_comments(task_id, id);
       CREATE INDEX IF NOT EXISTS idx_tasks_remind ON tasks(remind_at) WHERE remind_at IS NOT NULL AND reminded_at IS NULL;
       CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status, deleted_at);
       CREATE INDEX IF NOT EXISTS idx_task_activity_task ON task_activity(task_id, at);
@@ -328,7 +372,7 @@ export class TaskStore {
   }
 
   /** Column names of a table, for tests that check the schema. */
-  columns(table: "tasks" | "task_activity"): string[] {
+  columns(table: "tasks" | "task_activity" | "task_comments"): string[] {
     return (this.db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name);
   }
 
@@ -337,13 +381,29 @@ export class TaskStore {
   /** A task that isn't deleted (or, with `deleted`, one that is and can still be restored). */
   get(id: number, deleted = false): Task | null {
     const r = this.db.query(`SELECT * FROM tasks WHERE id = ? AND deleted_at IS ${deleted ? "NOT " : ""}NULL`).get(id) as TaskDbRow | null;
-    return r ? { ...toTask(r), run: this.latestRun(id) } : null;
+    return r ? { ...toTask(r), run: this.latestRun(id), ...this.commentStats(id) } : null;
   }
 
   /** The task with that number ("T-12"), if it isn't deleted. */
   byNumber(number: number): Task | null {
     const r = this.db.query("SELECT * FROM tasks WHERE number = ? AND deleted_at IS NULL").get(number) as TaskDbRow | null;
-    return r ? { ...toTask(r), run: this.latestRun(r.id) } : null;
+    return r ? { ...toTask(r), run: this.latestRun(r.id), ...this.commentStats(r.id) } : null;
+  }
+
+  /** How many comments a task has, and when they last changed (a deletion counts as a change). */
+  private commentStats(taskId: number): Pick<Task, "comments" | "commentsAt"> {
+    const r = this.db
+      .query("SELECT SUM(deleted_at IS NULL) AS n, MAX(MAX(at, COALESCE(edited_at, 0), COALESCE(deleted_at, 0))) AS last FROM task_comments WHERE task_id = ?")
+      .get(taskId) as { n: number | null; last: number | null };
+    return { comments: r.n ?? 0, commentsAt: r.last ?? 0 };
+  }
+
+  /** The same for every task that ever had a comment, by task id. */
+  private allCommentStats(): Map<number, Pick<Task, "comments" | "commentsAt">> {
+    const rows = this.db
+      .query("SELECT task_id, SUM(deleted_at IS NULL) AS n, MAX(MAX(at, COALESCE(edited_at, 0), COALESCE(deleted_at, 0))) AS last FROM task_comments GROUP BY task_id")
+      .all() as Array<{ task_id: number; n: number; last: number }>;
+    return new Map(rows.map((r) => [r.task_id, { comments: r.n, commentsAt: r.last }]));
   }
 
   // ── Runs (docs/design/tasks.md §4) ────────────────────────────────────────
@@ -411,7 +471,12 @@ export class TaskStore {
       args.push(filter.doneSince);
     }
     const runs = this.latestRuns();
-    let tasks = (this.db.query(`SELECT * FROM tasks WHERE ${where.join(" AND ")} ORDER BY position, id`).all(...args) as TaskDbRow[]).map((r) => ({ ...toTask(r), run: runs.get(r.id) ?? null }));
+    const comments = this.allCommentStats();
+    let tasks = (this.db.query(`SELECT * FROM tasks WHERE ${where.join(" AND ")} ORDER BY position, id`).all(...args) as TaskDbRow[]).map((r) => ({
+      ...toTask(r),
+      run: runs.get(r.id) ?? null,
+      ...(comments.get(r.id) ?? {}),
+    }));
     const label = filter.label?.trim().toLowerCase().replace(/^#/, "");
     if (label) tasks = tasks.filter((t) => t.labels.includes(label));
     const who = filter.assignee;
@@ -535,6 +600,7 @@ export class TaskStore {
       this.db.query("DELETE FROM task_activity WHERE task_id IN (SELECT id FROM tasks WHERE deleted_at IS NOT NULL AND deleted_at <= ?)").run(cutoff);
       // The record of its runs goes with it; the runs' chats are ordinary chats and stay.
       this.db.query("DELETE FROM task_runs WHERE task_id IN (SELECT id FROM tasks WHERE deleted_at IS NOT NULL AND deleted_at <= ?)").run(cutoff);
+      this.db.query("DELETE FROM task_comments WHERE task_id IN (SELECT id FROM tasks WHERE deleted_at IS NOT NULL AND deleted_at <= ?)").run(cutoff);
       return this.db.query("DELETE FROM tasks WHERE deleted_at IS NOT NULL AND deleted_at <= ?").run(cutoff).changes;
     });
     return run();
@@ -577,6 +643,45 @@ export class TaskStore {
       const undone = this.db.query("UPDATE tasks SET reminded_at = NULL, remind_late = 0, remind_via = NULL WHERE id = ? AND reminded_at = ?").run(id, remindedAt).changes === 1;
       if (undone) this.db.query("DELETE FROM task_activity WHERE task_id = ? AND action = 'reminded' AND at = ?").run(id, remindedAt);
     })();
+  }
+
+  // ── Comments ──────────────────────────────────────────────────────────────
+
+  /**
+   * A page of a task's comments, oldest first: the latest `limit`, or with `before` (a comment's id) the
+   * `limit` just before it. `earlier` is how many come before the first one returned.
+   */
+  comments(taskId: number, options: { before?: number; limit?: number } = {}): { comments: TaskComment[]; earlier: number } {
+    const limit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 50)));
+    const before = options.before ?? Number.MAX_SAFE_INTEGER;
+    const rows = (this.db
+      .query("SELECT * FROM task_comments WHERE task_id = ? AND deleted_at IS NULL AND id < ? ORDER BY id DESC LIMIT ?")
+      .all(taskId, before, limit) as CommentDbRow[]).reverse();
+    const first = rows[0]?.id ?? before;
+    const earlier = (this.db.query("SELECT COUNT(*) AS n FROM task_comments WHERE task_id = ? AND deleted_at IS NULL AND id < ?").get(taskId, first) as { n: number }).n;
+    return { comments: rows.map(toComment), earlier };
+  }
+
+  /** One comment of a task, if it isn't deleted. */
+  comment(taskId: number, commentId: number): TaskComment | null {
+    const r = this.db.query("SELECT * FROM task_comments WHERE task_id = ? AND id = ? AND deleted_at IS NULL").get(taskId, commentId) as CommentDbRow | null;
+    return r ? toComment(r) : null;
+  }
+
+  addComment(taskId: number, author: string, body: string, now: number): TaskComment {
+    const { lastInsertRowid } = this.db.query("INSERT INTO task_comments (task_id, author, body, at) VALUES (?, ?, ?, ?)").run(taskId, author, body, now);
+    return this.comment(taskId, Number(lastInsertRowid))!;
+  }
+
+  editComment(taskId: number, commentId: number, body: string, now: number): TaskComment | null {
+    // Saving the same text again isn't an edit.
+    this.db.query("UPDATE task_comments SET body = ?, edited_at = ? WHERE task_id = ? AND id = ? AND deleted_at IS NULL AND body != ?").run(body, now, taskId, commentId, body);
+    return this.comment(taskId, commentId);
+  }
+
+  /** Soft delete: never shown again; removed for good with its task. */
+  removeComment(taskId: number, commentId: number, now: number): boolean {
+    return this.db.query("UPDATE task_comments SET deleted_at = ? WHERE task_id = ? AND id = ? AND deleted_at IS NULL").run(now, taskId, commentId).changes === 1;
   }
 
   // ── Activity ──────────────────────────────────────────────────────────────

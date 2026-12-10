@@ -1,6 +1,6 @@
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import { Check, MoreHorizontal } from "lucide-react";
-import { BOARD_COLUMNS, boardColumnOf, boardColumns, formatTaskRef, isClosed, positionBetween, type BoardColumnId, type Task } from "@rye/shared";
+import { BOARD_COLUMNS, boardColumnOf, boardColumns, checklistProgress, formatTaskRef, isClosed, positionBetween, type BoardColumnId, type Task } from "@rye/shared";
 import CodeMenu from "../code/CodeMenu";
 import { useIsMobile } from "../../utils/viewport";
 import { updateTask, type TaskPatch } from "../../utils/tasksApi";
@@ -35,6 +35,27 @@ interface Props {
   onOpen: (task: Task) => void;
   /** Whether anything is being filtered out, for what an empty board says. */
   filtering: boolean;
+}
+
+/**
+ * A card's checklist (the `- [ ]` steps in its notes) as a thin bar with "3/5" beside it, in place of the List's
+ * chip: a card has the width for it. Quiet: the done part in the muted text colour on a hairline track.
+ */
+function ChecklistBar({ notes }: { notes: string }) {
+  const progress = checklistProgress(notes);
+  if (!progress) return null;
+  const share = progress.done / progress.total;
+  return (
+    <span className={`board-card-progress${progress.done === progress.total ? " is-complete" : ""}`} title={`${progress.done} of ${progress.total} checklist items done`}>
+      <span className="board-card-progress-track" aria-hidden="true">
+        <span className="board-card-progress-fill" style={{ width: `${Math.round(share * 100)}%` }} />
+      </span>
+      <span className="board-card-progress-count">
+        <span className="mlc-sr-only">Checklist </span>
+        {progress.done}/{progress.total}
+      </span>
+    </span>
+  );
 }
 
 interface DropAt {
@@ -165,7 +186,8 @@ export default function TasksBoard({ tasks, now, timeZone, openId, onOpen, filte
             </span>
           </div>
           {task.status === "cancelled" && <span className="skill-badge skill-badge--muted board-card-flag">Cancelled</span>}
-          <TaskChips task={task} now={now} timeZone={timeZone} hideAssignee />
+          <ChecklistBar notes={task.notes} />
+          <TaskChips task={task} now={now} timeZone={timeZone} hideAssignee hideChecklist />
           <RunLine task={task} now={now} />
         </div>
       </React.Fragment>

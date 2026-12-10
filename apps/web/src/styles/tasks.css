@@ -254,12 +254,12 @@
   border-bottom: 1px solid var(--main-border);
 }
 .task-sheet-head .artifacts-icon-btn { border-radius: var(--radius-md); }
-.task-sheet-state { color: var(--main-fg-muted); font-size: 12.5px; font-weight: 500; }
-/* The task's number: a quiet button (a click copies "T-12"), then a tick in the head's empty stretch. */
+/* The task's number: a quiet button (a click copies "T-12"), then a tick in the head's empty stretch. It starts
+   the head (there is no box to tick there: Status, the first field, says where the task stands). */
 .task-sheet-number {
   flex-shrink: 0;
   height: 22px;
-  margin-left: -2px;
+  margin-left: -6px;
   padding: 0 6px;
   border: 0;
   border-radius: var(--radius-sm);
@@ -297,6 +297,8 @@
   gap: 14px;
   padding: 14px 8px 20px 16px;
 }
+/* The body scrolls; nothing in it shrinks to fit (a long thread once squeezed the title to its padding). */
+.task-sheet-body > * { flex-shrink: 0; }
 .task-sheet-title {
   display: block;
   width: 100%;
@@ -391,6 +393,45 @@
 .task-when-hint.is-shown { display: block; }
 .task-when-hint.is-unread { color: var(--main-fg-muted); }
 .task-field-note { grid-column: 2; margin: 0 0 2px; padding: 0 9px; color: var(--main-fg-faint); font-size: 11.5px; line-height: 1.4; }
+/* How far a deadline is ("in 3 days", "2 days late"): quiet words over the field's right end, in room the input
+   always keeps free while it has them, so showing or editing the date moves nothing. */
+.task-when.has-relative .task-field-input { padding-right: 104px; }
+.task-when-relative {
+  position: absolute;
+  right: 30px;
+  max-width: 76px;
+  overflow: hidden;
+  color: var(--main-fg-faint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.task-when-relative.is-late { color: var(--color-danger); }
+
+/* A status's mark in the Status field and its menu; a priority's in the Priority field and its menu. */
+.task-status-icon { flex-shrink: 0; color: var(--main-fg-faint); }
+.task-status-icon.is-doing { color: var(--main-fg-muted); }
+.task-status-icon.is-done { color: var(--main-success); }
+span.task-status-icon { display: inline-grid; place-items: center; width: 14px; height: 14px; }
+.task-priority-option { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+
+/* Priority: three rising bars, as many filled as the level (the rest a hairline's colour); urgent is a ruled
+   square with an exclamation mark, the one level in the danger colour. */
+.priority-icon { flex-shrink: 0; display: block; overflow: visible; }
+.priority-icon rect { fill: var(--main-border); }
+.priority-icon rect.is-on { fill: currentColor; }
+/* Two classes, so a chip's own muted icon colour (`.task-chip > svg`) doesn't win. */
+.priority-icon.priority-icon--none,
+.priority-icon.priority-icon--low,
+.priority-icon.priority-icon--medium { color: var(--main-fg-muted); }
+.priority-icon.priority-icon--high { color: var(--main-fg); }
+.priority-icon.priority-icon--urgent { color: var(--color-danger); }
+.priority-icon--urgent rect { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.priority-icon--urgent path { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.task-chip.task-priority { gap: 0; }
 
 .task-labels {
   display: flex;
@@ -528,6 +569,118 @@
   overflow-wrap: anywhere;
 }
 
+/* ── Comments (components/tasks/TaskComments.tsx) ──
+   A ruled section like the runs: a picture, who and when, the words drawn plainly; newest last, then the composer
+   (a framed box that grows, the notes editor's frame). Agents' comments read the same as yours. */
+.task-comments { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid var(--main-border); }
+.task-comments-head { display: flex; align-items: center; min-height: 26px; }
+.task-comments-count { color: var(--main-fg-faint); font-variant-numeric: tabular-nums; }
+.task-comments-earlier {
+  align-self: flex-start;
+  height: 24px;
+  margin-left: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--main-fg-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.task-comments-earlier:hover { background: var(--main-surface-alt); color: var(--main-fg); }
+.task-comments-earlier:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+.task-comments-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 12px; }
+.task-comment { display: grid; grid-template-columns: 20px minmax(0, 1fr); column-gap: 8px; margin-left: -3px; }
+.task-comment > .assignee { margin-top: 1px; }
+.task-comment-main { min-width: 0; }
+.task-comment-head { position: relative; display: flex; align-items: baseline; gap: 8px; min-height: 22px; padding-right: 26px; }
+.task-comment-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--main-fg); font-size: 12.5px; font-weight: 600; }
+.task-comment-head time,
+.task-comment-edited { flex-shrink: 0; color: var(--main-fg-faint); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.task-comment-menu { position: absolute; top: -2px; right: -4px; }
+.task-comment-menu .board-card-more { opacity: 0; }
+.task-comment:hover .task-comment-menu .board-card-more,
+.task-comment:focus-within .task-comment-menu .board-card-more,
+.task-comment-menu .board-card-more.active { opacity: 1; }
+.task-comment-menu .sidebar-dropdown { top: calc(100% + 4px); min-width: 140px; }
+/* Markdown, drawn plainly at the sheet's size: paragraphs and lists close together, code in the fixed-width face. */
+.task-comment-body { color: var(--main-fg); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.task-comment-body > :first-child { margin-top: 0; }
+.task-comment-body > :last-child { margin-bottom: 0; }
+.task-comment-body p { margin: 0 0 6px; }
+.task-comment-body ul,
+.task-comment-body ol { margin: 0 0 6px; padding-left: 18px; }
+.task-comment-body ul { list-style: disc; }
+.task-comment-body ol { list-style: decimal; }
+.task-comment-body h1,
+.task-comment-body h2,
+.task-comment-body h3,
+.task-comment-body h4 { margin: 8px 0 4px; font-size: 13px; font-weight: 600; }
+.task-comment-body code { padding: 0 3px; border-radius: var(--radius-xs); background: var(--main-surface-alt); font-family: 'Fira Code', 'Menlo', ui-monospace, monospace; font-size: 12px; }
+.task-comment-body pre { margin: 0 0 6px; padding: 8px 10px; overflow-x: auto; border: 1px solid var(--main-border); border-radius: var(--radius-md); }
+.task-comment-body pre code { padding: 0; background: none; }
+.task-comment-body blockquote { margin: 0 0 6px; padding-left: 10px; border-left: 2px solid var(--main-border); color: var(--main-fg-muted); }
+.task-comment-body a { color: var(--main-accent); text-decoration: none; }
+.task-comment-body a:hover { text-decoration: underline; }
+.task-comment-body table { border-collapse: collapse; margin: 0 0 6px; font-size: 12.5px; }
+.task-comment-body th,
+.task-comment-body td { padding: 3px 8px; border-bottom: 1px solid var(--main-border); text-align: left; }
+.task-comment-confirm { display: flex; align-items: center; gap: 4px; margin-top: 6px; color: var(--main-fg-muted); font-size: 12.5px; }
+.task-comment-confirm > span { flex: 1; min-width: 0; }
+.task-comment-delete { color: var(--color-danger); }
+.task-comment-error { margin: 4px 0 0; color: var(--color-danger); font-size: 12px; }
+.task-comment-edit { display: flex; flex-direction: column; gap: 4px; margin-top: 2px; }
+.task-comment-edit-actions { display: flex; justify-content: flex-end; gap: 2px; }
+.task-comment-save { color: var(--main-fg); font-weight: 500; }
+/* The composer: the notes editor's frame, growing with its text; the add button sits in its bottom right. */
+.task-comment-compose {
+  position: relative;
+  display: flex;
+  margin: 4px 0 0;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-md);
+  background: var(--main-bg);
+  transition: border-color 0.12s;
+}
+.task-comment-compose:focus-within { border-color: var(--main-accent); }
+.task-comment-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 34px;
+  max-height: 240px;
+  box-sizing: border-box;
+  padding: 7px 40px 7px 11px;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--main-fg);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.task-comment-input::placeholder { color: var(--main-fg-faint); }
+.task-comment-edit .task-comment-input { padding-right: 11px; border: 1px solid var(--main-accent); border-radius: var(--radius-md); background: var(--main-bg); }
+.task-comment-send {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--main-fg-muted);
+  cursor: pointer;
+}
+.task-comment-send:not(:disabled):hover { background: var(--main-surface-alt); color: var(--main-fg); }
+.task-comment-send:disabled { color: var(--main-fg-faint); cursor: default; }
+.task-comment-send:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+
 .task-activity { margin-top: 2px; }
 .task-activity-toggle {
   display: inline-flex;
@@ -636,6 +789,15 @@
 /* No checkbox on a card: its column is its status, so finishing one is moving it to Done. */
 .board-card .task-chips { margin-left: 0; flex-wrap: wrap; row-gap: 4px; }
 .board-card-flag { align-self: flex-start; }
+/* The checklist on a card: a thin bar on a hairline track, the done part in the muted text colour, "3/5" beside it.
+   It sits closer to the chips under it than the card's gap. */
+.board-card-progress { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.board-card-progress + .task-chips { margin-top: -4px; }
+.board-card-progress-track { position: relative; flex: 1; min-width: 0; height: 3px; overflow: hidden; border-radius: 2px; background: var(--main-border); }
+.board-card-progress-fill { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--main-fg-muted); }
+.board-card-progress.is-complete .board-card-progress-fill { background: var(--main-success); }
+.board-card-progress-count { flex-shrink: 0; color: var(--main-fg-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.board-card.is-done .board-card-progress { opacity: 0.7; }
 /* The card's ⋯ (Move to…): there for the keyboard and touch always, for the mouse on hover. */
 .board-card-menu { position: absolute; top: -3px; right: -5px; }
 .board-card:hover .board-card-who,
@@ -664,6 +826,7 @@
 .board-zero { padding-top: 44px; }
 /* Touch: the ⋯ is always there, beside the picture rather than over it. */
 @media (hover: none) {
+  .task-comment-menu .board-card-more { opacity: 1; }
   .board-card-more { opacity: 1; }
   .board-card-menu { position: static; flex-shrink: 0; margin: -4px -4px -4px -4px; }
   .board-card .board-card-who { visibility: visible; }
@@ -973,6 +1136,14 @@ body:has(.input-bar-wrap:not(.input-bar-wrap--hero):not(.input-bar-wrap--compact
   .task-field-button { height: 40px; font-size: 16px; }
   .live-md { --notes-font-size: 16px; min-height: 160px; }
   .task-notes-loading { font-size: 16px; }
+  .task-when.has-relative .task-field-input { padding-right: 112px; }
+  .task-when-relative { right: 38px; font-size: 13px; }
+  .task-comment-input { min-height: 42px; padding-top: 9px; padding-bottom: 9px; font-size: 16px; }
+  .task-comment-send { width: 34px; height: 34px; }
+  .task-comment-body { font-size: 15px; }
+  .task-comment-menu .board-card-more { opacity: 1; }
+  .task-comment-head { min-height: 32px; align-items: center; padding-right: 34px; }
+  .task-comment-menu { top: 0; }
 
   /* The Board: one column at a time, picked from a row of four; cards move with their menu. */
   .board-picker { display: flex; margin: 2px 0 4px; padding: 2px; }

@@ -19,28 +19,19 @@
  *   are only moved along with the text, and rebuilt when it ends.
  * - **Line heights never depend on the cursor** (a rule of `livePreview.ts`), so moving through a
  *   note never scrolls it.
+ * - **Tables, images and folded callouts** are drawn whole by `blocksField.ts`: CodeMirror takes
+ *   decorations that replace whole lines only from a state field. The plugin tells it what a pressed
+ *   button holds, and reads back which images and callouts it drew, for the lines it styles.
  */
 
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
-import { Facet, StateEffect, type Extension, type Range, type Text } from "@codemirror/state";
+import { StateEffect, type Extension, type Range, type Text } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+import { blocksExtension, blocksField, holdEffect, linkClickFacet, linkExistsFacet, toggleFoldEffect, type LinkClick } from "./blocksField";
+import { iconSvg } from "./calloutIcons";
 import { CHECKBOX_COLS, livePreview, toggleTask, type Deco, type Span, type WidgetSpec } from "./livePreview";
 
-/** Whether a wikilink's target exists, from the page's list of notes. Changing it redraws the links. */
-export const linkExistsFacet = Facet.define<(target: string) => boolean, ((target: string) => boolean) | null>({
-  combine: (values) => values[0] ?? null,
-});
-
-export interface LinkClick {
-  /** A wikilink's target (`Note#Heading`), or an address. */
-  kind: "wikilink" | "url";
-  target: string;
-}
-
-/** What a click on a link does; the page decides (open the note, create it, open a tab). */
-export const linkClickFacet = Facet.define<(link: LinkClick) => void, ((link: LinkClick) => void) | null>({
-  combine: (values) => values[0] ?? null,
-});
+export { imageResolverFacet, linkClickFacet, linkExistsFacet, type LinkClick } from "./blocksField";
 
 const refresh = StateEffect.define<null>();
 
@@ -131,8 +122,74 @@ class CodeInfoWidget extends WidgetType {
   }
 }
 
+/**
+ * A callout's head in place of its `[!type]`: the type's icon, and its name when the callout has no
+ * title of its own. The rest of the line is the title, in live preview like any text.
+ */
+class CalloutWidget extends WidgetType {
+  constructor(readonly spec: Extract<WidgetSpec, { kind: "callout" }>) {
+    super();
+  }
+  eq(other: CalloutWidget) {
+    return JSON.stringify(other.spec) === JSON.stringify(this.spec);
+  }
+  toDOM() {
+    const head = document.createElement("span");
+    head.className = "cm-md-callout-head";
+    head.appendChild(iconSvg(this.spec.icon, "cm-md-callout-icon"));
+    if (this.spec.title !== null) {
+      const title = document.createElement("span");
+      title.className = "cm-md-callout-title";
+      title.textContent = this.spec.title;
+      head.appendChild(title);
+    }
+    return head;
+  }
+  ignoreEvent() {
+    return false;
+  }
+}
+
+/**
+ * After a folding callout's title, as in Obsidian: the chevron that opens or closes its body
+ * (blocksField.ts keeps which; the file doesn't change). The fold keys do the same from the keyboard
+ * (`foldCallout` there), since Tab indents in the editor and never reaches a button.
+ */
+class CalloutFoldWidget extends WidgetType {
+  constructor(readonly open: boolean) {
+    super();
+  }
+  eq(other: CalloutFoldWidget) {
+    return other.open === this.open;
+  }
+  toDOM(view: EditorView) {
+    const fold = document.createElement("button");
+    fold.type = "button";
+    fold.tabIndex = -1;
+    fold.className = `cm-md-callout-fold${this.open ? " is-open" : ""}`;
+    fold.setAttribute("aria-label", this.open ? "Fold" : "Unfold");
+    fold.setAttribute("aria-expanded", String(this.open));
+    fold.setAttribute("aria-keyshortcuts", /Mac|iPhone|iPad/.test(navigator.platform) ? (this.open ? "Meta+Alt+[" : "Meta+Alt+]") : this.open ? "Control+Shift+[" : "Control+Shift+]");
+    fold.appendChild(iconSvg("chevron-right", "cm-md-callout-chevron"));
+    // Like a task's box: the press moves no cursor and takes no focus, the click flips the fold.
+    fold.addEventListener("mousedown", (event) => event.preventDefault());
+    fold.addEventListener("click", (event) => {
+      event.preventDefault();
+      view.dispatch({ effects: toggleFoldEffect.of(view.state.doc.lineAt(view.posAtDOM(fold)).from) });
+    });
+    return fold;
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
+
 function widgetFor(spec: WidgetSpec): WidgetType {
   switch (spec.kind) {
+    case "callout":
+      return new CalloutWidget(spec);
+    case "calloutFold":
+      return new CalloutFoldWidget(spec.open);
     case "checkbox":
       return new CheckboxWidget(spec.checked);
     case "bullet":
@@ -179,6 +236,9 @@ function toRanges(decos: readonly Deco[], doc: Text): { all: Range<Decoration>[]
       atomic.push(range);
       const glued = glueRange(deco, doc);
       if (glued) all.push(glued);
+    } else if (deco.type === "widget" && deco.from === deco.to) {
+      // Inserted, replacing nothing (a callout's chevron after its title): nothing for the cursor to step over.
+      all.push(Decoration.widget({ widget: widgetFor(deco.widget), side: 1 }).range(deco.from));
     } else if (deco.type === "widget") {
       const range = Decoration.replace({ widget: widgetFor(deco.widget) }).range(deco.from, deco.to);
       all.push(range);
@@ -210,8 +270,8 @@ class LivePreview {
     this.release = () => {
       if (!this.held || this.destroyed) return;
       this.held = null;
-      // The button is up: what the selection ended in may now show its marks.
-      view.dispatch({ effects: refresh.of(null) });
+      // The button is up: what the selection ended in may now show its marks (and its tables turn raw).
+      view.dispatch({ effects: [refresh.of(null), holdEffect.of(null)] });
     };
     this.remeasure = () => this.measure();
     window.addEventListener("mouseup", this.release);
@@ -239,6 +299,8 @@ class LivePreview {
   hold() {
     const state = this.view.state;
     this.held = { selections: state.selection.ranges.map((range) => ({ from: range.from, to: range.to })), focused: this.view.hasFocus };
+    // The blocks drawn whole hold too. A press in an unfocused editor holds no selection: nothing was revealed.
+    this.view.dispatch({ effects: holdEffect.of(this.held.focused ? this.held.selections : []) });
   }
 
   /**
@@ -280,7 +342,15 @@ class LivePreview {
     const tree = ensureSyntaxTree(state, to, 40) ?? syntaxTree(state);
     const { selections, focused } = this.selections(view);
     const exists = state.facet(linkExistsFacet);
-    const decos = livePreview(state.doc, tree, selections, { focused, viewport: view.visibleRanges, ...(exists ? { linkExists: exists } : {}) });
+    const blocks = state.field(blocksField);
+    const decos = livePreview(state.doc, tree, selections, {
+      focused,
+      viewport: view.visibleRanges,
+      ...(exists ? { linkExists: exists } : {}),
+      images: (from) => blocks.imageAt.get(from) ?? null,
+      calloutCollapsed: (callout) => blocks.collapsed.has(callout.from),
+      blockBelow: (lineFrom) => blocks.below.has(lineFrom),
+    });
     const drawn = JSON.stringify(decos);
     if (onlyIfDifferent && drawn === this.drawn) return;
     this.drawn = drawn;
@@ -312,6 +382,7 @@ class LivePreview {
       update.viewportChanged ||
       syntaxTree(update.startState) !== syntaxTree(update.state) ||
       update.startState.facet(linkExistsFacet) !== update.state.facet(linkExistsFacet) ||
+      update.startState.field(blocksField).key !== update.state.field(blocksField).key ||
       update.transactions.some((tr) => tr.effects.some((effect) => effect.is(refresh)));
     this.composed = false;
     if (changed) {
@@ -364,7 +435,7 @@ const linkClicks = EditorView.domEventHandlers({
   },
 });
 
-/** Live preview: the decorations, atomic hidden ranges, and clicks on links and checkboxes. */
+/** Live preview: the decorations, atomic hidden ranges, clicks on links and checkboxes, and the blocks drawn whole. */
 export function livePreviewExtension(): Extension {
-  return [plugin, EditorView.atomicRanges.of((view) => view.plugin(plugin)?.atomic ?? Decoration.none), linkClicks];
+  return [blocksExtension(), plugin, EditorView.atomicRanges.of((view) => view.plugin(plugin)?.atomic ?? Decoration.none), linkClicks];
 }

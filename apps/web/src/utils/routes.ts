@@ -3,7 +3,7 @@
  * can be linked to, reloaded, and reached with Back/Forward.
  *
  *   /settings                 Settings → General
- *   /settings/<page>          a Settings page (models, search, agents, skills, mcp, tools, privacy, code, usage, integrations)
+ *   /settings/<page>          a Settings page (models, search, agents, skills, tools, mcp, privacy, code, usage, integrations, profile, advanced)
  *   /settings/tools/<tool>    the Tools page, scrolled to and highlighting one tool
  *   /sops/<id>                one SOP
  *   /sops, /memory, /agents   the other sidebar pages
@@ -22,8 +22,9 @@
  * index.html.
  */
 
-// "code" (Settings → Code) is listed only while the server has code sessions (utils/codeApi.ts).
-export const SETTINGS_PAGES = ["general", "models", "search", "agents", "skills", "mcp", "tools", "privacy", "code", "usage", "integrations", "profile", "advanced"] as const;
+// In the order of Settings' side list (ALL_PAGES in SettingsPanel.tsx). "code" (Settings → Code) is listed only while
+// the server has code sessions (utils/codeApi.ts).
+export const SETTINGS_PAGES = ["general", "models", "search", "agents", "skills", "tools", "mcp", "privacy", "code", "usage", "integrations", "profile", "advanced"] as const;
 export type SettingsPageKey = (typeof SETTINGS_PAGES)[number];
 
 export function settingsPath(page: SettingsPageKey = "general", item?: string): string {

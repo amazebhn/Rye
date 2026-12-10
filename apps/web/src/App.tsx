@@ -45,7 +45,7 @@ import { openQuickChat, QUICK_CHAT_EVENT, type QuickChatDetail } from "./utils/q
 import { useCompanion } from "./utils/companionPrefs";
 import { notifyRunEnd, useNotifications } from "./utils/notifications";
 import { useChatFolders } from "./components/shell/useChatFolders";
-import { MAX_ATTACHMENTS, readyRefs, refForServer, refKey, refLabel, uploadAttachment, type AttachmentRef, type ContextRef, type PendingAttachment } from "./utils/attachments";
+import { MAX_ATTACHMENTS, addAndUpload, readyRefs, refForServer, refKey, refLabel, type AttachmentRef, type ContextRef, type PendingAttachment } from "./utils/attachments";
 import { ADD_CONTEXT_EVENT, type AddContextDetail } from "./utils/contextRefs";
 import { NOTES_PATH, notePagePath, PANEL_PATHS, parseAppPath, redirectMovedPath, settingsPath, sopPath, type AppRoute } from "./utils/routes";
 import { markNoteOpened } from "./utils/sidebarNotes";
@@ -55,7 +55,7 @@ import { matchesShortcut, readShortcut } from "./utils/shortcuts";
 
 // Voice mode (voice/VoiceMode.tsx) and everything behind it (voice detection, ONNX Runtime, Kokoro) load on first use.
 const VoiceMode = React.lazy(() => import("./voice/VoiceMode"));
-// The companion, a capybara or a duck (Settings → General → Appearance), loaded only while one is chosen.
+// The companion, a capybara or a duck (Settings → Advanced → Companion), loaded only while one is chosen.
 const Companion = React.lazy(() => import("./components/fun/Companion"));
 // The Notes page and its editor (CodeMirror) load when the page is first opened, so the chat's bundle doesn't carry them.
 const NotesPage = React.lazy(() => import("./components/notes/NotesPage"));
@@ -358,26 +358,7 @@ export default function App() {
     });
   }, []);
   const addFiles = useCallback((key: string, files: File[]) => {
-    const room = MAX_ATTACHMENTS - (fileDraftsRef.current[key]?.length ?? 0);
-    const picked = files.slice(0, Math.max(0, room)).map((file) => ({
-      file,
-      pending: {
-        key: crypto.randomUUID(),
-        name: file.name,
-        size: file.size,
-        status: "uploading" as const,
-        ...(file.type.startsWith("image/") ? { previewUrl: URL.createObjectURL(file) } : {}),
-      },
-    }));
-    if (picked.length === 0) return;
-    updateFiles(key, (items) => [...items, ...picked.map((p) => p.pending)]);
-    for (const { file, pending } of picked) {
-      uploadAttachment(file)
-        .then((ref) => updateFiles(key, (items) => items.map((a) => (a.key === pending.key ? { ...a, status: "ready", ref } : a))))
-        .catch((err: unknown) =>
-          updateFiles(key, (items) => items.map((a) => (a.key === pending.key ? { ...a, status: "error", error: err instanceof Error ? err.message : String(err) } : a))),
-        );
-    }
+    addAndUpload(files, MAX_ATTACHMENTS - (fileDraftsRef.current[key]?.length ?? 0), (fn) => updateFiles(key, fn));
   }, [updateFiles]);
   // SOPs and tools picked for the next message, per chat like the text.
   const [refDrafts, setRefDrafts] = useState<Record<string, ContextRef[]>>({});
@@ -394,6 +375,17 @@ export default function App() {
     });
   }, []);
   const addRef = useCallback((key: string, ref: ContextRef) => {
+    // A task goes in the message's text, where the composer draws it as a pill ("take another look at T-12"); the
+    // server reads it from there. Everything else is a chip above the text.
+    if (ref.type === "task") {
+      const token = `T-${ref.number}`;
+      setDrafts((prev) => {
+        const text = prev[key] ?? "";
+        if (new RegExp(`(^|\\s)${token}(?!\\d)`).test(text)) return prev;
+        return { ...prev, [key]: `${text}${text && !/\s$/.test(text) ? " " : ""}${token} ` };
+      });
+      return;
+    }
     updateRefs(key, (items) => (items.some((r) => refKey(r) === refKey(ref)) || items.length >= 10 ? items : [...items, ref]));
   }, [updateRefs]);
   const removeRef = useCallback((key: string, k: string) => updateRefs(key, (items) => items.filter((r) => refKey(r) !== k)), [updateRefs]);
@@ -1968,12 +1960,17 @@ export default function App() {
   }
 
   // Retry and edit: drop the user message at `index` and everything after it, then send `text` in its place.
-  function resubmitFrom(index: number, text: string, target: ChatTarget = mainTarget) {
+  // A retry keeps the files and references the message was sent with; an edit sends what its box holds (`edited`).
+  function resubmitFrom(
+    index: number,
+    text: string,
+    target: ChatTarget = mainTarget,
+    edited?: { files: AttachmentRef[]; refs: ContextRef[] },
+  ) {
     const { chatId, messages } = target;
     const trimmed = text.trim();
-    // The edited (or retried) message keeps the files it was sent with.
-    const files = messages[index]?.attachments ?? [];
-    const refs = messages[index]?.references ?? [];
+    const files = edited?.files ?? messages[index]?.attachments ?? [];
+    const refs = edited?.refs ?? messages[index]?.references ?? [];
     // runsRef is set synchronously by sendMessage, so it also blocks a same-frame double click.
     if (
       (!trimmed && files.length === 0 && refs.length === 0) || !chatId || runsRef.current.get(chatId)?.running ||
@@ -2269,7 +2266,7 @@ export default function App() {
           onContinue={() => sendMessage("continue", undefined, undefined, "continue")}
           // A background run's messages are the server's: there is no editing or retrying one (it refuses a rewind).
           canResubmit={!loading && activeQueue.length === 0 && activeChat?.kind !== "run"}
-          onResubmit={(index, text) => resubmitFrom(index, text)}
+          onResubmit={(index, text, edited) => resubmitFrom(index, text, mainTarget, edited)}
           pendingPrompt={visiblePrompt ?? undefined}
           onPromptAnswer={(answer) => answerPrompt(answer)}
         />
@@ -2449,7 +2446,7 @@ export default function App() {
                 onOpenArtifact={downloadQuickArtifact}
                 onContinue={() => void sendMessage("continue", undefined, undefined, "continue", undefined, undefined, quickTarget)}
                 canResubmit={!quickTarget.loading && quickQueue.length === 0}
-                onResubmit={(index, text) => resubmitFrom(index, text, quickTarget)}
+                onResubmit={(index, text, edited) => resubmitFrom(index, text, quickTarget, edited)}
                 pendingPrompt={quickTarget.prompt ?? undefined}
                 onPromptAnswer={(answer) => answerPrompt(answer, quickTarget)}
               />

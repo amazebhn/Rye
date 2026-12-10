@@ -23,12 +23,15 @@
  * `ParseContext.assignees`) set the assignee; the first one counts, and an `@name` that is nobody's
  * tag stays in the title as a word.
  *
+ * **Priority.** "!low", "!medium" ("!med"), "!high" or "!urgent", as one word; the first one counts.
+ * Nothing without the "!" is read ("urgent call", "high priority", "p1" stay words).
+ *
  * **A later phase plugs in here.** "every …" (a repeat rule) is not read yet: the phrase is fenced
  * off whole (`repeatPhrase`) so "every friday 9am" isn't mistaken for a reminder this Friday, and
  * stays in the title. Phase 4 turns that fenced phrase into the rule.
  */
 
-import { zoneParts, zonedEpoch, type TaskParse, type TaskWhen } from "@rye/shared";
+import { zoneParts, zonedEpoch, type TaskParse, type TaskPriority, type TaskWhen } from "@rye/shared";
 
 export interface ParseContext {
   /** Epoch milliseconds. */
@@ -198,6 +201,18 @@ class Reader {
     if (!m) return null;
     if (m[1] === "me" || m[1] === "rye") return m[1];
     return this.ctx.assignees?.find((a) => a.tag.toLowerCase() === m[1])?.id ?? null;
+  }
+
+  // ── Priority ──────────────────────────────────────────────────────────────
+
+  /**
+   * "!low", "!medium" (or "!med"), "!high", "!urgent": a "!" right before the level, as one word. Nothing else is
+   * read ("urgent!", "!important", "!!", "p1" and a plain "high" stay words), so an ordinary line never sets one.
+   */
+  readPriority(i: number): Exclude<TaskPriority, "none"> | null {
+    const m = /^!(low|med|medium|high|urgent)$/.exec(this.tokens[i].word);
+    if (!m) return null;
+    return m[1] === "med" ? "medium" : (m[1] as Exclude<TaskPriority, "none">);
   }
 
   // ── "every …" (phase 4's seam) ────────────────────────────────────────────
@@ -432,6 +447,8 @@ interface LineRead {
   labels: Array<{ label: string; index: number }>;
   /** The first `@tag` that names someone; a second one is left in the title. */
   assignee: { id: string; index: number } | null;
+  /** The first "!high" (or another level); a second one is left in the title. */
+  priority: { level: Exclude<TaskPriority, "none">; index: number } | null;
   date: DateRead | null;
   time: TimeRead | null;
   /** Tokens consumed besides the date and time: connectors and "remind me (to)". */
@@ -470,6 +487,16 @@ function readLine(line: string, ctx: ParseContext): LineRead {
     const id = reader.readAssignee(i);
     if (id !== null) {
       assignee = { id, index: i };
+      reader.take(i, i + 1);
+    }
+  }
+
+  let priority: LineRead["priority"] = null;
+  for (let i = 0; i < tokens.length && !priority; i++) {
+    if (reader.word(i) === undefined) continue;
+    const level = reader.readPriority(i);
+    if (level !== null) {
+      priority = { level, index: i };
       reader.take(i, i + 1);
     }
   }
@@ -528,7 +555,7 @@ function readLine(line: string, ctx: ParseContext): LineRead {
     }
   }
 
-  return { reader, labels, assignee, date, time, consumed, remind, due };
+  return { reader, labels, assignee, priority, date, time, consumed, remind, due };
 }
 
 /** The moment the date and time read name, and whether it is a whole day. */
@@ -567,7 +594,8 @@ function remainder(line: string, ranges: Array<{ start: number; end: number }>):
   out += line.slice(at);
   return out
     .replace(/\s+/g, " ")
-    .replace(/\s+([,.;:!?])/g, "$1")
+    // A space left before punctuation ("call bank , ok") closes up; not before a word that starts with it ("!low").
+    .replace(/\s+([,.;:!?]+)(?=\s|$)/g, "$1")
     .replace(/^[\s,;:–—-]+|[\s,;:–—-]+$/g, "");
 }
 
@@ -617,6 +645,11 @@ export function parseTaskLine(line: string, ctx: ParseContext): TaskParse {
     pieces.push({ kind: "assignee", ...span, text: tokens[read.assignee.index].word });
     ranges.push(span);
   }
+  if (read.priority) {
+    const span = spanText(text, tokens, read.priority.index, read.priority.index + 1);
+    pieces.push({ kind: "priority", ...span, text: `!${read.priority.level}` });
+    ranges.push(span);
+  }
   pieces.sort((a, b) => a.start - b.start);
 
   // "remind me friday to water the plants": with the day gone, the "to" that joined them goes too.
@@ -631,6 +664,7 @@ export function parseTaskLine(line: string, ctx: ParseContext): TaskParse {
     remindAt,
     labels: [...new Set(labels.map((l) => l.label))],
     assignee: read.assignee?.id ?? null,
+    priority: read.priority?.level ?? "none",
     past,
     read: pieces,
   };
@@ -645,7 +679,7 @@ export function parseWhen(text: string, field: "due" | "remind", ctx: ParseConte
   const cleaned = text.replace(/[\u0000-\u001f\u007f]/g, " ");
   const read = readLine(cleaned, ctx);
   const when = resolve(read, ctx);
-  if (!when || read.labels.length > 0 || read.assignee) return null;
+  if (!when || read.labels.length > 0 || read.assignee || read.priority) return null;
   const ranges = [read.date, read.time]
     .filter((part): part is DateRead | TimeRead => part !== null)
     .map((part) => spanText(cleaned, read.reader.tokens, part.from, part.to));

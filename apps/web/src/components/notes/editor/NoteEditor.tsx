@@ -8,7 +8,7 @@ import { Annotation, Compartment, EditorSelection, EditorState, Transaction, typ
 import { EditorView, highlightSpecialChars, keymap, placeholder } from "@codemirror/view";
 import { completionDataFacet, noteCompletions, type CompletionData } from "./completions";
 import { lineBreakOf, replacement, toggleTask } from "./livePreview";
-import { linkClickFacet, linkExistsFacet, livePreviewExtension, type LinkClick } from "./livePreviewPlugin";
+import { imageResolverFacet, linkClickFacet, linkExistsFacet, livePreviewExtension, type LinkClick } from "./livePreviewPlugin";
 import { frontMatterRange, NOTE_MARKDOWN } from "./noteSyntax";
 
 export interface OutlineEntry {
@@ -47,6 +47,11 @@ interface Props {
   onOutline: (outline: OutlineEntry[]) => void;
   /** What an empty editor says. The Notes page's default; another host (a task's notes) passes its own. */
   placeholder?: string;
+  /**
+   * Where a picture in the vault that the note names (`![[a.png]]`, `![](pics/a.png)`) is loaded from,
+   * or null. Without it only pictures at an address are drawn.
+   */
+  resolveImage?: (target: string) => string | null;
 }
 
 /** A change that came from disk, not from the user. */
@@ -109,12 +114,12 @@ function outlineOf(state: EditorState): OutlineEntry[] {
  * Mount one per note (`key` it by path); the undo history lives and dies with it.
  */
 const NoteEditor = forwardRef<NoteEditorHandle, Props>(function NoteEditor(
-  { initialDoc, readOnly = false, autoFocus = false, label, completion, linkExists, onChange, onBlur, onLink, onOutline, placeholder: emptyText = "Start writing…" },
+  { initialDoc, readOnly = false, autoFocus = false, label, completion, linkExists, onChange, onBlur, onLink, onOutline, placeholder: emptyText = "Start writing…", resolveImage },
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
-  const compartments = useRef({ completion: new Compartment(), links: new Compartment(), readOnly: new Compartment() });
+  const compartments = useRef({ completion: new Compartment(), links: new Compartment(), images: new Compartment(), readOnly: new Compartment() });
   // The newest callbacks, without rebuilding the editor when the page re-renders.
   const callbacks = useRef({ onChange, onBlur, onLink, onOutline });
   useEffect(() => {
@@ -162,6 +167,7 @@ const NoteEditor = forwardRef<NoteEditorHandle, Props>(function NoteEditor(
           ]),
           parts.completion.of(completionDataFacet.of(completion)),
           parts.links.of(linkExistsFacet.of(linkExists)),
+          parts.images.of(resolveImage ? imageResolverFacet.of(resolveImage) : []),
           parts.readOnly.of([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),
           linkClickFacet.of((link) => callbacks.current.onLink(link)),
           EditorView.contentAttributes.of({ "aria-label": label, spellcheck: "true", autocapitalize: "sentences", autocorrect: "on" }),
@@ -195,6 +201,9 @@ const NoteEditor = forwardRef<NoteEditorHandle, Props>(function NoteEditor(
   useEffect(() => {
     viewRef.current?.dispatch({ effects: compartments.current.links.reconfigure(linkExistsFacet.of(linkExists)) });
   }, [linkExists]);
+  useEffect(() => {
+    viewRef.current?.dispatch({ effects: compartments.current.images.reconfigure(resolveImage ? imageResolverFacet.of(resolveImage) : []) });
+  }, [resolveImage]);
   useEffect(() => {
     viewRef.current?.dispatch({ effects: compartments.current.readOnly.reconfigure([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]) });
   }, [readOnly]);

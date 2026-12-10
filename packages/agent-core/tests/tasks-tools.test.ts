@@ -6,7 +6,7 @@ import { tasksRoutes } from "../src/tasks/routes.js";
 import type { TasksService } from "../src/tasks/service.js";
 import { defaultToolGroupSelector, getToolGroups } from "../src/tools/groups.js";
 import { executeTool, getTools } from "../src/tools/index.js";
-import { readWhen, referencedTask, runTaskTool, setTaskToolService, taskTools } from "../src/tools/tasks.js";
+import { NOTES_CHARS, readWhen, referencedTask, runTaskTool, setTaskToolService, taskTools } from "../src/tools/tasks.js";
 import { HOUR, MINUTE, tasks, wall, type TempTasks } from "./tasks-test-utils.js";
 
 const AGENTS = [
@@ -320,13 +320,89 @@ describe("task tools: reading", () => {
     service.update(task.id, { status: "done" }, "agt_marvin", { outcome: "Booked the lodge." });
     const out = runTaskTool("read_task_tool", { id: task.id });
     expect(out).toContain("T-1 Plan the offsite [done] · due Fri, Dec 11 · checklist 1/2");
-    expect(out).toContain("created by the user");
+    expect(out).toContain("Created by the user.");
     expect(out).toContain("```markdown\n- [x] dates\n- [ ] venue\n```");
     expect(out).toContain("- chat: Offsite ideas (c9)");
-    expect(out).toContain("Tue, Dec 8, 10:15 AM: the user created");
-    expect(out).toContain("Tue, Dec 8, 11:15 AM: Marvin (@marvin) completed: Booked the lodge.");
+    // The change log only when asked for.
+    expect(out).not.toContain("activity");
+    expect(out).not.toContain("the user created");
+    const withLog = runTaskTool("read_task_tool", { id: task.id, activity: true });
+    expect(withLog).toContain("Tue, Dec 8, 10:15 AM: the user created");
+    expect(withLog).toContain("Tue, Dec 8, 11:15 AM: Marvin (@marvin) completed: Booked the lodge.");
     expect(runTaskTool("read_task_tool", { id: 99 })).toBe("Not done: There is no task T-99.");
     expect(runTaskTool("read_task_tool", {})).toContain("Give the task's number");
+  }));
+
+  test("read stays small: long notes come in parts, read on with notes_offset", tasks((t) => {
+    const service = wired(t);
+    const lines = Array.from({ length: 120 }, (_, i) => `- [${i < 30 ? "x" : " "}] Step ${String(i + 1).padStart(3, "0")}: check the ${"widget ".repeat(4).trim()}`);
+    const notes = lines.join("\n");
+    expect(notes.length).toBeGreaterThan(NOTES_CHARS * 2);
+    service.create({ title: "Long one", notes });
+    const first = runTaskTool("read_task_tool", { id: "T-1" });
+    expect(first).toStartWith("T-1 Long one [open] · checklist 30/120\nCreated by the user.\n\nNotes, characters 1–");
+    // Cut at a line's end, and it says where to go on from.
+    const end = Number(/notes_offset=(\d+)\)/.exec(first)![1]);
+    expect(end).toBeLessThanOrEqual(NOTES_CHARS);
+    expect(notes[end - 1]).toBe("\n");
+    expect(first).toContain(`of ${notes.length.toLocaleString("en-US")}:`);
+    expect(first.length).toBeLessThan(NOTES_CHARS + 400);
+    // The next part: the line and that part alone, starting where the last one stopped.
+    const second = runTaskTool("read_task_tool", { id: "T-1", notes_offset: end });
+    expect(second).toStartWith(`T-1 Long one [open] · checklist 30/120\n\nNotes, characters ${(end + 1).toLocaleString("en-US")}–`);
+    expect(second).not.toContain("Created by");
+    expect(second).toContain(`\`\`\`markdown\n${notes.slice(end, end + 40)}`);
+    // Every part read in turn gives back the whole notes.
+    let offset = 0;
+    let all = "";
+    for (let i = 0; i < 20 && offset < notes.length; i++) {
+      const part = runTaskTool("read_task_tool", { id: "T-1", notes_offset: offset });
+      all += /```markdown\n([\s\S]*?)\n```/.exec(part)![1] + "\n";
+      const next = /notes_offset=(\d+)\)/.exec(part);
+      offset = next ? Number(next[1]) : notes.length;
+    }
+    expect(all.trimEnd()).toBe(notes);
+    expect(runTaskTool("read_task_tool", { id: "T-1", notes_offset: 999_999 })).toContain("Notes: nothing from character 999,999 on");
+    // Short notes: whole, with no pointer.
+    service.create({ title: "Short", notes: "Just this." });
+    expect(runTaskTool("read_task_tool", { id: "T-2" })).toBe("T-2 Short [open]\nCreated by the user.\n\nNotes:\n```markdown\nJust this.\n```");
+  }));
+
+  test("read shows the latest comments, each cut short, and pages back with comments_before", tasks((t) => {
+    const service = wired(t);
+    const task = service.create({ title: "Migrate the reports" });
+    for (let i = 1; i <= 8; i++) {
+      t.clock.now += MINUTE;
+      service.addComment(task.id, i === 8 ? `Long report.\n${"Detail. ".repeat(100)}` : `Update ${i}`, i % 2 ? "agt_marvin" : "user");
+    }
+    const out = runTaskTool("read_task_tool", { id: "T-1" });
+    expect(out).toStartWith("T-1 Migrate the reports [open] · 8 comments\n");
+    expect(out).toContain("Comments, the latest 5 of 8, oldest first:\n- c4 · the user · Tue, Dec 8, 10:19 AM\n  Update 4\n- c5 · Marvin (@marvin) · Tue, Dec 8, 10:20 AM\n  Update 5");
+    expect(out).not.toContain("Update 3");
+    expect(out).toContain('3 earlier: read_task_tool(id="T-1", comments_before="c4").');
+    // A long comment is cut, saying how to read it whole.
+    expect(out).toContain('more characters: read_task_tool(id="T-1", comment="c8"))');
+    expect(out.length).toBeLessThan(1_500);
+    const earlier = runTaskTool("read_task_tool", { id: "T-1", comments_before: "c4" });
+    expect(earlier).toBe(
+      "T-1 Migrate the reports [open] · 8 comments\n\nComments before c4, oldest first:\n- c1 · Marvin (@marvin) · Tue, Dec 8, 10:16 AM\n  Update 1\n- c2 · the user · Tue, Dec 8, 10:17 AM\n  Update 2\n- c3 · Marvin (@marvin) · Tue, Dec 8, 10:18 AM\n  Update 3",
+    );
+    expect(runTaskTool("read_task_tool", { id: "T-1", comments_before: "c1" })).toContain("No earlier comments.");
+    const whole = runTaskTool("read_task_tool", { id: "T-1", comment: "c8" });
+    expect(whole).toContain(`  ${"Detail. ".repeat(100).trim()}`);
+    expect(whole).not.toContain("more characters");
+    expect(runTaskTool("read_task_tool", { id: "T-1", comment: "c99" })).toBe('Not done: T-1 has no comment "c99".');
+    // Another task's comment isn't this one's.
+    const other = service.create({ title: "Other" });
+    service.addComment(other.id, "Elsewhere");
+    expect(runTaskTool("read_task_tool", { id: "T-1", comment: "c9" })).toBe('Not done: T-1 has no comment "c9".');
+    // A deleted comment is gone from the count and the thread.
+    service.removeComment(task.id, 5);
+    expect(runTaskTool("read_task_tool", { id: "T-1" })).toContain("· 7 comments\n");
+    expect(runTaskTool("read_task_tool", { id: "T-1" })).not.toContain("Update 5");
+    // The list says how many, never what.
+    expect(runTaskTool("list_tasks_tool", {})).toContain("T-1 Migrate the reports [open] · 7 comments");
+    expect(runTaskTool("list_tasks_tool", {})).not.toContain("Update");
   }));
 
   test("times an agent writes: local ISO or the words quick add reads", tasks((t) => {
@@ -424,6 +500,70 @@ describe("task tools: writing, and whose list it is", () => {
     // Its own task: no note about the user's list.
     const own = service.create({ title: "Marvin's own", assignee: "agt_marvin" }, "agt_marvin");
     expect(runTaskTool("update_task_tool", { id: own.id, labels: ["Ops"] }, marvin)).toBe("Updated: T-2 Marvin's own [open] · #ops · for Marvin (@marvin)");
+  }));
+
+  test("priority: set on create and update, shown in the line only when set", tasks((t) => {
+    const service = wired(t);
+    expect(runTaskTool("create_task_tool", { title: "Fix the login page", priority: "urgent" })).toBe("Added to the user's tasks: T-1 Fix the login page [open] · priority urgent");
+    expect(service.get(1).priority).toBe("urgent");
+    expect(runTaskTool("create_task_tool", { title: "Plain" })).toBe("Added to the user's tasks: T-2 Plain [open]");
+    expect(service.get(2).priority).toBe("none");
+    expect(runTaskTool("update_task_tool", { id: "T-2", priority: "High" }, { agentId: "agt_marvin" })).toStartWith("Updated: T-2 Plain [open] · priority high");
+    expect(runTaskTool("update_task_tool", { id: "T-2", priority: "none" })).toBe("Updated: T-2 Plain [open]");
+    expect(runTaskTool("update_task_tool", { id: "T-2", priority: "asap" })).toBe("Not done: priority is 'none', 'low', 'medium', 'high' or 'urgent'.");
+    // Logged and undoable like any field.
+    const entry = service.activity(2).find((e) => "priority" in e.changes && e.actor === "agt_marvin")!;
+    expect(entry.changes).toMatchObject({ priority: { from: "none", to: "high" } });
+    expect(service.undo(2, entry.id).priority).toBe("none");
+  }));
+
+  test("comment: an agent reports on a task under its name without touching the notes", tasks((t) => {
+    const service = wired(t);
+    const tab = t.tab(service);
+    const task = service.create({ title: "Check error rates", notes: "The user's own notes." });
+    const marvin = { agentId: "agt_marvin" };
+    expect(runTaskTool("update_task_tool", { id: "T-1", comment: "Looked at last week: **3** new errors." }, marvin)).toBe(
+      "Commented (c1) on T-1; the user sees it under your name.\nT-1 Check error rates [open] · 1 comment",
+    );
+    expect(service.get(task.id).notes).toBe("The user's own notes.");
+    expect(service.comments(task.id).comments).toEqual([
+      { id: 1, taskId: task.id, author: "agt_marvin", body: "Looked at last week: **3** new errors.", at: t.clock.now, editedAt: null },
+    ]);
+    // The page hears of it like any change.
+    expect(tab.events).toContainEqual({ type: "changed", ids: [task.id] });
+    // With a field change: both, and the comment after the change.
+    const both = runTaskTool("update_task_tool", { id: "T-1", status: "doing", comment: "Starting on it." }, marvin);
+    expect(both).toStartWith("Updated: T-1 Check error rates [doing] · 2 comments\nCommented (c2) on T-1");
+    // A refused change adds no comment.
+    expect(runTaskTool("update_task_tool", { id: "T-1", assignee: "@db", comment: "Handing over." }, marvin)).toContain("Not done: Giving a task to another agent");
+    expect(service.get(task.id).comments).toBe(2);
+    expect(runTaskTool("update_task_tool", { id: "T-1", comment: "   " }, marvin)).toContain("Nothing to change.");
+    tab.close();
+  }));
+
+  test("comments: only the author edits; an agent deletes only its own, the user any", tasks((t) => {
+    const service = wired(t);
+    const task = service.create({ title: "A task" });
+    const mine = service.addComment(task.id, "Mine.\n\n  - indented stays\n\n");
+    expect(mine.body).toBe("Mine.\n\n  - indented stays");
+    const theirs = service.addComment(task.id, "Marvin's.", "agt_marvin");
+    expect(() => service.addComment(task.id, " \n ")).toThrow("A comment needs some text.");
+    expect(() => service.addComment(task.id, 5)).toThrow("A comment is text.");
+    expect(() => service.addComment(task.id, "x".repeat(20_001))).toThrow("characters or fewer");
+    expect(() => service.addComment(999, "x")).toThrow("There is no such task.");
+    t.clock.now += MINUTE;
+    expect(service.editComment(task.id, mine.id, "Mine, edited.")).toMatchObject({ body: "Mine, edited.", editedAt: t.clock.now });
+    expect(() => service.editComment(task.id, theirs.id, "Rewritten by the user")).toThrow("Only whoever wrote a comment can edit it.");
+    expect(() => service.removeComment(task.id, mine.id, "agt_marvin")).toThrow("Only whoever wrote a comment can delete it.");
+    expect(() => service.editComment(task.id, 99, "x")).toThrow("There is no such comment.");
+    const before = service.get(task.id).commentsAt;
+    t.clock.now += MINUTE;
+    service.removeComment(task.id, theirs.id);
+    expect(service.get(task.id)).toMatchObject({ comments: 1, commentsAt: t.clock.now });
+    expect(t.clock.now).toBeGreaterThan(before);
+    expect(() => service.removeComment(task.id, theirs.id)).toThrow("There is no such comment.");
+    // The list carries the count too.
+    expect(service.list().tasks[0]).toMatchObject({ comments: 1 });
   }));
 
   test("complete: done or cancelled, with an outcome in the activity", tasks((t) => {
