@@ -8,7 +8,9 @@ import { type Tool } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { DATA_DIR } from "../config.js";
 import { formatTable } from "../results/query.js";
-import { eventHeading, formatRead, formatSearch, HISTORY_SCHEMA_NOTE, investigationLog, type InvestigationLog } from "../history/log.js";
+import { eventHeading, formatRead, formatSearch, HISTORY_SCHEMA_NOTE, investigationLog, type InvestigationLog, type LoggedEvent } from "../history/log.js";
+import { currentPiiScope } from "../pii/service.js";
+import { carryFromChat, unknownTokensNote } from "../chat/carry-pii.js";
 
 export const HISTORY_TOOL_NAMES = ["history_search_tool", "history_read_tool", "history_query_tool"] as const;
 
@@ -65,7 +67,24 @@ export function historySearch(
   const query = String(args.query ?? "").trim();
   if (!query) return "Say what to look for: a table, a column, an error, a file.";
   const hits = log.search(query, { tool: args.tool, sinceDays: args.since_days, limit: args.limit, currentSession: sessionId });
-  return formatSearch(query, hits, log.stats(), sessionId);
+  const unknown = new Set<string>();
+  return formatSearch(query, hits.map((h) => piiEvent(h, unknown)), log.stats(), sessionId) + unknownTokensNote(unknown);
+}
+
+/**
+ * PII mode: an event as this chat's model may see it. Other chats' events hold their own tokens (their session
+ * files are saved as their models saw them), which mean nothing here: they are translated into this chat's tokens
+ * through the vault, value by value, and then everything is masked as this chat masks, before the formatting
+ * below cuts anything ("mask, then cut"). The chat's title is masked too. A no-op outside PII mode.
+ */
+function piiEvent<T extends LoggedEvent>(e: T, unknown: Set<string>): T {
+  if (!currentPiiScope()) return e;
+  const fields = carryFromChat(
+    { args: e.args, argsText: e.argsText, asked: e.asked, output: e.output, chatTitle: e.chatTitle, ...("snippet" in e ? { snippet: (e as { snippet: string }).snippet } : {}) },
+    e.sessionId,
+    unknown,
+  );
+  return { ...e, ...fields };
 }
 
 const MAX_READ = 5;
@@ -80,13 +99,16 @@ export function historyRead(
   if (ids.length === 0 || ids.some((id) => !Number.isInteger(id) || id < 1)) return "Give event numbers from history_search_tool, e.g. events=[123, 130].";
   const several = ids.length > 1;
   const around = Math.min(Math.max(Math.floor(args.around ?? (several ? 0 : 3)), 0), 10);
+  const unknown = new Set<string>();
   const parts = ids.slice(0, MAX_READ).map((id) => {
-    const event = log.get(id);
-    if (!event) return `No event #${id} in the log. It may belong to a chat that was deleted.`;
-    return formatRead(event, log.neighbours(event, around), sessionId, { full: args.full === true });
+    const found = log.get(id);
+    if (!found) return `No event #${id} in the log. It may belong to a chat that was deleted.`;
+    const near = log.neighbours(found, around);
+    const event = piiEvent(found, unknown);
+    return formatRead(event, { before: near.before.map((x) => piiEvent(x, unknown)), after: near.after.map((x) => piiEvent(x, unknown)) }, sessionId, { full: args.full === true });
   });
   if (ids.length > MAX_READ) parts.push(`(Read ${MAX_READ} of ${ids.length}; ask again for the rest.)`);
-  return parts.join("\n\n---\n\n");
+  return parts.join("\n\n---\n\n") + unknownTokensNote(unknown);
 }
 
 export function historyQuery(args: { sql?: string }, log: InvestigationLog = freshLog()): string {
@@ -95,7 +117,13 @@ export function historyQuery(args: { sql?: string }, log: InvestigationLog = fre
   const res = log.query(sql);
   if ("error" in res) return `Error: ${res.error}\n${HISTORY_SCHEMA_NOTE}`;
   if (res.rows.length === 0) return "No rows.";
-  return `${res.rows.length} row(s)${res.truncated ? " (stopped at 100: narrow the query)" : ""}\n\n${formatTable(res.columns, res.rows)}`;
+  // PII mode: each row translated from the chat it came from when the query selected its session_id, else by the
+  // tokens' own prefixes (before formatTable cuts any cell).
+  const unknown = new Set<string>();
+  const rows = currentPiiScope()
+    ? res.rows.map((row) => carryFromChat(row, typeof row.session_id === "string" ? row.session_id : null, unknown))
+    : res.rows;
+  return `${res.rows.length} row(s)${res.truncated ? " (stopped at 100: narrow the query)" : ""}\n\n${formatTable(res.columns, rows)}${unknownTokensNote(unknown)}`;
 }
 
 export { eventHeading };

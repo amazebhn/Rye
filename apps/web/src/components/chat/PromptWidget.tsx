@@ -1,9 +1,10 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Check, MessageCircleQuestion, ShieldAlert } from "lucide-react";
-import type { PendingPrompt } from "@rye/shared";
+import { Bot, Check, MessageCircleQuestion, ShieldAlert, ShieldCheck } from "lucide-react";
+import type { PendingPrompt, PromptPiiMark } from "@rye/shared";
 import { isDenial, isPermissionPrompt, SESSION_PATTERN_OPTION } from "../../utils/approval";
+import { openAppPath, toolPath } from "../../utils/routes";
 import InlineMarkdown from "./InlineMarkdown";
 
 interface Props {
@@ -18,12 +19,30 @@ const APPROVAL_COPY: Record<string, { title: string; detail?: string }> = {
   "Allow once": { title: "Allow once", detail: "This request only" },
   "Allow this tool for this session": { title: "Allow this tool", detail: "For this session" },
   "Allow read-only tools from this server for this session": { title: "Allow read-only tools", detail: "From this server · this session" },
+  // PII mode's choice for a server that would be sent tokens (agent-core mcp/approval.ts).
+  "Allow with real values (this chat)": { title: "Allow with real values", detail: "This server · this chat only" },
+  "Allow with tokens": { title: "Allow with tokens", detail: "It can’t look the masked values up" },
   Deny: { title: "Deny", detail: "Block this request" },
   "Add MCP server": { title: "Add MCP server" },
   Cancel: { title: "Cancel" },
 };
 
-const isTextField = (el: EventTarget) => el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
+/** A subagent's question, in the tooltip of the line naming it rather than as a sentence on the card. */
+const SUBAGENT_WAIT_TIP =
+  "Only this subagent waits; the rest of the run carries on. If it isn’t answered before the subagent’s time runs out, it’s withdrawn.";
+
+const PII_MARK: Record<PromptPiiMark, { label: string; tip: string }> = {
+  tokens: {
+    label: "Tokens",
+    tip: "PII mode: this tool runs outside this machine and is sent tokens in place of the personal data in its arguments, unless you allow real values.",
+  },
+  real: {
+    label: "Real values",
+    tip: "PII mode: you let this server have the real values in this chat.",
+  },
+};
+
+const isTextField =(el: EventTarget) => el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
 
 export default function PromptWidget({ prompt, onAnswer }: Props) {
   const titleId = useId();
@@ -110,6 +129,9 @@ export default function PromptWidget({ prompt, onAnswer }: Props) {
   };
 
   const kicker = approval ? "Approval required" : "Input required";
+  // PII mode's mark: what the tool will be sent of the personal data its call holds.
+  const pii = prompt.pii ? PII_MARK[prompt.pii] : null;
+  const mcpServer = prompt.tool ? /^mcp__(.+?)__/.exec(prompt.tool)?.[1] : undefined;
   const showOptionsHint = options.length > 1;
 
   return (
@@ -124,7 +146,21 @@ export default function PromptWidget({ prompt, onAnswer }: Props) {
       <div className="prompt-kicker">
         {approval ? <ShieldAlert size={13} aria-hidden="true" /> : <MessageCircleQuestion size={13} aria-hidden="true" />}
         {kicker}
+        {pii && (
+          <span className={`prompt-pii prompt-pii--${prompt.pii}`} title={pii.tip}>
+            <ShieldCheck size={12} aria-hidden="true" />
+            {pii.label}
+            <span className="attach-sr-only">: {pii.tip}</span>
+          </span>
+        )}
       </div>
+      {prompt.subagent && (
+        <p className="prompt-subagent" title={`${prompt.subagent.task}\n\n${SUBAGENT_WAIT_TIP}`}>
+          <Bot size={13} aria-hidden="true" />
+          <span className="prompt-subagent-label">Subagent</span>
+          <span className="prompt-subagent-task">{prompt.subagent.task}</span>
+        </p>
+      )}
       <div className="prompt-question" id={titleId}>
         <ReactMarkdown
           remarkPlugins={[remarkGfm]}
@@ -178,8 +214,23 @@ export default function PromptWidget({ prompt, onAnswer }: Props) {
           })}
         </div>
       )}
-      {prompt.live && (
+      {prompt.live && !prompt.subagent && (
         <p className="prompt-live-note">The agent is waiting on this step; if it isn’t answered in time, it’s denied.</p>
+      )}
+      {mcpServer && prompt.pii && (
+        <p className="prompt-pii-link">
+          Trust {mcpServer} in every chat:{" "}
+          <a
+            href={toolPath(prompt.tool!)}
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+              e.preventDefault();
+              openAppPath(toolPath(prompt.tool!));
+            }}
+          >
+            Real values in Settings → Tools
+          </a>
+        </p>
       )}
       {!approval && (
         <div className="prompt-answer-row">

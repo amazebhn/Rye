@@ -26,6 +26,7 @@ import { compilePatterns, customTypeName } from "./detectors.js";
 import { defaultKeySource, memoryKeySource, type KeySource } from "./key.js";
 import { PiiScope, newScopeMemory, type ScopeConfig, type ScopeMemory } from "./scope.js";
 import { BUILTIN_TOKEN_TYPES, PiiSettingsStore, columnOverride, envDefaultOn, patternsForEnv } from "./settings.js";
+import { TOKEN_RE } from "./tokens.js";
 import { ChatVault, PiiVaultDb, randomPrefix, type ColumnRow, type VaultEntry } from "./vault.js";
 
 /** Which tool group a tool belongs to; set by the tool registry (tools/groups.ts knows, this module must not import it). */
@@ -54,6 +55,8 @@ export interface PiiServiceOptions {
 interface SessionState {
   vault: ChatVault;
   memory: ScopeMemory;
+  /** MCP servers the user let have real values in this chat (`pii_grants`). */
+  grants: Set<string>;
 }
 
 const MAX_OPEN_SESSIONS = 40;
@@ -130,7 +133,7 @@ export class PiiService {
     db.setEnabled(sessionId, enabled);
   }
 
-  private scopeConfig(settings: PiiSettings, envKey: string | null | undefined): ScopeConfig {
+  private scopeConfig(settings: PiiSettings, envKey: string | null | undefined, grants?: ReadonlySet<string>): ScopeConfig {
     const custom = compilePatterns(patternsForEnv(settings, envKey), BUILTIN_TOKEN_TYPES);
     return {
       types: new Set((Object.keys(settings.types) as PiiTypeKey[]).filter((k) => settings.types[k])),
@@ -139,7 +142,14 @@ export class PiiService {
       custom,
       strictness: settings.strictness,
       maskLocalModels: settings.maskLocalModels,
-      toolPolicy: (name) => toolPolicy(settings, name),
+      // A server the user let have real values in this chat (the MCP approval) is local for this chat only. The set
+      // is the session's own, so a grant made while a run goes counts from its next call.
+      toolPolicy: (name) => {
+        const policy = toolPolicy(settings, name);
+        if (policy !== "outbound" || !grants || grants.size === 0) return policy;
+        const server = MCP_TOOL_RE.exec(name)?.[1];
+        return server && grants.has(server) ? "local" : policy;
+      },
       knownTypes: new Set([...BUILTIN_TOKEN_TYPES, ...custom.map((p) => p.type)]),
     };
   }
@@ -159,10 +169,11 @@ export class PiiService {
       state = {
         vault: new ChatVault(row.prefix, db.entries(sessionId), row.nextN, { append: (entries, nextN) => db.append(sessionId, entries, nextN) }),
         memory: newScopeMemory(),
+        grants: new Set(db.grants(sessionId)),
       };
     } else {
       // The vault can't be opened. Under "send and warn" the chat still gets tokens, kept only in this process.
-      state = { vault: new ChatVault(randomPrefix()), memory: newScopeMemory() };
+      state = { vault: new ChatVault(randomPrefix()), memory: newScopeMemory(), grants: new Set() };
     }
     this.sessions.set(sessionId, state);
     if (this.sessions.size > MAX_OPEN_SESSIONS) this.sessions.delete(this.sessions.keys().next().value as string);
@@ -177,7 +188,7 @@ export class PiiService {
     if (!this.chatState(sessionId, envKey).enabled) return null;
     const settings = this.settings();
     const state = this.sessionState(sessionId);
-    const scope = new PiiScope(sessionId, state.vault, this.scopeConfig(settings, envKey), state.memory);
+    const scope = new PiiScope(sessionId, state.vault, this.scopeConfig(settings, envKey, state.grants), state.memory);
     if (!this.vaultDb) {
       if (settings.strictness === "block") {
         this.sessions.delete(sessionId);
@@ -243,6 +254,50 @@ export class PiiService {
     const db = this.db(false);
     if (!db?.session(sessionId)) return null;
     return new PiiScope(sessionId, this.sessionState(sessionId).vault, this.scopeConfig(this.settings(), null));
+  }
+
+  /**
+   * Lets an MCP server have real values in this chat (the user chose "Allow with real values (this chat)" in its
+   * approval). Kept in the vault, so it lasts as long as the chat; no other chat and no other server is affected.
+   */
+  grantRealValues(sessionId: string, server: string): void {
+    const db = this.db(true);
+    if (!db) throw new Error(`real values can't be allowed: ${this.vaultError ?? "the vault can't be opened"}`);
+    db.grant(sessionId, server);
+    this.sessions.get(sessionId)?.grants.add(server);
+  }
+
+  /** Whether the user let this MCP server have real values in this chat. */
+  realValuesGranted(sessionId: string, server: string): boolean {
+    const open = this.sessions.get(sessionId);
+    if (open) return open.grants.has(server);
+    return this.db(false)?.grants(sessionId).includes(server) ?? false;
+  }
+
+  /**
+   * Looks a token from another chat up in that chat's vault: `source` is the chat the text came from, when known;
+   * otherwise (or for a token with another prefix) the one chat using its prefix. Null when no single chat
+   * holds it, or `exclude` (the chat asking) is the only one.
+   */
+  foreignResolver(source: string | null, exclude: string | null): (prefix: string, n: number) => VaultEntry | null {
+    const db = this.db(false);
+    if (!db) return () => null;
+    const sourcePrefix = source ? (db.session(source)?.prefix ?? null) : null;
+    const owner = new Map<string, string | null>();
+    return (prefix, n) => {
+      if (source && prefix === sourcePrefix) return db.entry(source, n);
+      if (!owner.has(prefix)) {
+        const holders = db.sessionsWithPrefix(prefix).filter((s) => s !== exclude);
+        owner.set(prefix, holders.length === 1 ? holders[0] : null);
+      }
+      const id = owner.get(prefix);
+      return id ? db.entry(id, n) : null;
+    };
+  }
+
+  /** The prefix a chat's tokens carry, if it has a vault row. */
+  prefixOf(sessionId: string): string | null {
+    return this.db(false)?.session(sessionId)?.prefix ?? null;
   }
 
   /** A deleted chat: its switch, its tokens and its values go with it. */
@@ -481,22 +536,140 @@ export const piiMasked: <T>(value: T) => T = piiLogged;
 /**
  * `text` cut to `max` characters for something the user also sees, never through a masked value:
  * masked, cut, and the whole tokens that are left put back. Outside PII mode a plain cut.
+ *
+ * The cut never ends inside a token (the user saw `'jane.<EMAILPART_i3_…` under a subagent's task) or part way
+ * through an email written in parts: the pieces before the cut would be put back as a bare "jane.", which no
+ * detector can mask again when the same text goes on to a model. Either is left out whole.
  */
 export function piiCut(text: string, max: number, ellipsis = "…"): string {
   const scope = currentPiiScope();
   if (!scope) return text.length > max ? `${text.slice(0, max)}${ellipsis}` : text;
   const masked = scope.tokenize(text);
-  return masked.length > max ? `${scope.restore(masked.slice(0, max))}${ellipsis}` : text;
+  if (masked.length <= max) return text;
+  return `${scope.restore(cutOutsideTokens(masked, max))}${ellipsis}`;
+}
+
+/** The start of a token the cut ends in ("<EMAILPART_i3_"). */
+const OPEN_TOKEN_AT_END = /<[A-Z]*(?:_[a-z0-9]{0,2}(?:_\d*)?)?$/;
+/** An address in parts the cut ends in: pieces, separators, "@" and the start of a visible (public) domain. */
+const OPEN_EMAIL_AT_END = /(?:<EMAILPART_[a-z0-9]{2}_\d+>[._+-]?)+(?:@[A-Za-z0-9.-]*)?$/;
+/** What carries an address on past the cut. */
+const EMAIL_GOES_ON = /^(?:[A-Za-z0-9._+-]|@|<(?:EMAILPART|DOMAIN)_)/;
+
+/** Masked text cut to at most `max` characters, never inside a token or an address in parts (exported for tests). */
+export function cutOutsideTokens(masked: string, max: number): string {
+  let cut = masked.slice(0, max);
+  const open = OPEN_TOKEN_AT_END.exec(cut);
+  if (open) cut = cut.slice(0, open.index);
+  const email = OPEN_EMAIL_AT_END.exec(cut);
+  if (email && EMAIL_GOES_ON.test(masked.slice(cut.length))) cut = cut.slice(0, email.index);
+  return cut;
 }
 
 /**
- * What to add to the result of a tool that was given tokens instead of values, so the model and
- * the user both know why it may have found nothing. "" when the tool got no tokens.
+ * `piiCut` from the other end: the last `max` characters of `text`, `ellipsis` before them when anything was left
+ * out, for where the end of a text says most (a reply's conclusion). Masked, cut, the whole tokens left put back;
+ * a token or an address in parts the cut falls inside is left out whole. Outside PII mode a plain cut.
+ */
+export function piiCutEnd(text: string, max: number, ellipsis = "…"): string {
+  const scope = currentPiiScope();
+  if (!scope) return text.length > max ? `${ellipsis}${text.slice(text.length - max)}` : text;
+  const masked = scope.tokenize(text);
+  if (masked.length <= max) return text;
+  return `${ellipsis}${scope.restore(cutOutsideTokensEnd(masked, max))}`;
+}
+
+const PART = "<EMAILPART_[a-z0-9]{2}_\\d+>";
+/** A whole address in parts: its pieces and their separators, then "@" and the domain (a token, or a public provider's as written). */
+const EMAIL_IN_PARTS = new RegExp(`(?:${PART}[._+-]?)*${PART}(?:@(?:<DOMAIN_[a-z0-9]{2}_\\d+>|[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*))?`, "g");
+
+/** The last `max` characters of masked text, starting after any token or address in parts the cut falls inside (exported for tests). */
+export function cutOutsideTokensEnd(masked: string, max: number): string {
+  let start = Math.max(0, masked.length - Math.max(0, max));
+  if (start === 0) return masked;
+  // An address first: a cut between its pieces lands between two whole tokens, which the token pass alone would keep.
+  for (const re of [EMAIL_IN_PARTS, TOKEN_RE]) {
+    for (const m of masked.matchAll(re)) {
+      if (m.index >= start) break;
+      if (m.index + m[0].length > start) {
+        start = m.index + m[0].length;
+        break;
+      }
+    }
+  }
+  return masked.slice(start);
+}
+
+/**
+ * A tool's arguments as the tool is to be given them: for a tool that runs on this machine (`local`), this
+ * chat's tokens swapped back, a value inside a quoted SQL string escaped for it; otherwise untouched.
+ * `executeTool` calls it before every tool runs, so no path that reaches a tool (the loop, subagents, a call the
+ * model wrote out as text, anything added later) can hand a local tool a token. The guard has normally done it
+ * already as the reply arrived, and doing it again changes nothing. Unchanged outside PII mode.
+ */
+export function piiToolArgs<T>(toolName: string, args: T): T {
+  const scope = currentPiiScope();
+  return scope ? scope.argsForTool(toolName, args) : args;
+}
+
+/** Whether the user let this MCP tool's server have real values in the chat being run. */
+export function realValuesAllowed(toolName: string): boolean {
+  const scope = currentPiiScope();
+  const server = MCP_TOOL_RE.exec(toolName)?.[1];
+  if (!service || !scope?.sessionId || !server) return false;
+  return service.realValuesGranted(scope.sessionId, server);
+}
+
+/** Records the user's "Allow with real values (this chat)" for a tool's MCP server. */
+export function grantRealValuesFor(sessionId: string, toolName: string): boolean {
+  const server = MCP_TOOL_RE.exec(toolName)?.[1];
+  if (!service || !server) return false;
+  service.grantRealValues(sessionId, server);
+  return true;
+}
+
+/**
+ * The small PII mark on a question about a tool (the approval card's shield): `tokens` when the tool will be sent
+ * tokens in place of values the call holds, `real` when it will get real values the user allowed it in this chat.
+ * Undefined when the call holds no masked values or the chat isn't in PII mode.
+ */
+export function promptPiiMark(toolName: string, args: unknown): "tokens" | "real" | undefined {
+  const scope = currentPiiScope();
+  if (!scope || !scope.holdsTokens(args)) return undefined;
+  const policy = scope.config.toolPolicy(toolName);
+  if (policy === "outbound") return "tokens";
+  if (policy === "local" && realValuesAllowed(toolName)) return "real";
+  return undefined;
+}
+
+/** Where in Settings → Tools a tool's policy is changed, as the note below names it. */
+function policyPlace(toolName: string): string {
+  const group = toolGroupOf(toolName) ?? (MCP_TOOL_RE.exec(toolName) ? `mcp:${MCP_TOOL_RE.exec(toolName)![1]}` : null);
+  if (group?.startsWith("mcp:")) return `the MCP server "${group.slice(4)}"`;
+  return group ? `the "${group}" tools` : "this tool";
+}
+
+/** Whether a tool will be given tokens (not values) for what it is about to be called with. */
+export function piiOutboundTokens(toolName: string, args: unknown): boolean {
+  const scope = currentPiiScope();
+  return Boolean(scope && scope.config.toolPolicy(toolName) === "outbound" && scope.holdsTokens(args));
+}
+
+/**
+ * What to add to the result of a tool that was given tokens instead of values, so the model knows its answer
+ * says nothing about the values and tells the user, rather than reporting "not found". Part of the tool's
+ * result, never the system prompt. "" when the tool got no tokens.
  */
 export function outboundToolNote(toolName: string, args: unknown): string {
-  const scope = currentPiiScope();
-  if (!scope || scope.config.toolPolicy(toolName) !== "outbound" || !scope.holdsTokens(args)) return "";
-  return "\n\n[PII mode] This tool reaches outside this machine, so it was given the tokens in its arguments, not the values they stand for. If it found nothing, that may be why. The user can let this tool have real values in Settings → Tools.";
+  if (!piiOutboundTokens(toolName, args)) return "";
+  const place = policyPlace(toolName);
+  return (
+    "\n\n[PII mode] This tool reaches outside this machine, so it was given the tokens in its arguments, not the values they stand for. " +
+    "It can't look a token up or match it to anything, so an empty, \"not found\" or error answer above " +
+    "says nothing about whether the real value exists. Don't report it as not found: tell the user this lookup was made with masked values " +
+    `and couldn't work, and that they can let ${place} have real values in Settings → Tools (choose "Real values"), or turn PII mode off for this chat.`
+  );
 }
+
 
 export { customTypeName };

@@ -6,57 +6,28 @@
  *  - **sent**: the command is the message ("/goal <condition>"): choosing it writes "/goal " and the menu closes
  *    (the user found a card describing it while they typed too much); Enter sends it as typed, and the server
  *    answers it (`agent/goal.ts`).
- *  - **lists**: "/sop", "/tool", "/task", "/agent" list things to pick after a space ("/sop deploy"); picking one
- *    removes what was typed and adds it to the message (a chip, or an agent's pill).
- *  - **actions**: "/file", "/voice", "/new", "/search", "/quick" do something at once; what was typed is removed.
+ *  - **lists**: "/sop", "/tool", "/task", "/chat", "/note", "/agent" list things to pick after a space ("/sop deploy");
+ *    picking one removes what was typed and adds it to the message (a chip for an SOP or tool; an inline pill for a
+ *    task, chat, note or agent, the same pill "#", "[[" and "@" make).
+ *  - **actions**: "/file", "/voice", "/new", "/quick" do something at once; what was typed is removed. (There is no
+ *    "/search": ⌘K opens search, and "/chat" and "/note" are how a chat or note is brought into the message.)
  */
 
-export type SlashList = "sop" | "tool" | "task" | "agent";
-export type SlashAction = "file" | "voice" | "new" | "search" | "quick";
+import { SLASH_COMMANDS, matchSlashCommands, type SlashAction, type SlashCommand, type SlashList } from "@rye/shared";
 
-export interface SlashCommand {
-  /** What is typed after "/". */
-  name: string;
-  /** Other names it is found by ("runbook" for /sop). Never shown. */
-  aliases?: string[];
-  title: string;
-  description: string;
-  /** A sent command: what goes after its name, shown in the menu's row ("what done looks like"). */
-  args?: string;
-  /** A list command: what is picked after a space. */
-  lists?: SlashList;
-  /** An action command. */
-  action?: SlashAction;
-  /** Another way in, shown as a key cap: "#", "@", "⌘K". */
-  key?: string;
-}
-
-/** Every command there is, in the menu's order; each composer offers those it can do (`slashCommandsFor`). */
-export const SLASH_COMMANDS: SlashCommand[] = [
-  {
-    name: "goal",
-    aliases: ["until", "loop", "autopilot"],
-    title: "Set a goal",
-    description: "Keep working until a condition is met",
-    args: "what done looks like",
-  },
-  { name: "sop", aliases: ["runbook", "procedure", "playbook"], title: "Follow an SOP", description: "Have Rye follow one of your runbooks", lists: "sop" },
-  { name: "task", aliases: ["ticket", "todo"], title: "Point at a task", description: "Give Rye one of your tasks to read", lists: "task", key: "#" },
-  { name: "tool", aliases: ["use"], title: "Use a tool", description: "Ask Rye to use a specific tool", lists: "tool" },
-  { name: "agent", aliases: ["ask", "mention"], title: "Ask an agent", description: "Hand this message to one of your agents", lists: "agent", key: "@" },
-  { name: "file", aliases: ["attach", "upload", "image"], title: "Attach files", description: "Add files or images to this message", action: "file" },
-  { name: "voice", aliases: ["talk", "speak"], title: "Voice mode", description: "Talk with Rye; replies are read aloud", action: "voice" },
-  { name: "quick", aliases: ["aside"], title: "Quick chat", description: "Ask on the side without leaving this chat", action: "quick" },
-  { name: "new", aliases: ["clear", "reset"], title: "New chat", description: "Start a fresh conversation", action: "new" },
-  { name: "search", aliases: ["find"], title: "Search", description: "Chats, notes, tasks and more", action: "search" },
-];
+// The table itself (every command, in the menu's order) and its matching are shared with the CLI's /help
+// (`packages/shared/src/slash.ts`); what a composer can do and how its text is read stay here.
+export { SLASH_COMMANDS, matchSlashCommands };
+export type { SlashAction, SlashCommand, SlashList };
 
 /** What a composer can do, which decides the commands it offers. */
 export interface SlashAbilities {
   /** The server answers "/goal" (Rye's own chats; not a code session). */
   goal?: boolean;
-  /** SOPs, tools and tasks can be added to the message. */
+  /** SOPs, tools, tasks, chats and notes can be added to the message. */
   references?: boolean;
+  /** There are notes to point at (a vault exists, or the notes tree loaded with notes in it): "/note". */
+  notes?: boolean;
   /** There are agents to hand a message to. */
   agents?: boolean;
   actions?: Partial<Record<SlashAction, boolean>>;
@@ -66,6 +37,7 @@ export function slashCommandsFor(can: SlashAbilities, all: SlashCommand[] = SLAS
   return all.filter((c) => {
     if (c.name === "goal") return Boolean(can.goal);
     if (c.lists === "agent") return Boolean(can.agents);
+    if (c.lists === "note") return Boolean(can.references && can.notes);
     if (c.lists) return Boolean(can.references);
     if (c.action) return Boolean(can.actions?.[c.action]);
     return false;
@@ -96,21 +68,6 @@ export function typedSlash(beforeCaret: string, commands: SlashCommand[]): Typed
   if (command.lists) return { stage: "list", command, query: withArgs[2], length: beforeCaret.length };
   if (command.args) return { stage: "args", command, query: withArgs[2], length: beforeCaret.length };
   return null;
-}
-
-/**
- * The commands matching what follows the "/": all of them for nothing; else names starting with it first, then
- * aliases starting with it, then a word of the title starting with it. Nothing else (a "/" that matches nothing
- * is just text, so the menu closes).
- */
-export function matchSlashCommands(commands: SlashCommand[], query: string): SlashCommand[] {
-  const q = query.trim().toLowerCase();
-  if (!q) return commands;
-  const byName = commands.filter((c) => c.name.startsWith(q));
-  const byAlias = commands.filter((c) => !byName.includes(c) && (c.aliases ?? []).some((a) => a.startsWith(q)));
-  const seen = new Set([...byName, ...byAlias]);
-  const byTitle = commands.filter((c) => !seen.has(c) && c.title.toLowerCase().split(/[^a-z]+/).some((w) => w.startsWith(q)));
-  return [...byName, ...byAlias, ...byTitle];
 }
 
 /**

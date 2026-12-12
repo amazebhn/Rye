@@ -6,7 +6,9 @@ import ListFilter from "../shared/ListFilter";
 import Collapse from "../shared/Collapse";
 import { SheetOptions } from "../shared/MobileListControls";
 import { openAppPath, PANEL_PATHS, taskIdFromPath, taskPath } from "../../utils/routes";
-import { createTask, deleteTask, parseTaskLine, refreshTasks, restoreTask, updateTask, useNow, useTasks } from "../../utils/tasksApi";
+import {
+  createTask, deleteTask, parseTaskLine, refreshTasks, restoreTask, searchTasksWithComments, updateTask, useNow, useSearchTaskComments, useTasks,
+} from "../../utils/tasksApi";
 import { TaskCheck, TaskChips, TaskRow } from "./TaskRow";
 import TaskSheet from "./TaskSheet";
 import TasksBoard from "./TasksBoard";
@@ -209,6 +211,29 @@ export default function TasksPanel() {
   }, [label, labels, loaded]);
 
   const words = useMemo(() => query.toLowerCase().split(/\s+/).filter(Boolean), [query]);
+  // With "Search task comments" on (Settings → General), the server also finds tasks by their comments; the ids it
+  // returns join the ones the page matches itself. Asked 250 ms after typing stops; nothing is asked while it's off.
+  const searchComments = useSearchTaskComments();
+  const [byComment, setByComment] = useState<ReadonlySet<number>>(() => new Set());
+  useEffect(() => {
+    const q = query.trim();
+    if (!searchComments || !q) {
+      setByComment(new Set());
+      return;
+    }
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => {
+      searchTasksWithComments(q, ctrl.signal)
+        .then(({ commentMatches }) => setByComment(new Set(commentMatches.map((m) => m.taskId))))
+        .catch(() => {
+          // Aborted, or the server is unreachable: the page's own matches stand.
+        });
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [query, searchComments]);
   // What both views draw from: the search, the label and whose it is. Open / Done is the List's own.
   const matching = useMemo(() => {
     return tasks.filter((task) => {
@@ -217,9 +242,9 @@ export default function TasksPanel() {
       if (words.length === 0) return true;
       const text = `${task.title}\n${task.notes}\n${task.labels.map((l) => `#${l}`).join(" ")}`.toLowerCase();
       // "T-12" finds that task by its number (and not T-120).
-      return words.every((w) => parseTaskRef(w) === task.number || text.includes(w));
+      return words.every((w) => parseTaskRef(w) === task.number || text.includes(w)) || byComment.has(task.id);
     });
-  }, [tasks, label, who, words]);
+  }, [tasks, label, who, words, byComment]);
   const shown = useMemo(
     () => (show === "all" ? matching : matching.filter((task) => (show === "done") === isClosed(task))),
     [matching, show],

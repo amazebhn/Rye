@@ -80,7 +80,20 @@ export function matchToken(text: string, start: number, final: boolean): MatchRe
   }
   if (i >= len) return ranOut;
   if (i - typeStart < 2) return null;
-  const type = text.slice(typeStart, i).toUpperCase();
+  let type = text.slice(typeStart, i).toUpperCase();
+  // A type the model split with an underscore ("EMAIL_PART" for EMAILPART, "BIRTH_DATE"): a second run of three
+  // or more letters ending in "_" is part of the type, since a prefix is exactly two characters.
+  if (text.charCodeAt(i) === UNDERSCORE) {
+    let j = i + 1;
+    while (j < len && isLetter(text.charCodeAt(j)) && j - i <= TYPE_MAX) j++;
+    if (j >= len && !final) return "partial";
+    const run = j - i - 1;
+    if (run >= 3 && j < len && text.charCodeAt(j) === UNDERSCORE && type.length + run <= TYPE_MAX) {
+      type += text.slice(i + 1, j).toUpperCase();
+      i = j;
+    }
+  }
+  const typeEnd = i;
 
   for (let part = 0; part < 2; part++) {
     if (!gap()) return ranOut;
@@ -124,7 +137,7 @@ export function matchToken(text: string, start: number, final: boolean): MatchRe
   // Without a closing bracket it must end where a word ends, or it is part of a longer identifier.
   if (closed === 0 && numEnd < len && isIdent(text.charCodeAt(numEnd))) return null;
 
-  const head = text.slice(typeStart + type.length, numStart);
+  const head = text.slice(typeEnd, numStart);
   const prefix = /[A-Za-z0-9]{2}/.exec(head)?.[0].toLowerCase() ?? "";
   return { start, end: i, type, prefix, n: Number(text.slice(numStart, numEnd)), bracketed: open > 0 || closed > 0 };
 }
@@ -193,6 +206,67 @@ function applyMatches(text: string, matches: TokenMatch[], upTo: number, lookup:
 export function restoreText(text: string, lookup: TokenLookup, onInvented?: (written: string) => void): string {
   const { matches } = scanTokens(text, true);
   return applyMatches(text, matches, text.length, lookup, onInvented);
+}
+
+/** Text a tool will run as SQL: it starts (after comments) with a statement that reads. */
+const SQL_START_RE = /^\s*(?:(?:--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)\s*)*\(?\s*(?:select|with|explain|show|describe|desc|values|table)\b/i;
+
+export function looksLikeSql(text: string): boolean {
+  return SQL_START_RE.test(text);
+}
+
+const SINGLE = 39;
+const DOUBLE = 34;
+const BACKTICK = 96;
+
+/**
+ * `restoreText` for SQL: a value put back inside a quoted string is escaped for it, so
+ * `name = '<PERSON_k7_5>'` becomes `name = 'Sean O''Brien'` rather than a syntax error. The model
+ * writes the quotes round a token without knowing what the value holds. Comments are skipped, so a
+ * quote in one doesn't flip what follows.
+ */
+export function restoreSqlText(text: string, lookup: TokenLookup, onInvented?: (written: string) => void): string {
+  const { matches } = scanTokens(text, true);
+  if (matches.length === 0) return text;
+  let out = "";
+  let at = 0;
+  let pos = 0;
+  let quote = 0;
+  /** Reads the text up to `to`, keeping track of the quote it is inside. */
+  const advance = (to: number) => {
+    while (pos < to) {
+      const c = text.charCodeAt(pos);
+      if (quote) {
+        if (c === quote) quote = 0;
+        pos++;
+      } else if (c === SINGLE || c === DOUBLE || c === BACKTICK) {
+        quote = c;
+        pos++;
+      } else if (c === 45 && text.charCodeAt(pos + 1) === 45) {
+        const end = text.indexOf("\n", pos);
+        pos = end === -1 ? text.length : end;
+      } else if (c === 47 && text.charCodeAt(pos + 1) === 42) {
+        const end = text.indexOf("*/", pos + 2);
+        pos = end === -1 ? text.length : end + 2;
+      } else pos++;
+    }
+  };
+  for (const m of matches) {
+    if (pos <= m.start) advance(m.start);
+    // Inside a comment (read past already): put back as it is, nothing to escape.
+    const inComment = pos > m.start;
+    const found = lookup(m);
+    if (typeof found === "object") {
+      const q = quote && !inComment ? String.fromCharCode(quote) : "";
+      out += text.slice(at, m.start) + (q ? found.value.split(q).join(q + q) : found.value);
+      at = m.end;
+    } else if (found === "invented") {
+      onInvented?.(formatToken(m.type, m.prefix, m.n));
+    }
+    // A token holds no quote, so reading on from its end keeps the state right.
+    if (!inComment) pos = m.end;
+  }
+  return out + text.slice(at);
 }
 
 /**

@@ -242,6 +242,70 @@ export async function deleteTaskComment(id: number, commentId: number): Promise<
 }
 
 // ---------------------------------------------------------------------------
+// Searching comments ("Search task comments", Settings → General → Search; per browser, off by default)
+// ---------------------------------------------------------------------------
+
+/** Why a task was found through its comments (`commentMatches` of `GET /tasks/?q=…&comments=1`). */
+export interface TaskCommentMatch {
+  taskId: number;
+  commentId: number;
+  /** "user", "rye" or an agent's id. */
+  author: string;
+  /** The comment's line holding the words. */
+  line: string;
+  at: number;
+}
+
+/**
+ * Tasks whose words are all in their own text or, between them, in their comments (deleted comments never count),
+ * and for each found through its comments the comment that did it. The list's own window: open tasks and the last
+ * 30 days' done ones.
+ */
+export async function searchTasksWithComments(q: string, signal?: AbortSignal): Promise<{ tasks: Task[]; commentMatches: TaskCommentMatch[] }> {
+  const data = await call<TaskListResponse & { commentMatches?: TaskCommentMatch[] }>(`/?q=${encodeURIComponent(q)}&comments=1`, { signal });
+  return { tasks: data.tasks, commentMatches: data.commentMatches ?? [] };
+}
+
+const COMMENT_SEARCH_KEY = "rye-search-task-comments";
+const COMMENT_SEARCH_CHANGED = "rye-search-task-comments-changed";
+
+export function readSearchTaskComments(): boolean {
+  try {
+    return localStorage.getItem(COMMENT_SEARCH_KEY) === "on";
+  } catch {
+    return false;
+  }
+}
+
+export function setSearchTaskComments(on: boolean): void {
+  try {
+    if (on) localStorage.setItem(COMMENT_SEARCH_KEY, "on");
+    else localStorage.removeItem(COMMENT_SEARCH_KEY);
+  } catch {
+    // Private mode: the change lasts for this page only.
+  }
+  window.dispatchEvent(new CustomEvent(COMMENT_SEARCH_CHANGED, { detail: on }));
+}
+
+/** Whether ⌘K's Tasks also look in comments; follows changes here and in other tabs. */
+export function useSearchTaskComments(): boolean {
+  const [on, setOn] = useState(readSearchTaskComments);
+  useEffect(() => {
+    const here = (e: Event) => setOn((e as CustomEvent<boolean>).detail);
+    const elsewhere = (e: StorageEvent) => {
+      if (e.key === COMMENT_SEARCH_KEY || e.key === null) setOn(readSearchTaskComments());
+    };
+    window.addEventListener(COMMENT_SEARCH_CHANGED, here);
+    window.addEventListener("storage", elsewhere);
+    return () => {
+      window.removeEventListener(COMMENT_SEARCH_CHANGED, here);
+      window.removeEventListener("storage", elsewhere);
+    };
+  }, []);
+  return on;
+}
+
+// ---------------------------------------------------------------------------
 // Runs: a task given to Rye or an agent runs on the server, in a chat of its own
 // ---------------------------------------------------------------------------
 

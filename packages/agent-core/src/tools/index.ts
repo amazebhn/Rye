@@ -25,11 +25,12 @@ import { knowledgeMap } from "../relations/attach.js";
 /** What the knowledge map keeps with a recorded query: whose call it was and what the user had asked. */
 const callInfo = (context: ToolExecutionContext) => ({ sessionId: context.sessionId, callId: context.callId, asked: context.asked });
 import { jiraTools, jiraTicket } from "./jira.js";
-import { gitTools, gitLog, gitBlame } from "./git.js";
+import { gitTools, gitLog, gitBlame, gitBranches, checkoutNoteFor, GIT_BRANCHES_TOOL_NAME } from "./git.js";
 import { memoryTools, rememberFact, forgetFact, listMemories } from "./memory.js";
 import { knowledgeTools, searchKnowledge, getKnowledge, saveKnowledge, deleteKnowledge } from "./knowledge.js";
 import { agentTools, listAgentsTool, readAgentTool, saveAgentTool } from "./agents.js";
 import { runTaskTool, taskTools } from "./tasks.js";
+import { biteTools, runBiteTool } from "./bites.js";
 import { SPAWN_SUBAGENTS_TOOL, SUBAGENT_RESULTS_TOOL, subagentTools, subagentsUnavailable } from "./subagent.js";
 import { readAgentSettings } from "../agents/settings.js";
 
@@ -59,7 +60,7 @@ import { getMcpToolDefs, isMcpTool, callMcpTool } from "../mcp/client.js";
 import { ADD_MCP_SERVER_TOOL_NAME, mcpManagerTools } from "./mcp-manager.js";
 import { getSettings, getActiveEnv } from "../config.js";
 import { getRunContext } from "../run-context.js";
-import { currentPiiScope } from "../pii/service.js";
+import { currentPiiScope, piiToolArgs } from "../pii/service.js";
 import { skillTools, loadSkill, saveSkill, readSkillFile } from "./skills.js";
 import { artifactTools, writeArtifact, readArtifact, WRITE_ARTIFACT_TOOL_NAME, READ_ARTIFACT_TOOL_NAME } from "./artifacts.js";
 import { guideTools, readGuide, GUIDE_TOOL_NAME } from "./guides.js";
@@ -168,6 +169,7 @@ const STATIC_TOOLS: Tool[] = [
   ...knowledgeTools,
   ...agentTools,
   ...taskTools,
+  ...biteTools,
   ...subagentTools,
   ...askUserTools,
   ...customToolManagerTools,
@@ -350,7 +352,7 @@ export interface ToolExecutionContext {
   sessionId?: string;
   /** The custom agent this turn runs as, if one does: who a task tool's changes are logged under. */
   agentId?: string;
-  /** Minted by the agent loop from a user approval; run_skill_script_tool refuses without it. */
+  /** Minted by the agent loop from a user approval; run_skill_script_tool and git_branches_tool's fetch refuse without it. */
   scriptApproval?: ScriptApprovalToken;
   /** How many characters one result may take (agent/tool-output.ts `resultCharLimit` for the model in use). */
   maxResultChars?: number;
@@ -420,6 +422,8 @@ export async function executeTool(
   args: Record<string, unknown>,
   context: ToolExecutionContext = {},
 ): Promise<string> {
+  // PII mode: a tool that runs here gets real values, whatever path the call came by (pii/service.ts). No-op otherwise.
+  args = piiToolArgs(name, args);
   const ttl = CACHE_TTL[name];
   if (ttl !== undefined) {
     const cached = cacheGet(name, args);
@@ -528,6 +532,10 @@ export async function executeTool(
     case "git_blame_tool":
       result = await gitBlame(args as Parameters<typeof gitBlame>[0]);
       break;
+    case GIT_BRANCHES_TOOL_NAME:
+      // fetch=true runs only with the user's yes, minted by the agent loop into a one-run token (as for skill scripts).
+      result = await gitBranches(args as Parameters<typeof gitBranches>[0], context.scriptApproval);
+      break;
 
     // Memory
     case "remember_tool":
@@ -559,7 +567,7 @@ export async function executeTool(
       break;
     case "read_chat_tool":
       if (!_chatStore) return "Conversation history is not available.";
-      result = readChatForAgent(_chatStore, args as { chat_id: string; message?: number });
+      result = readChatForAgent(_chatStore, args as Parameters<typeof readChatForAgent>[1], (id) => _agentStore?.get(id)?.name);
       break;
 
     // Files attached to messages
@@ -615,6 +623,13 @@ export async function executeTool(
     case "update_task_tool":
     case "complete_task_tool":
       result = runTaskTool(name, args, { agentId: context.agentId, sessionId: context.sessionId });
+      break;
+
+    // Bites: only the bite authoring chat has these (a hidden group; tools/bites.ts).
+    case "read_bite_tool":
+    case "save_bite_tool":
+    case "bite_catalog_tool":
+      result = runBiteTool(name, args, context.agentId);
       break;
 
     // Subagents
@@ -820,5 +835,8 @@ export async function executeTool(
   // A failure is never cached: a wrong password fixed in config must not keep "failing" for a day.
   // What is cached is the tool's whole output; fitting it to the model happens per call (below).
   if (ttl !== undefined && !/^(Error:|[^\n]{0,120}\berror:)/i.test(result)) cacheSet(name, args, result, ttl);
+  // A code-search, read or git-log result says which checkout it came from when that matters (another branch than the
+  // default, a stale fetch, behind its upstream, a detached HEAD): one line per repo, once per chat (tools/git-repo.ts).
+  result += checkoutNoteFor(name, args, result, context.sessionId);
   return fitResult(name, args, result, context);
 }

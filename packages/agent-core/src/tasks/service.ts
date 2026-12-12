@@ -22,7 +22,7 @@ import { systemNotifier, type NativeNotifier } from "./notify.js";
 import { parseTaskLine, parseWhen } from "./parse.js";
 import { TaskRunError, TaskRuns } from "./runs.js";
 import { ReminderScheduler, type SchedulerOptions } from "./scheduler.js";
-import { TaskStore, type TaskFields, type TaskListFilter } from "./store.js";
+import { TaskStore, type TaskCommentMatch, type TaskFields, type TaskListFilter } from "./store.js";
 
 export class TaskError extends Error {
   constructor(message: string, readonly status: 400 | 404 | 409 = 400, readonly code = "invalid") {
@@ -119,6 +119,8 @@ export interface TasksServiceOptions {
   agentModel?: (agentId: string) => string | undefined;
   /** What a task's link points at, read in for the agent that runs it. */
   readLink?: (link: TaskLink) => string | null;
+  /** Other chats the server is working in (a CLI turn saved into the list), named with background runs' in `chats` events. */
+  alsoRunning?: () => string[];
 }
 
 /** Who is behind a change, and whether it may start a run. */
@@ -159,7 +161,7 @@ export class TasksService {
             store: () => this.store(),
             applyFromRun: (id, patch, actor) => this.applyFromRun(id, patch, actor),
             tasksChanged: (ids) => this.emit({ type: "changed", ids }),
-            chatsChanged: (chatId, running) => this.emit({ type: "chats", chatId, running }),
+            chatsChanged: (chatId, running) => this.chatChanged(chatId, running),
             notice: (notice) => this.notice(notice),
             // For a notice the user reads, the agent's name alone (the @tag is for telling a model who is who).
             assigneeName: (assignee) => this.agents().find((a) => a.id === assignee)?.name ?? this.assigneeName(assignee),
@@ -247,6 +249,14 @@ export class TasksService {
     return this.listeners.size;
   }
 
+  /**
+   * A chat the server wrote by itself (a task's run, a CLI turn): tabs re-read their chat list, and `running` (with
+   * `alsoRunning`) says which chats the server is working in, so they show busy in every tab.
+   */
+  chatChanged(chatId: string, running: string[] = []): void {
+    this.emit({ type: "chats", chatId, running: [...new Set([...running, ...(this.options.alsoRunning?.() ?? [])])] });
+  }
+
   private emit(event: TaskEvent): void {
     for (const listener of [...this.listeners]) {
       try {
@@ -265,12 +275,17 @@ export class TasksService {
 
   // ── Reading ───────────────────────────────────────────────────────────────
 
-  /** Open tasks and the last 30 days' done ones (the List), or what `filter` asks for. */
-  list(filter: TaskListFilter = {}): TaskListResponse {
+  /**
+   * Open tasks and the last 30 days' done ones (the List), or what `filter` asks for. With `q` and `comments`, tasks
+   * found through their comments are in `tasks` too, and `commentMatches` says which comment found each.
+   */
+  list(filter: TaskListFilter = {}): TaskListResponse & { commentMatches?: TaskCommentMatch[] } {
     const store = this.store();
     const timeZone = this.zone();
-    if (!store) return { tasks: [], labels: [], timeZone };
-    return { tasks: store.list({ doneSince: this.now() - DONE_KEEP_MS, ...filter }), labels: store.labels(), timeZone };
+    const searchesComments = Boolean(filter.comments && filter.q?.trim());
+    if (!store) return { tasks: [], labels: [], timeZone, ...(searchesComments ? { commentMatches: [] } : {}) };
+    const { tasks, commentMatches } = store.search({ doneSince: this.now() - DONE_KEEP_MS, ...filter });
+    return { tasks, labels: store.labels(), timeZone, ...(searchesComments ? { commentMatches } : {}) };
   }
 
   get(id: number): Task {
@@ -564,7 +579,7 @@ export function describeReminderTime(remindAt: number, now: number, timeZone: st
  */
 export function createTasksService(
   dataDir: string,
-  options: { nativeNotifications: boolean; agents?: () => TaskAgent[] } & Pick<TasksServiceOptions, "background" | "agentModel" | "readLink">,
+  options: { nativeNotifications: boolean; agents?: () => TaskAgent[] } & Pick<TasksServiceOptions, "background" | "agentModel" | "readLink" | "alsoRunning">,
 ): TasksService {
   return new TasksService({
     dbPath: join(dataDir, "tasks.db"),
@@ -572,6 +587,7 @@ export function createTasksService(
     background: options.background,
     agentModel: options.agentModel,
     readLink: options.readLink,
+    alsoRunning: options.alsoRunning,
     timeFormat: () => readUserProfile().timeFormat,
     timeZone: () => userTimeZone(readUserProfile()),
     schedule: true,

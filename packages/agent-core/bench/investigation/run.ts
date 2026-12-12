@@ -22,6 +22,8 @@
  *
  * A mode with "+pii" (--modes map,map+pii) runs with PII mode on by default for every chat, its key in a file in
  * the throwaway data dir (never the Keychain); the report adds what it masked, caught late and saw invented.
+ * A mode with "+guard-off", "+guard-enrich" or "+guard-check" (--modes map+guard-off,map+guard-check) sets
+ * `[context] sql_guard` for its server (db/sql-guard.ts), so the arms of a comparison take turns within each run.
  *
  * --snapshot copies src/ before starting, so edits made while a long run is going
  * don't change the code it measures.
@@ -69,8 +71,9 @@ function parseArgs(argv: string[]) {
     const a = argv[i];
     const next = () => argv[++i] ?? "";
     // off: neither; log: the investigation log only ("on" is its old name); map: the log and the knowledge map.
-    // Any of them with "+pii" (map+pii): the same, with PII mode on by default for every chat.
-    if (a === "--modes") opt.modes = next().split(",").map((s) => (s.trim() === "on" ? "log" : s.trim())).filter((m) => /^(off|log|map)(\+pii)?$/.test(m));
+    // Any of them with "+pii" (map+pii): the same, with PII mode on by default for every chat. With
+    // "+guard-off", "+guard-enrich" or "+guard-check" (map+guard-check): that `[context] sql_guard` (db/sql-guard.ts).
+    if (a === "--modes") opt.modes = next().split(",").map((s) => (s.trim() === "on" ? "log" : s.trim())).filter((m) => MODE_RE.test(m));
     else if (a === "--runs") opt.runs = Math.max(1, Number(next()) || 1);
     else if (a === "--tier" || a === "--tiers") {
       const spec = next();
@@ -94,7 +97,7 @@ function parseArgs(argv: string[]) {
       process.exit(0);
     } else throw new Error(`Unknown option ${a}`);
   }
-  if (opt.modes.length === 0) throw new Error("--modes takes off, log and/or map, each optionally with +pii");
+  if (opt.modes.length === 0) throw new Error("--modes takes off, log and/or map, each optionally with +pii and/or +guard-off|enrich|check");
   if (opt.tiers.length === 0) throw new Error("--tier takes basic, memory, hard, pii or all");
   return opt;
 }
@@ -130,9 +133,13 @@ const DESCRIPTIONS: Record<Tier, string> = {
   pii: "The shop's orders, items, customers (with their contact details) and returns. Engine: SQLite (write SQLite SQL: no ::casts, dates are 'YYYY-MM-DD HH:MM:SS' text).",
 };
 
-/** A mode without its "+pii": what decides the investigation log and the knowledge map. */
-const baseMode = (mode: string) => mode.replace(/\+pii$/, "");
-const piiOn = (mode: string) => mode.endsWith("+pii");
+/** off, log or map, then any of "+pii" and "+guard-<sql_guard mode>". */
+const MODE_RE = /^(off|log|map)(\+pii|\+guard-(?:off|enrich|check))*$/;
+/** A mode without its suffixes: what decides the investigation log and the knowledge map. */
+const baseMode = (mode: string) => mode.split("+")[0];
+const piiOn = (mode: string) => mode.split("+").includes("pii");
+/** The `[context] sql_guard` a mode asks for, or null to keep the configured one. */
+const guardOf = (mode: string) => mode.match(/\+guard-(off|enrich|check)\b/)?.[1] ?? null;
 
 function benchConfig(mode: string, decision: boolean, tier: Tier): string {
   const logOn = baseMode(mode) === "log" || baseMode(mode) === "map";
@@ -141,7 +148,8 @@ function benchConfig(mode: string, decision: boolean, tier: Tier): string {
   const file = join(REAL_CONFIG_DIR, "config.toml");
   if (existsSync(file)) base = Bun.TOML.parse(readFileSync(file, "utf8")) as Toml;
   for (const k of ["databases", "mysql", "environments", "code", "code_search", "aws", "jira", "git", "skills", "data_dir", "db_path", "host", "port"]) delete base[k];
-  const context = { ...((base.context as Toml) ?? {}), investigation_log: logOn, knowledge_map: mapOn };
+  const guard = guardOf(mode);
+  const context = { ...((base.context as Toml) ?? {}), investigation_log: logOn, knowledge_map: mapOn, ...(guard ? { sql_guard: guard } : {}) };
   return toToml({
     ...base,
     context,
@@ -187,13 +195,13 @@ export function runsFromLog(text: string): ModeRun[] {
   const groups = new Map<string, ModeRun>();
   const num = (s: string) => (s.endsWith("k") ? Number(s.slice(0, -1)) * 1000 : Number(s.replace(/,/g, "")));
   for (const line of text.split("\n")) {
-    const shown = line.match(/^\s*\[(\w+) ([\w+]+)#(\d+)\] map shown (\d+)/);
+    const shown = line.match(/^\s*\[(\w+) ([\w+-]+)#(\d+)\] map shown (\d+)/);
     if (shown) {
       const g = groups.get(`${shown[1]}|${shown[2]}|${shown[3]}`);
       if (g) g.mapShown = Number(shown[4]);
       continue;
     }
-    const m = line.match(/^\s*\[(\w+) ([\w+]+)#(\d+)\] ([✓✗]) (\S+)\s+([\d.]+)s\s+([\d.,k]+) in\s+([\d.,k]+) out\s+(\d+) calls\s*(.*)$/);
+    const m = line.match(/^\s*\[(\w+) ([\w+-]+)#(\d+)\] ([✓✗]) (\S+)\s+([\d.]+)s\s+([\d.,k]+) in\s+([\d.,k]+) out\s+(\d+) calls\s*(.*)$/);
     if (!m || !(m[1] in TIERS)) continue;
     const [, tier, mode, run, mark, id, sec, inTok, outTok, calls, rest] = m;
     const key = `${tier}|${mode}|${run}`;
@@ -247,6 +255,18 @@ async function startServer(fixtureDir: string, mode: string, decision: boolean, 
   writeFileSync(join(configDir, "config.toml"), benchConfig(mode, decision, tier));
   if (existsSync(join(REAL_CONFIG_DIR, ".env"))) copyFileSync(join(REAL_CONFIG_DIR, ".env"), join(configDir, ".env"));
   if (existsSync(join(REAL_DATA_DIR, "model-settings.json"))) copyFileSync(join(REAL_DATA_DIR, "model-settings.json"), join(dataDir, "model-settings.json"));
+  // --no-decision: model-settings.json's decision provider (Settings → Models) wins over config.toml's, so turning it
+  // off only in config.toml left it on, and the decision model still loaded in and out of Ollama beside the chat model.
+  if (!decision) {
+    const file = join(dataDir, "model-settings.json");
+    let settings: Toml = {};
+    try {
+      settings = JSON.parse(readFileSync(file, "utf8")) as Toml;
+    } catch {
+      /* none copied, or unreadable: start empty */
+    }
+    writeFileSync(file, JSON.stringify({ ...settings, decision: { ...((settings.decision as Toml) ?? {}), provider: "off" } }, null, 2));
+  }
   // PII mode is on by default in Rye; the benchmark says which it measures. With "+pii" every chat of this server is in
   // it, without it none is (written off, so reports stay comparable with runs from before it was on by default).
   writeFileSync(join(dataDir, "pii-settings.json"), JSON.stringify({ defaults: { default: piiOn(mode) } }));
@@ -257,7 +277,8 @@ async function startServer(fixtureDir: string, mode: string, decision: boolean, 
     const proc = spawn(["bun", "src/server.ts"], {
       cwd: serverCwd,
       // The PII vault's key goes in a file in the throwaway data dir, never the Keychain.
-      env: { ...process.env, RYE_CONFIG_DIR: configDir, RYE_DATA_DIR: dataDir, RYE_PORT: String(port), PORT: String(other), RYE_BENCH_SQL_FIXTURE: fixtureDir, RYE_PII_KEYCHAIN: "0" },
+      // A mode naming its SQL guard gets that one, whatever this shell's RYE_CONTEXT_SQL_GUARD says.
+      env: { ...process.env, ...(guardOf(mode) ? { RYE_CONTEXT_SQL_GUARD: guardOf(mode)! } : {}), RYE_CONFIG_DIR: configDir, RYE_DATA_DIR: dataDir, RYE_PORT: String(port), PORT: String(other), RYE_BENCH_SQL_FIXTURE: fixtureDir, RYE_PII_KEYCHAIN: "0" },
       stdout: Bun.file(logFile),
       stderr: Bun.file(join(root, "server.err.log")),
     });
@@ -305,16 +326,30 @@ interface Outcome {
   toolPickFallback?: string;
   /** In PII mode, from each run's `pii` event: values masked (summed over runs), late catches, tokens the model invented. */
   pii?: { masked: number; late: number; invented: number };
+  /**
+   * Queries naming a column or table that isn't there (the database's "no such column", "Unknown column", "column … does
+   * not exist", or Rye's own refusal before running one), and what followed: `schemaAfter` schema or catalog calls
+   * between such a failure and the next query, `again` such failures straight after another. Absent in old reports.
+   */
+  guessed?: { failed: number; schemaAfter: number; again: number };
 }
+
+/** A sql_query_tool result saying the query named a column or table that doesn't exist (any engine, or Rye's check). */
+export const UNKNOWN_NAME =
+  /no such (column|table)|\bcolumn\b[^\n]{1,80}\bdoes not exist|\brelation\b[^\n]{1,80}\bdoes not exist|unknown column|\btable\b[^\n]{1,80}doesn't exist|ER_BAD_FIELD_ERROR|ER_NO_SUCH_TABLE|\b42703\b|\b42P01\b|\bhas no column\b|\bno table named\b/i;
+const SQL_ERROR = /^\s*(error\b|[^\n]{0,120}\berror:)/i;
 
 async function ask(server: Server, q: Question, expected: Expected, model: string): Promise<Outcome> {
   const sessionId = crypto.randomUUID();
   const o: Outcome = {
     question: q.id, correct: false, answer: "", expected, ms: 0, firstTokenMs: null, inputTokens: 0, outputTokens: 0,
     llmCalls: 0, costUsd: null, toolCalls: 0, tools: {}, failedTools: 0, pauses: 0, ended: "closed",
+    guessed: { failed: 0, schemaAfter: 0, again: 0 },
   };
   const started = performance.now();
   let step = "";
+  // Whether the last sql_query_tool result named something that isn't there, and whether a schema call followed it yet.
+  let lastGuessed = false;
   const stream = async (body: Record<string, unknown>) => {
     // Until the stream says how it ended, it just closed.
     o.ended = "closed";
@@ -359,11 +394,22 @@ async function ask(server: Server, q: Question, expected: Expected, model: strin
               const name = String(ev.name ?? "?");
               o.toolCalls++;
               o.tools[name] = (o.tools[name] ?? 0) + 1;
+              if (lastGuessed && (name === "sql_schema_tool" || name === "find_tables_tool")) o.guessed!.schemaAfter++;
               break;
             }
-            case "tool_result":
-              if (/^\s*(error\b|tool execution error|tool timed out)/i.test(String(ev.content ?? ""))) o.failedTools++;
+            case "tool_result": {
+              const content = String(ev.content ?? "");
+              if (/^\s*(error\b|tool execution error|tool timed out)/i.test(content)) o.failedTools++;
+              if (ev.name === "sql_query_tool") {
+                const guessed = SQL_ERROR.test(content) && UNKNOWN_NAME.test(content.slice(0, 600));
+                if (guessed) {
+                  o.guessed!.failed++;
+                  if (lastGuessed) o.guessed!.again++;
+                }
+                lastGuessed = guessed;
+              }
               break;
+            }
             case "usage":
               o.llmCalls++;
               o.inputTokens += Number(ev.input_tokens ?? 0);
@@ -480,6 +526,9 @@ function summarise(outcomes: Outcome[]) {
     historyCalls: sum(outcomes.map((o) => sum(Object.entries(o.tools).filter(([t]) => t.startsWith("history_")).map(([, c]) => c)))),
     pauses: sum(outcomes.map((o) => o.pauses ?? 0)),
     sqlCalls: sum(outcomes.map((o) => sum(Object.entries(o.tools).filter(([t]) => t.startsWith("sql_")).map(([, c]) => c)))),
+    guessed: outcomes.some((o) => o.guessed)
+      ? { failed: sum(outcomes.map((o) => o.guessed?.failed ?? 0)), schemaAfter: sum(outcomes.map((o) => o.guessed?.schemaAfter ?? 0)), again: sum(outcomes.map((o) => o.guessed?.again ?? 0)) }
+      : null,
     totalMs: sum(outcomes.map((o) => o.ms)),
     medianMs: median(outcomes.map((o) => o.ms)),
     costUsd: outcomes.some((o) => o.costUsd !== null) ? sum(outcomes.map((o) => o.costUsd ?? 0)) : null,
@@ -491,14 +540,17 @@ function summarise(outcomes: Outcome[]) {
 
 /** "37 · 0 · 1": values masked, late catches, invented tokens; "—" outside PII mode. */
 const piiCell = (p: { masked: number; late: number; invented: number } | null) => (p ? `${p.masked} · ${p.late} · ${p.invented}` : "—");
+/** "4 · 2 · 1": queries naming a column or table that isn't there, schema calls after one, such failures in a row; "—" in old reports. */
+const guessCell = (g: { failed: number; schemaAfter: number; again: number } | null, digits = 0) =>
+  g ? `${g.failed.toFixed(digits)} · ${g.schemaAfter.toFixed(digits)} · ${g.again.toFixed(digits)}` : "—";
 
 const mean = (xs: number[]) => (xs.length === 0 ? 0 : sum(xs) / xs.length);
 
 /** One row per tier and mode, averaged over its runs (with the spread of "correct" when there are several). */
 function meansTable(runs: ModeRun[]): string[] {
   const rows: string[] = [
-    "| Tier | Mode | Runs | Correct (mean) | Correct (range) | Input tokens | Output tokens | Model calls | Tool calls | SQL | History | Map shown | Paused | Time (total) | PII masked · late · invented |",
-    "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    "| Tier | Mode | Runs | Correct (mean) | Correct (range) | Input tokens | Output tokens | Model calls | Tool calls | SQL | History | Map shown | Paused | Time (total) | Unknown names · schema after · again | PII masked · late · invented |",
+    "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
   ];
   const keys = [...new Set(runs.map((r) => `${r.tier}|${r.mode}`))];
   for (const key of keys) {
@@ -508,6 +560,10 @@ function meansTable(runs: ModeRun[]): string[] {
     const shown = group.map((r) => r.mapShown).filter((n): n is number => n !== null);
     rows.push(
       `| ${group[0].tier} | ${group[0].mode} | ${group.length} | ${mean(correct).toFixed(1)}/${s[0].questions} | ${Math.min(...correct)}–${Math.max(...correct)} | ${k(Math.round(mean(s.map((x) => x.inputTokens))))} | ${k(Math.round(mean(s.map((x) => x.outputTokens))))} | ${mean(s.map((x) => x.llmCalls)).toFixed(1)} | ${mean(s.map((x) => x.toolCalls)).toFixed(1)} | ${mean(s.map((x) => x.sqlCalls)).toFixed(1)} | ${mean(s.map((x) => x.historyCalls)).toFixed(1)} | ${shown.length ? mean(shown).toFixed(0) : "—"} | ${mean(s.map((x) => x.pauses)).toFixed(1)} | ${secs(mean(s.map((x) => x.totalMs)))} | ${
+        s.every((x) => x.guessed)
+          ? guessCell({ failed: mean(s.map((x) => x.guessed!.failed)), schemaAfter: mean(s.map((x) => x.guessed!.schemaAfter)), again: mean(s.map((x) => x.guessed!.again)) }, group.length > 1 ? 1 : 0)
+          : "—"
+      } | ${
         s[0].pii
           ? piiCell({ masked: Math.round(mean(s.map((x) => x.pii?.masked ?? 0))), late: Math.round(mean(s.map((x) => x.pii?.late ?? 0))), invented: Math.round(mean(s.map((x) => x.pii?.invented ?? 0))) })
           : "—"
@@ -553,7 +609,7 @@ function markdown(runs: ModeRun[], meta: Record<string, unknown>): string {
       const cells = tr.map((r) => {
         const o = r.outcomes.find((x) => x.question === id);
         if (!o) return "";
-        return `${o.correct ? "✓" : "✗"} ${secs(o.ms)} · ${k(o.inputTokens)} in · ${o.toolCalls} tools${o.pauses ? ` · paused ${o.pauses}×` : ""}${o.ended === "done" ? "" : ` · ${o.ended}`}${o.pii ? ` · pii ${piiCell(o.pii)}` : ""}`;
+        return `${o.correct ? "✓" : "✗"} ${secs(o.ms)} · ${k(o.inputTokens)} in · ${o.toolCalls} tools${o.guessed?.failed ? ` · ${o.guessed.failed} unknown names` : ""}${o.pauses ? ` · paused ${o.pauses}×` : ""}${o.ended === "done" ? "" : ` · ${o.ended}`}${o.pii ? ` · pii ${piiCell(o.pii)}` : ""}`;
       });
       // Groups rebuilt from a console log don't carry the expected answer; take it from one that does.
       const exp = tr.flatMap((r) => r.outcomes).find((x) => x.question === id && Number.isFinite(x.expected.value))?.expected;
@@ -642,7 +698,7 @@ async function main() {
             const o = await ask(server, q, expected.get(tier)!.get(q.id)!, opt.model);
             outcomes.push(o);
             const used = Object.entries(o.tools).map(([t, c]) => `${t.replace(/_tool$/, "")}×${c}`).join(" ");
-            console.log(`  [${tier} ${mode}#${run}] ${o.correct ? "✓" : "✗"} ${q.id.padEnd(28)} ${secs(o.ms).padStart(7)}  ${k(o.inputTokens).padStart(6)} in ${k(o.outputTokens).padStart(5)} out  ${o.llmCalls} calls  ${used}${o.pauses ? ` [paused ${o.pauses}×]` : ""}${o.ended === "done" ? "" : `  (${o.ended}${o.error ? `: ${o.error.slice(0, 120)}` : ""})`}${o.pii ? `  {pii ${piiCell(o.pii)}}` : ""}`);
+            console.log(`  [${tier} ${mode}#${run}] ${o.correct ? "✓" : "✗"} ${q.id.padEnd(28)} ${secs(o.ms).padStart(7)}  ${k(o.inputTokens).padStart(6)} in ${k(o.outputTokens).padStart(5)} out  ${o.llmCalls} calls  ${used}${o.pauses ? ` [paused ${o.pauses}×]` : ""}${o.guessed?.failed ? `  {unknown names ${guessCell(o.guessed)}}` : ""}${o.ended === "done" ? "" : `  (${o.ended}${o.error ? `: ${o.error.slice(0, 120)}` : ""})`}${o.pii ? `  {pii ${piiCell(o.pii)}}` : ""}`);
           }
           server.proc.kill();
           await server.proc.exited;

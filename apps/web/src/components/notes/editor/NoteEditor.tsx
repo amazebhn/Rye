@@ -1,11 +1,13 @@
-import React, { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { commonmarkLanguage, markdown } from "@codemirror/lang-markdown";
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
-import { search, searchKeymap } from "@codemirror/search";
+import { getSearchQuery, openSearchPanel, search, searchKeymap, searchPanelOpen, setSearchQuery } from "@codemirror/search";
 import { Annotation, Compartment, EditorSelection, EditorState, Transaction, type StateCommand } from "@codemirror/state";
-import { EditorView, highlightSpecialChars, keymap, placeholder } from "@codemirror/view";
+import { EditorView, highlightSpecialChars, keymap, placeholder, type Panel } from "@codemirror/view";
+import NoteFind, { nextQuery, selectMatchFrom } from "./NoteFind";
 import { completionDataFacet, noteCompletions, type CompletionData } from "./completions";
 import { lineBreakOf, replacement, toggleTask } from "./livePreview";
 import { imageResolverFacet, linkClickFacet, linkExistsFacet, livePreviewExtension, type LinkClick } from "./livePreviewPlugin";
@@ -29,6 +31,11 @@ export interface NoteEditorHandle {
   setDoc(text: string): boolean;
   focus(): void;
   goToLine(line: number): void;
+  /**
+   * Open the find bar on `query` (as plain text, any case) at its first match on `line` or after it (a search hit),
+   * every match highlighted. Without a match it goes to the line, with the bar saying "No results".
+   */
+  findAt(query: string, line: number): void;
 }
 
 interface Props {
@@ -125,6 +132,14 @@ const NoteEditor = forwardRef<NoteEditorHandle, Props>(function NoteEditor(
   useEffect(() => {
     callbacks.current = { onChange, onBlur, onLink, onOutline };
   });
+  // The find bar (NoteFind) is drawn into the panel CodeMirror opens for search, through a portal: `find` is that
+  // panel while it is open, `findTick` moves whenever what it shows may have changed.
+  const [find, setFind] = useState<{ host: HTMLElement; view: EditorView } | null>(null);
+  const [findTick, setFindTick] = useState(0);
+  const focusFindRef = useRef<(() => void) | null>(null);
+  const registerFocus = useCallback((focus: (() => void) | null) => {
+    focusFindRef.current = focus;
+  }, []);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -135,6 +150,29 @@ const NoteEditor = forwardRef<NoteEditorHandle, Props>(function NoteEditor(
     const sendOutline = (state: EditorState) => {
       window.clearTimeout(outlineTimer);
       outlineTimer = window.setTimeout(() => callbacks.current.onOutline(outlineOf(state)), 150);
+    };
+    // Rye's find bar in place of CodeMirror's search panel: a host CodeMirror places at the top (styles/find-bar.css
+    // floats it, so the text never moves), filled by NoteFind through a portal below.
+    const findPanel = (panelView: EditorView): Panel => {
+      const dom = document.createElement("div");
+      dom.className = "note-find-host";
+      return {
+        dom,
+        top: true,
+        mount: () => setFind({ host: dom, view: panelView }),
+        update: (update) => {
+          if (update.docChanged || update.selectionSet || update.transactions.some((tr) => tr.effects.some((e) => e.is(setSearchQuery)))) setFindTick((n) => n + 1);
+        },
+        destroy: () => setFind((current) => (current?.host === dom ? null : current)),
+      };
+    };
+    // ⌘F with the bar already open: back to its field (CodeMirror's own command looks for its own panel's field).
+    const openFind = (target: EditorView) => {
+      if (searchPanelOpen(target.state) && focusFindRef.current) {
+        focusFindRef.current();
+        return true;
+      }
+      return openSearchPanel(target);
     };
     const view = new EditorView({
       parent: host,
@@ -153,12 +191,13 @@ const NoteEditor = forwardRef<NoteEditorHandle, Props>(function NoteEditor(
           closeBrackets(),
           livePreviewExtension(),
           noteCompletions(),
-          search({ top: true }),
+          search({ top: true, literal: true, createPanel: findPanel, scrollToMatch: (range) => EditorView.scrollIntoView(range, { y: "center" }) }),
           placeholder(emptyText),
           keymap.of([
             { key: "Mod-b", run: wrapWith("**") },
             { key: "Mod-i", run: wrapWith("*") },
             { key: "Mod-Enter", run: toggleTaskHere },
+            { key: "Mod-f", run: openFind, scope: "editor search-panel" },
             ...closeBracketsKeymap,
             ...searchKeymap,
             ...historyKeymap,
@@ -233,6 +272,21 @@ const NoteEditor = forwardRef<NoteEditorHandle, Props>(function NoteEditor(
       view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "start", yMargin: 72 }) });
       view.focus();
     },
+    findAt(text, line) {
+      const view = viewRef.current;
+      if (!view) return;
+      const at = view.state.doc.line(Math.max(1, Math.min(view.state.doc.lines, Math.round(line)))).from;
+      const wasOpen = searchPanelOpen(view.state);
+      if (!wasOpen) openSearchPanel(view);
+      // Plain text, any case: what search matched, not a regular expression left on from before.
+      const query = nextQuery(getSearchQuery(view.state), { search: text, caseSensitive: false, wholeWord: false, regexp: false });
+      view.dispatch({ effects: setSearchQuery.of(query) });
+      if (!selectMatchFrom(view, query, at)) {
+        view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "center" }) });
+      }
+      // A bar opening now focuses its field as it mounts; one already open is asked to.
+      if (wasOpen) focusFindRef.current?.();
+    },
   }), [initialDoc]);
 
   // A press in the page's margins, beside or below the text, still lands in the note.
@@ -247,7 +301,12 @@ const NoteEditor = forwardRef<NoteEditorHandle, Props>(function NoteEditor(
     view.focus();
   };
 
-  return <div className="notes-editor" ref={hostRef} onMouseDown={onMarginPress} />;
+  return (
+    <>
+      <div className="notes-editor" ref={hostRef} onMouseDown={onMarginPress} />
+      {find && createPortal(<NoteFind view={find.view} tick={findTick} readOnly={readOnly} registerFocus={registerFocus} />, find.host)}
+    </>
+  );
 });
 
 export default NoteEditor;

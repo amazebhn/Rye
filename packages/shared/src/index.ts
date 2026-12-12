@@ -14,6 +14,9 @@ export * from "./tasks";
 export * from "./links";
 export * from "./run-messages";
 export * from "./pii";
+export * from "./checks";
+export * from "./bites";
+export * from "./slash";
 
 export interface ChatMessage {
   role: "user" | "assistant" | "tool";
@@ -40,7 +43,21 @@ export interface PendingPrompt {
    * posted to `POST /code/sessions/:id/approvals/:promptId` instead of sent as the next message.
    */
   live?: true;
+  /**
+   * PII mode: the tool this question is about will be sent `tokens` in place of personal data its call holds, or
+   * the `real` values the user allowed its server in this chat. The approval card shows a small shield for it.
+   */
+  pii?: PromptPiiMark;
+  /** The tool an approval is about (an MCP tool's full name), so the card can link to its setting. */
+  tool?: string;
+  /**
+   * A subagent's approval: which subagent asks (its id and task). Live: the run goes on, and the answer is posted
+   * to `POST /chat/approvals/:id`; unanswered before the subagent's time runs out, it is withdrawn (`prompt_closed`).
+   */
+  subagent?: { id: string; task: string };
 }
+
+export type PromptPiiMark = "tokens" | "real";
 
 /**
  * What one subagent is doing (SSEEvent `subagent`). Subagents run in the background of the run that spawned
@@ -86,7 +103,20 @@ export type SSEEvent = {
   // `tool_pending` (name only): the model began writing a call; the `tool_start` for it follows with the arguments.
   // `reply_done`: this reply is finished but the stream isn't: the server is still deciding whether another agent
   // follows up (a decision-model call), and an `agent_turn_start` or the stream's `done` comes after it.
-  type: "session" | "agent" | "agent_turn_start" | "token" | "iter_start" | "tool_pending" | "tool_start" | "tool_result" | "subagent" | "goal" | "usage" | "reply_done" | "done" | "pause" | "prompt" | "iter_summary" | "error" | "sop_draft" | "env_changed" | "code_status" | "pii" | "tool_pick";
+  type: "session" | "agent" | "agent_turn_start" | "token" | "iter_start" | "tool_pending" | "tool_start" | "tool_result" | "subagent" | "goal" | "usage" | "reply_done" | "done" | "pause" | "prompt" | "iter_summary" | "error" | "sop_draft" | "env_changed" | "code_status" | "pii" | "tool_pick" | "prompt_closed" | "chat_revision";
+  // `chat_revision` (`chat_id`, `revision`), first on a stream whose edit or retry cut the stored chat: the
+  // revision the tab's next save of that chat names (docs/design/cli.md §3.2).
+  /** On `session` of a saved turn (`save: true`), and on `chat_revision`: the chat in the list. */
+  chat_id?: string;
+  /** On `chat_revision`: the chat's revision after the cut. */
+  revision?: number;
+  /**
+   * A saved turn (`save: true`), on `session` and `agent_turn_start`: where the reply now being written sits in the
+   * chat's messages (the web app opens it at `/c/<chat_id>?m=<message_index>`).
+   */
+  message_index?: number;
+  // `prompt_closed` (`prompt_id`, `content` why): a live prompt (a subagent's approval) that is no longer waiting
+  // (answered elsewhere, or withdrawn when the subagent's time ran out): take it off screen.
   // On `tool_pick` (before the turn's first step): `content` says why the decision model didn't pick the tool groups
   // and keywords did (Ollama stopped or still loading); the reply's details show it.
   session_id?: string;
@@ -128,6 +158,8 @@ export type SSEEvent = {
   model?: string;
   provider?: string;
   cost_usd?: number | null;
+  /** The reasoning effort the turn's model calls were sent with (a task run's priority); absent when none was set. */
+  effort?: string;
   // prompt fields
   prompt_id?: string;
   prompt_type?: PromptType;
@@ -140,6 +172,10 @@ export type SSEEvent = {
    * `approval_timeout_minutes`.
    */
   live?: true;
+  /** On `prompt`: PendingPrompt's `pii`, `tool` and `subagent`. */
+  prompt_pii?: PromptPiiMark;
+  prompt_tool?: string;
+  prompt_subagent?: { id: string; task: string };
   // code_status fields: the branch, ahead/behind, dirty state, diffstat or checks changed, so
   // the workspace panels refetch.
   code_session_id?: string;
@@ -156,25 +192,16 @@ export type SSEEvent = {
   env_name?: string;
 };
 
+/** An SOP as `GET /sop/` and `GET /sop/:id` return it (agent-core sop/store.ts). */
 export interface SOP {
-  id: string;
+  id: number;
   title: string;
   description: string;
   tags: string[];
   content: string;
-  version: number;
-  created_at: string;
-  updated_at: string;
-  steps?: SOPStep[];
-}
-
-export interface SOPStep {
-  id: string;
-  sop_id: string;
-  step_number: number;
-  action: string;
-  rationale?: string;
-  tool_used?: string;
+  steps: string[];
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface AgentConfig {

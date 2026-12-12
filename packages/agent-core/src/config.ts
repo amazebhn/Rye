@@ -160,6 +160,15 @@ const ContextSchema = z.object({
   // The knowledge map's SQL half (relations.db): tables, keys and joins learned from the SQL tools, attached to
   // their results, and find_tables_tool. Off to compare without it (investigations.md, phase 1).
   knowledge_map: z.boolean().default(true),
+  // A query naming a column or table that isn't there (db/sql-guard.ts): "enrich" adds the real columns of the
+  // query's tables and near matches to the database's error; "check" also refuses, before running, a query naming a
+  // column certainly not in a table whose columns Rye already knows; "off" leaves the error as the database wrote it.
+  // "check" by default: on the investigation benchmark (ornith-1.5:9b, basic tier, 3 runs each, 2026-12-11) every
+  // run of either mode answered more questions right than every run of off, and check used the fewest tokens and the
+  // least time (AGENTS.md, "SQL databases").
+  sql_guard: z.enum(["off", "enrich", "check"]).default("check"),
+  // One sentence in sql_query_tool's description: name only columns already seen in this chat.
+  sql_columns_hint: z.boolean().default(false),
 });
 
 const AttachmentsSchema = z.object({
@@ -374,9 +383,12 @@ export type Harness = (typeof HARNESSES)[number];
 const SettingsSchema = z.object({
   host: z.string().default("127.0.0.1"),
   port: z.number().int().default(7337),
+  // Where the web app is opened (`/health`'s `web_url`): the CLI links a chat or message there. The API's own port
+  // isn't it (in development the app is Vite's, which proxies the API).
+  web_url: z.string().url().default("http://localhost:8080"),
   harness: z.enum(HARNESSES).default("pi"),
-  // One provider or several, e.g. ["github", "ollama"]. The first is the default
-  // for blank model tiers; any listed provider's models can be picked.
+  // One provider or several, e.g. ["github", "ollama"]. Any listed provider's models can be
+  // picked. Blank model tiers follow the best one listed, whatever the order (autoTierProvider).
   llm_provider: z
     .union([LlmProviderSchema, z.array(LlmProviderSchema).min(1)])
     .default("ollama")
@@ -425,6 +437,18 @@ const SettingsSchema = z.object({
 });
 
 export type Settings = z.infer<typeof SettingsSchema>;
+
+/**
+ * Where a blank ("Auto") model tier takes its model from, decided each time it is used: the Claude harness when
+ * it is on, else Copilot when it is listed anywhere in `llm_provider`, else the first provider listed. It used to
+ * be the first provider listed, so a Rye set up with Ollama that later added Copilot (`["ollama", "copilot"]`)
+ * kept every Auto tier on `[ollama].model`. A tier with a model chosen is never resolved here.
+ */
+export function autoTierProvider(s: Pick<Settings, "harness" | "llm_provider">): LlmProvider | "claude" {
+  if (s.harness === "claude") return "claude";
+  return s.llm_provider.includes("copilot") ? "copilot" : s.llm_provider[0];
+}
+
 export type CodeSearchConfig = z.infer<typeof CodeSearchSchema>;
 export type RepoEntry = z.infer<typeof RepoEntrySchema>;
 /** `[code]`; the same shape as `CodeConfig` (code/types.ts). */
@@ -511,6 +535,7 @@ function applyEnvOverrides(raw: Record<string, unknown>): Record<string, unknown
   // Top-level
   maybe(str("RYE_HOST"), ["host"]);
   maybe(num("RYE_PORT"), ["port"]);
+  maybe(str("RYE_WEB_URL"), ["web_url"]);
   maybe(str("RYE_HARNESS"), ["harness"]);
   // Comma-separated for several providers, e.g. RYE_LLM_PROVIDER=github,ollama
   maybe(str("RYE_LLM_PROVIDER")?.split(",").map((p) => p.trim()).filter(Boolean), ["llm_provider"]);
@@ -520,6 +545,8 @@ function applyEnvOverrides(raw: Record<string, unknown>): Record<string, unknown
   maybe(bool("RYE_CONTEXT_AUTO_KNOWLEDGE"), ["context", "auto_knowledge"]);
   maybe(bool("RYE_CONTEXT_INVESTIGATION_LOG"), ["context", "investigation_log"]);
   maybe(bool("RYE_CONTEXT_KNOWLEDGE_MAP"), ["context", "knowledge_map"]);
+  maybe(str("RYE_CONTEXT_SQL_GUARD"), ["context", "sql_guard"]);
+  maybe(bool("RYE_CONTEXT_SQL_COLUMNS_HINT"), ["context", "sql_columns_hint"]);
   maybe(num("RYE_CONTEXT_KNOWLEDGE_MIN_SIMILARITY"), ["context", "knowledge_min_similarity"]);
 
   // Speech
@@ -698,8 +725,9 @@ function loadSettings(): Settings {
   applyModelOverrides(s);
   // Apply the in-memory model override so UI selections persist across reloads.
   if (runtimeModelOverride) {
-    if (s.harness === "claude") s.claude.model = runtimeModelOverride;
-    else if (s.llm_provider[0] === "copilot") s.copilot.model = runtimeModelOverride;
+    const auto = autoTierProvider(s);
+    if (auto === "claude") s.claude.model = runtimeModelOverride;
+    else if (auto === "copilot") s.copilot.model = runtimeModelOverride;
     else s.ollama.model = runtimeModelOverride;
   }
   return s;

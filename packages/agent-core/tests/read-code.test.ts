@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { settings } from "../src/config.js";
-import { readCode } from "../src/tools/code-search.js";
+import { codeSearch, parseRgOutput, readCode } from "../src/tools/code-search.js";
 
 let dir: string;
 let outside: string;
@@ -21,6 +21,12 @@ beforeAll(() => {
   writeFileSync(join(dir, "shop", ".env"), "DB_PASSWORD=hunter2\n");
   writeFileSync(join(dir, "shop", "src", "logo.bin"), Buffer.from([0, 1, 2, 0, 255, 0]));
   writeFileSync(join(dir, "shop", "src", "empty.ts"), "");
+  // For code_search_tool: a one-line file, and a hit with context that holds ":12:" and a second match after it.
+  writeFileSync(join(dir, "shop", "src", "fees.ts"), "export const shippingFee = 3;");
+  writeFileSync(
+    join(dir, "shop", "src", "orders.ts"),
+    ["const a = 1;", "const b = 2;", 'const at = "10:12:30";', "// totals", "total += shippingFee;", "log(shippingFee);", "const z = 26;", ""].join("\n"),
+  );
   symlinkSync(outside, join(dir, "shop", "src", "link.txt"));
   settings.code_search.repos = [
     { name: "shop", path: join(dir, "shop") },
@@ -32,6 +38,69 @@ afterAll(() => {
   settings.code_search.repos = saved.repos;
   settings.code_search.repos_root = saved.root;
   rmSync(dir, { recursive: true, force: true });
+});
+
+/** The hits of a code_search_tool result: header line → the lines under it. */
+function hitsOf(out: string): Map<string, string[]> {
+  const hits = new Map<string, string[]>();
+  for (const block of out.split("\n\n")) {
+    const [head, ...body] = block.split("\n");
+    if (head.startsWith("[")) hits.set(head, body);
+  }
+  return hits;
+}
+
+describe("code_search_tool on the checkout", () => {
+  test("ripgrep's output: every line numbered, the match line included, grouped by file", () => {
+    const out = [
+      "/r/src/orders.ts\x003-const at = \"10:12:30\";",
+      "/r/src/orders.ts\x004-// totals",
+      "/r/src/orders.ts\x005:total += shippingFee;",
+      "/r/src/orders.ts\x006:log(shippingFee);",
+      "/r/src/orders.ts\x007-const z = 26;",
+      "--",
+      "/r/src/fees.ts\x001:export const shippingFee = 3;",
+      "",
+    ].join("\n");
+    const matches = parseRgOutput(out, 10);
+    expect(matches.map((m) => [m.file, m.lineNumber])).toEqual([["/r/src/orders.ts", 5], ["/r/src/fees.ts", 1]]);
+    expect(matches[0].context).toEqual([
+      '  3: const at = "10:12:30";',
+      "  4: // totals",
+      "  5: total += shippingFee;",
+      "  6: log(shippingFee);",
+      "  7: const z = 26;",
+    ]);
+    expect(matches[1].context).toEqual(["  1: export const shippingFee = 3;"]);
+    expect(parseRgOutput(out, 1)).toHaveLength(1);
+  });
+
+  for (const ripgrep of [true, false]) {
+    test(`a hit shows its own line, numbered, once (${ripgrep ? "ripgrep" : "without ripgrep"})`, () => {
+      const saved = settings.code_search.use_ripgrep;
+      settings.code_search.use_ripgrep = ripgrep;
+      try {
+        const out = codeSearch({ pattern: "shippingFee", repo_name: "shop", context_lines: 2 });
+        const hits = hitsOf(out);
+        // A one-line file used to come back with an empty body.
+        expect(hits.get("[shop] src/fees.ts:1")).toEqual(["  1: export const shippingFee = 3;"]);
+        const orders = hits.get("[shop] src/orders.ts:5")!;
+        expect(orders.slice(0, 4)).toEqual(['  3: const at = "10:12:30";', "  4: // totals", "  5: total += shippingFee;", "  6: log(shippingFee);"]);
+        // No line twice, and nothing read as a hit of its own from inside the context ("10:12:30").
+        expect(new Set(orders).size).toBe(orders.length);
+        expect([...hits.keys()].every((h) => /^\[shop\] src\/(fees|orders)\.ts:\d+$/.test(h))).toBe(true);
+        // A hit's header is what read_code_tool takes.
+        expect(readCode({ path: "[shop] src/orders.ts:5" })).toContain("  5: total += shippingFee;");
+      } finally {
+        settings.code_search.use_ripgrep = saved;
+      }
+    });
+  }
+
+  test("context_lines 0 still shows the matching line", () => {
+    const hits = hitsOf(codeSearch({ pattern: "shippingFee = 3", repo_name: "shop", context_lines: 0 }));
+    expect(hits.get("[shop] src/fees.ts:1")).toEqual(["  1: export const shippingFee = 3;"]);
+  });
 });
 
 describe("read_code_tool", () => {

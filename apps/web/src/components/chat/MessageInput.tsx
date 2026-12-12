@@ -1,14 +1,15 @@
 import React from "react";
-import { Square, ArrowUp, AudioLines, Clock, LoaderCircle, Mic, Pencil, X } from "lucide-react";
+import { Square, ArrowUp, AudioLines, LoaderCircle, Mic } from "lucide-react";
 import { useDictation } from "../../utils/useDictation";
 import { voiceModeSupported } from "../../voice/prefs";
 import DictationWave from "./DictationWave";
 import ModelSelect from "../shared/ModelSelect";
 import MentionComposer from "./MentionComposer";
-import { AgentMentionText } from "../agents/AgentHoverCard";
+import QueuedTray, { type QueuedPreview } from "./QueuedTray";
 import type { AgentRecord } from "../../utils/types";
 import { ATTACHMENT_ACCEPT, type ContextRef, type PendingAttachment } from "../../utils/attachments";
 import { slashCommandsFor, type SlashAction } from "../../utils/slashCommands";
+import { useLinkTargets } from "../../utils/contextLinks";
 import { useAgents } from "../../contexts/AgentContext";
 import AttachMenu from "./AttachMenu";
 import AttachmentChips from "./AttachmentChips";
@@ -56,7 +57,8 @@ interface Props {
   input: string;
   loading: boolean;
   isViewingInflight: boolean;
-  queued?: string[];
+  /** Messages waiting for the current reply to finish, in the order they will be sent (QueuedTray). */
+  queued?: QueuedPreview[];
   onEditQueued?: (index: number) => void;
   onRemoveQueued?: (index: number) => void;
   onStop: () => void;
@@ -95,12 +97,14 @@ interface Props {
   voice?: { state: VoiceComposerState | null; onEnd: () => void };
   /**
    * The "/" menu (Rye's own chats; not a code session). It offers what this composer can do: /goal when `goal`,
-   * SOPs, tools and tasks where references can be added, agents when there are any, files, voice mode, and the
-   * app actions given here.
+   * SOPs, tools, tasks, chats and notes (when there are notes) where references can be added, agents when there are
+   * any, files, voice mode, and the app actions given here.
    */
-  slash?: { goal?: boolean; newChat?: () => void; search?: () => void; quickChat?: () => void };
+  slash?: { goal?: boolean; newChat?: () => void; quickChat?: () => void };
   /** Escape in the field (when no menu takes it): an edit of a sent message is left unchanged (`MessageEditor`). */
   onCancel?: () => void;
+  /** The chat this composer writes into, left out of "/chat" and "[[" (pointing a chat at itself adds nothing). */
+  chatId?: string | null;
 }
 
 export default function MessageInput({
@@ -133,6 +137,7 @@ export default function MessageInput({
   toolbarStatus,
   slash,
   onCancel,
+  chatId,
 }: Props) {
   const [canVoice] = React.useState(voiceModeSupported);
   const { agents } = useAgents();
@@ -212,23 +217,26 @@ export default function MessageInput({
 
   // The "/" menu: only what this composer can do right now.
   const hasAgents = Boolean(agents && agents.length > 0);
+  // "/note" only when there are notes: the notes and chats are asked for once a "/" starts the message (never before),
+  // and until they arrive the last answer this browser had stands (`Targets.vault`).
+  const hasNotes = useLinkTargets(Boolean(slash && onAddReference) && input.startsWith("/")).vault;
   const slashCommands = React.useMemo(
     () =>
       slash
         ? slashCommandsFor({
             goal: slash.goal,
             references: Boolean(onAddReference),
+            notes: hasNotes,
             agents: hasAgents,
             actions: {
               file: Boolean(onAddFiles),
               voice: voiceAvailable && !voice,
               new: Boolean(slash.newChat),
-              search: Boolean(slash.search),
               quick: Boolean(slash.quickChat),
             },
           })
         : null,
-    [slash, onAddReference, hasAgents, onAddFiles, voiceAvailable, voice],
+    [slash, onAddReference, hasNotes, hasAgents, onAddFiles, voiceAvailable, voice],
   );
   // The action handler reads the latest props through a ref, so the menu's setup stays the same object while typing.
   const slashActRef = React.useRef<(action: SlashAction) => void>(() => {});
@@ -236,7 +244,6 @@ export default function MessageInput({
     if (action === "file") fileInput.current?.click();
     else if (action === "voice") startVoice();
     else if (action === "new") slash?.newChat?.();
-    else if (action === "search") slash?.search?.();
     else if (action === "quick") slash?.quickChat?.();
   };
   const slashSetup = React.useMemo(
@@ -264,29 +271,13 @@ export default function MessageInput({
     <div className={`input-bar-wrap${variant === "dock" ? "" : ` input-bar-wrap--${variant}`}`}>
       <div className="input-bar">
         {queued.length > 0 && (
-          <ul className="queued-list" aria-label="Queued messages">
-            {queued.map((text, i) => (
-              <li key={`${i}:${text}`} className="queued-item">
-                <span className="queued-label">
-                  <Clock size={12} aria-hidden="true" />
-                  Queued
-                </span>
-                <div className="user-bubble user-bubble--queued" title={text}>
-                  <AgentMentionText text={text} />
-                </div>
-                {onEditQueued && (
-                  <button type="button" className="icon-btn message-action" aria-label="Edit queued message" title="Edit" onClick={() => onEditQueued(i)}>
-                    <Pencil size={14} />
-                  </button>
-                )}
-                {onRemoveQueued && (
-                  <button type="button" className="icon-btn message-action" aria-label="Remove queued message" title="Remove" onClick={() => onRemoveQueued(i)}>
-                    <X size={14} />
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
+          // A strip tucked against the box's top edge: it takes room from the conversation above, never moves the box.
+          <QueuedTray
+            items={queued}
+            waitingFor={!loading && promptPending ? "answer" : "reply"}
+            onEdit={onEditQueued}
+            onRemove={onRemoveQueued}
+          />
         )}
         <div
           className={`input-box${dragging ? " is-dropping" : ""}${voice ? ` is-voice${voice.state?.words ? " is-voice-words" : ""}${voice.state?.phase === "error" ? " is-voice-error" : ""}` : ""}`}
@@ -320,6 +311,7 @@ export default function MessageInput({
             onPasteFiles={onAddFiles}
             // Where a message can carry references (not a code session's composer), "#" and "T-" suggest tasks.
             onTaskRef={onAddReference}
+            currentChatId={chatId}
             slash={slashSetup}
             onCancel={onCancel}
           />

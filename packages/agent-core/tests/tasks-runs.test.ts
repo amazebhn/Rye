@@ -433,6 +433,51 @@ describe("a run that needs the user", () => {
     expect(r.service.get(1).run).toMatchObject({ state: "done", outcome: "Found it." });
   }));
 
+  test("each turn's effort is the task's priority as the turn starts: a change counts from the next turn", bg(async (t) => {
+    const r = rig(t);
+    const paused: Script = async function* (input) {
+      yield { type: "iter_start" };
+      yield { type: "token", content: "Still digging." };
+      yield { type: "usage", input_tokens: 10, output_tokens: 2, context_pct: 1, model: "test-model", provider: "test", cost_usd: 0, ...(input.effort ? { effort: input.effort } : {}) };
+      yield { type: "pause", content: "Reached the limit", rounds: 25 };
+      yield { type: "done", session_id: input.sessionId };
+    };
+    r.scripts.push(paused);
+    const chatId = r.service.create({ title: "Dig through the logs", assignee: "rye", priority: "medium" }).run!.chatId;
+    await r.quiet();
+    expect(r.calls[0].effort).toBe("high");
+    expect(r.service.get(1).run).toMatchObject({ state: "paused", effort: "high" });
+    // The reply's details say what the model was asked for.
+    expect(messagesOf(r, chatId)[1].meta).toMatchObject({ effort: "high" });
+
+    // Raised while it was parked: the next turn (Continue) asks for more.
+    r.service.update(1, { priority: "urgent" });
+    r.scripts.push(paused);
+    r.background.send(chatId, { message: "Continue", continue: true });
+    await r.quiet();
+    expect(r.calls[1].effort).toBe("xhigh");
+    expect(r.service.runsOf(1)[0].effort).toBe("xhigh");
+    expect(messagesOf(r, chatId)[3].meta).toMatchObject({ effort: "xhigh" });
+
+    // Taken off: the provider's default again, and nothing recorded.
+    r.service.update(1, { priority: "none" });
+    r.scripts.push(completes(1, "Found it."));
+    r.background.send(chatId, { message: "Continue", continue: true });
+    await r.quiet();
+    expect(r.calls[2]).not.toHaveProperty("effort");
+    expect(r.service.get(1).run).toMatchObject({ state: "done", effort: null });
+  }));
+
+  test("a task with no priority runs with no effort at all, as any chat does", bg(async (t) => {
+    const r = rig(t);
+    r.scripts.push(says("Summarised."));
+    r.service.create({ title: "Summarise the incident", assignee: "rye" });
+    await r.quiet();
+    expect(r.calls[0]).not.toHaveProperty("effort");
+    expect(r.service.get(1).run).toMatchObject({ effort: null });
+    expect(messagesOf(r, r.service.get(1).run!.chatId)[1].meta).not.toHaveProperty("effort");
+  }));
+
   test("a run that fails says why, and the task stays where it was", bg(async (t) => {
     const r = rig(t);
     r.scripts.push(async function* () {
@@ -903,6 +948,23 @@ describe("a turn of the real loop, with the loop swapped out", () => {
     const gone: RunEvent[] = [];
     for await (const event of turn(input({ agentId: "agt_gone" }))) gone.push(event);
     expect(gone).toEqual([{ type: "error", error: "The agent this was given to no longer exists. Give the task to someone else and run it again." }]);
+  });
+
+  test("the turn's effort rides on the run's context, and the usage event passes on what was asked", async () => {
+    const seen: unknown[] = [];
+    const loop = async function* (input: { sessionId: string }): AsyncGenerator<AgentEvent> {
+      seen.push(getRunContext()?.effort);
+      const effort = getRunContext()?.effort;
+      yield { type: "usage", input_tokens: 1, output_tokens: 1, context_pct: 0, model: "m", provider: "p", cost_usd: 0, ...(effort ? { effort } : {}) };
+      yield { type: "done", session_id: input.sessionId };
+    };
+    const turn = agentTurns({ run: loop, agent: () => null, envKey: () => null });
+    const base: TurnInput = { chatId: "c", sessionId: "s", message: "Do it", turnId: "t", agentId: null, first: true, signal: new AbortController().signal };
+    const events: RunEvent[] = [];
+    for await (const event of turn({ ...base, effort: "xhigh" })) events.push(event);
+    for await (const event of turn(base)) events.push(event);
+    expect(seen).toEqual(["xhigh", undefined]);
+    expect(events.filter((e) => e.type === "usage").map((e) => e.effort)).toEqual(["xhigh", undefined]);
   });
 
   test("the scripted stand-in (RYE_TASKS_FAKE_MODEL=1): a tool call then complete_task_tool; a question; the limit; a failure", bg(async (t) => {

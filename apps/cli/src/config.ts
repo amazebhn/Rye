@@ -5,27 +5,34 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { readFileSync } from "node:fs";
 
+/**
+ * Where the CLI finds the Rye server. The CLI keeps one setting of its own (`agentUrl`, in a small `conf` store);
+ * everything else about Rye (models, providers, environments, databases) is the server's, in config.toml, and
+ * `rye config show` reads it from the running server rather than guessing.
+ */
+
 type ConfigSchema = {
   agentUrl?: string;
+  /** Written by CLI versions before 0.2; ignored now (the server decides its provider). */
   llmProvider?: string;
 };
 
 let _conf: Conf<ConfigSchema> | null = null;
 
-export const RYE_CONFIG_DIR =
-  process.env.RYE_CONFIG_DIR ?? join(homedir(), ".config", "rye");
+export const RYE_CONFIG_DIR = process.env.RYE_CONFIG_DIR ?? join(homedir(), ".config", "rye");
 export const RYE_CONFIG_FILE = join(RYE_CONFIG_DIR, "config.toml");
 
-type RyeTomlConfig = {
-  host?: unknown;
-  port?: unknown;
-  llm_provider?: unknown;
-};
+/** Set by the global `--url` flag (index.ts) before any command runs. */
+let urlFlag: string | undefined;
+export function setUrlFlag(url: string | undefined): void {
+  urlFlag = url?.trim() || undefined;
+}
+
+type RyeTomlConfig = { host?: unknown; port?: unknown };
 
 function loadRyeToml(): RyeTomlConfig {
   try {
-    const text = readFileSync(RYE_CONFIG_FILE, "utf8");
-    return parseToml(text) as RyeTomlConfig;
+    return parseToml(readFileSync(RYE_CONFIG_FILE, "utf8")) as RyeTomlConfig;
   } catch {
     return {};
   }
@@ -37,63 +44,43 @@ function parseNumber(value: string | undefined): number | undefined {
   return Number.isFinite(n) ? n : undefined;
 }
 
-function parseTomlNumber(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
-
-function parseTomlString(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
-}
-
-function resolveAgentUrlFromRyeConfig(): string | undefined {
-  if (process.env.RYE_AGENT_URL) return process.env.RYE_AGENT_URL;
-
+/** The server's own host and port, as it reads them (RYE_HOST / RYE_PORT, else config.toml's `host` / `port`). */
+function urlFromRyeConfig(): string | undefined {
   const raw = loadRyeToml();
-
-  const envHost = process.env.RYE_HOST;
-  const envPort = parseNumber(process.env.RYE_PORT);
-
-  const host = envHost ?? parseTomlString(raw.host);
-  const port = envPort ?? parseTomlNumber(raw.port);
-
+  const host = process.env.RYE_HOST ?? (typeof raw.host === "string" ? raw.host : undefined);
+  const port = parseNumber(process.env.RYE_PORT) ?? (typeof raw.port === "number" ? raw.port : undefined);
   if (host === undefined && port === undefined) return undefined;
-
-  const finalHost = host ?? "127.0.0.1";
-  const finalPort = port ?? 7337;
-  return `http://${finalHost}:${finalPort}`;
+  // A server listening on every interface is reached on this machine's loopback.
+  const reach = !host || host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
+  return `http://${reach.includes(":") ? `[${reach}]` : reach}:${port ?? 7337}`;
 }
 
-type LlmProvider = "ollama" | "copilot";
-
-/** Accepts "ollama", "github,ollama", or ["github", "ollama"]; "github" means Copilot. */
-function parseProviders(value: unknown): LlmProvider[] | undefined {
-  const items = Array.isArray(value) ? value : typeof value === "string" ? value.split(",") : [];
-  const providers = items.flatMap((item): LlmProvider[] => {
-    const p = typeof item === "string" ? item.trim() : "";
-    if (p === "github" || p === "copilot") return ["copilot"];
-    return p === "ollama" ? ["ollama"] : [];
-  });
-  return providers.length > 0 ? [...new Set(providers)] : undefined;
-}
-
-function resolveLlmProviderFromRyeConfig(): LlmProvider[] | undefined {
-  return parseProviders(process.env.RYE_LLM_PROVIDER) ?? parseProviders(loadRyeToml().llm_provider);
-}
-
+/**
+ * The CLI's own settings file. `RYE_CLI_CONFIG_DIR` puts it in another folder (tests and checks use a temp dir, so a
+ * run never touches the user's preferences); otherwise it is `conf`'s usual place for "rye".
+ */
 export function getConfig(): Conf<ConfigSchema> {
   if (!_conf) {
-    // No llmProvider default here — it would mask the value in config.toml.
-    _conf = new Conf<ConfigSchema>({ projectName: "rye" });
+    const cwd = process.env.RYE_CLI_CONFIG_DIR;
+    _conf = new Conf<ConfigSchema>(cwd ? { projectName: "rye", cwd } : { projectName: "rye" });
   }
   return _conf;
 }
 
-export function getEffectiveAgentUrl(): string {
-  const config = getConfig();
-  return config.get("agentUrl") ?? resolveAgentUrlFromRyeConfig() ?? DEFAULT_AGENT_URL;
+export type UrlSource = "--url" | "RYE_AGENT_URL" | "rye config set" | "config.toml / RYE_HOST / RYE_PORT" | "default";
+
+/** The server's address and where it came from: `--url`, then `RYE_AGENT_URL`, then `rye config set agentUrl`, then the server's own host and port, then the default. */
+export function agentUrlWithSource(): { url: string; source: UrlSource } {
+  const clean = (u: string) => u.replace(/\/+$/, "");
+  if (urlFlag) return { url: clean(urlFlag), source: "--url" };
+  if (process.env.RYE_AGENT_URL) return { url: clean(process.env.RYE_AGENT_URL), source: "RYE_AGENT_URL" };
+  const saved = getConfig().get("agentUrl");
+  if (saved) return { url: clean(saved), source: "rye config set" };
+  const fromToml = urlFromRyeConfig();
+  if (fromToml) return { url: fromToml, source: "config.toml / RYE_HOST / RYE_PORT" };
+  return { url: DEFAULT_AGENT_URL, source: "default" };
 }
 
-export function getEffectiveLlmProvider(): string {
-  const config = getConfig();
-  return config.get("llmProvider") ?? resolveLlmProviderFromRyeConfig()?.join(", ") ?? "ollama";
+export function getEffectiveAgentUrl(): string {
+  return agentUrlWithSource().url;
 }

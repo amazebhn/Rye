@@ -58,6 +58,11 @@ export interface TaskRun {
   outcome: string;
   /** What its model calls cost, where the models have prices. */
   costUsd: number;
+  /**
+   * The reasoning effort its latest turn asked the model for (`effortForPriority` of the task's priority then);
+   * null when none was asked for (no priority) and the model's default applied.
+   */
+  effort: ModelEffort | null;
 }
 
 /**
@@ -77,6 +82,45 @@ export const TASK_PRIORITY_LABELS: Record<TaskPriority, string> = {
 
 /** Higher is more pressing: none 0 … urgent 4. */
 export const priorityRank = (priority: TaskPriority | undefined): number => Math.max(0, TASK_PRIORITIES.indexOf(priority ?? "none"));
+
+/**
+ * How hard a model is asked to think (its reasoning effort), lowest first. A model or provider that
+ * takes fewer levels gets the nearest one it has (`effortRequest` in agent-core's llm-provider.ts).
+ */
+export const MODEL_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type ModelEffort = (typeof MODEL_EFFORTS)[number];
+
+/** How an effort reads on the page, lower case ("high effort"). */
+export const MODEL_EFFORT_LABELS: Record<ModelEffort, string> = {
+  low: "low",
+  medium: "medium",
+  high: "high",
+  xhigh: "extra high",
+  max: "max",
+};
+
+/** An effort as the page names it; a level from elsewhere ("minimal") as it is. */
+export const effortLabel = (effort: string): string => MODEL_EFFORT_LABELS[effort as ModelEffort] ?? effort;
+
+/**
+ * The effort a task's run asks its model for, from the task's priority as each turn starts (the user
+ * asked: low, medium and high tickets map to medium, high and xhigh effort). "none" sets nothing, so
+ * the provider's default applies, as in any chat. Urgent is xhigh too, not "max": only some models
+ * have max, and its cost has no ceiling.
+ */
+export function effortForPriority(priority: TaskPriority | null | undefined): ModelEffort | null {
+  switch (priority) {
+    case "low":
+      return "medium";
+    case "medium":
+      return "high";
+    case "high":
+    case "urgent":
+      return "xhigh";
+    default:
+      return null;
+  }
+}
 
 /** One comment on a task: the user's, or an agent's report on how its work is going. */
 export interface TaskComment {

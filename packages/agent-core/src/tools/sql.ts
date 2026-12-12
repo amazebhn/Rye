@@ -12,6 +12,8 @@ import { benchFixtureDriver } from "../db/fixture-driver.js";
 import { joinsLine, knowledgeMap, noteForDescribe, noteForQuery, type CallInfo } from "../relations/attach.js";
 import { scopeOf } from "../relations/map.js";
 import { piiOnSqlDescribe, piiOnSqlRows } from "../pii/columns.js";
+import { explainMissingTable, explainUnknownName, precheckColumns, rememberColumns, sqlGuardMode } from "../db/sql-guard.js";
+import { getSettings } from "../config.js";
 
 export const SQL_QUERY_TOOL = "sql_query_tool";
 export const SQL_SCHEMA_TOOL = "sql_schema_tool";
@@ -76,6 +78,14 @@ export async function sqlQuery(
   const query = String(args.query ?? "").trim();
   const violation = readOnlyViolation(conn.type, query);
   if (violation) return `Error: ${violation}`;
+  // Columns guessed rather than seen (db/sql-guard.ts): refused before running when certainly not there ("check"),
+  // and an unknown column or table in the database's error comes with the real ones ("enrich" and "check").
+  const guard = sqlGuardMode();
+  const guardCtx = { conn, driver: driver(conn), query, database: args.database };
+  if (guard === "check") {
+    const refusal = await precheckColumns(guardCtx);
+    if (refusal) return refusal;
+  }
   try {
     const rows = await driver(conn).query(conn, query, args.database);
     const note = mapNote((map) => noteForQuery(map, { connection: conn.name, database: args.database ?? conn.database ?? null, query, rows: rows.length }, { sessionId, ...call }));
@@ -93,7 +103,9 @@ export async function sqlQuery(
         : `${where(conn)} error: the query ran longer than ${seconds}s, and Rye could not cancel it, ` +
             `so it may still be running on the server (${err.hint}). Ask the user to check.`;
     }
-    return `${where(conn)} error: ${errorText(err)}`;
+    const message = errorText(err);
+    const enriched = guard === "off" ? "" : await explainUnknownName(guardCtx, message);
+    return `${where(conn)} error: ${message}${enriched}`;
   }
 }
 
@@ -132,9 +144,13 @@ export async function sqlSchema(
   try {
     if (args.table) {
       const columns = await driver(conn).describe(conn, args.table, args.database);
-      if (!columns) return `Table '${args.table}' not found on ${where(conn)}.`;
+      if (!columns) {
+        const missing = `Table '${args.table}' not found on ${where(conn)}.`;
+        return sqlGuardMode() === "off" ? missing : missing + (await explainMissingTable({ conn, driver: driver(conn), database: args.database }, args.table));
+      }
       // PII mode: classify the table's columns once, by name and type (pii/columns.ts). Nothing outside PII mode.
       piiOnSqlDescribe({ connection: conn.name, database: args.database ?? conn.database ?? null, table: args.table, columns });
+      rememberColumns(conn.name, args.database ?? conn.database, args.table, columns);
       const lines = [`Schema for table: ${args.table} (${where(conn)})`, ""];
       for (const col of columns) {
         lines.push(`  ${col.name}: ${col.type} ${col.nullable ? "NULL" : "NOT NULL"}${col.key ? ` [${col.key}]` : ""}${col.default != null ? ` DEFAULT ${col.default}` : ""}`);
@@ -290,18 +306,27 @@ const CONNECTION_ARG = Type.Optional(
   Type.String({ description: "Name of the database connection to use. Omit for the environment's default (the first one listed)." }),
 );
 
+/** `[context] sql_columns_hint`: one sentence, added only when on. */
+export const SQL_COLUMNS_HINT = "Name only columns you have seen in this chat (from sql_schema_tool or an earlier result); otherwise describe the table first. ";
+
+const SQL_QUERY_DESCRIPTION =
+  "Run one read-only SQL statement against a configured database (MySQL or PostgreSQL; the connection decides the dialect). " +
+  "Only reading statements are permitted (SELECT, WITH, SHOW, EXPLAIN, and DESCRIBE on MySQL). " +
+  "An environment can have several connections: pass 'connection' to choose one (see sql_list_databases_tool for their names and engines). " +
+  "Pass 'database' to run against another database on the same server than the connection's default. " +
+  "{hint}" +
+  "Join along the foreign keys sql_schema_tool lists, and filter on indexed columns. " +
+  "Before a query that could be slow (a large table, no LIMIT, a filter or join on a column with no index, a function wrapped round an indexed column), " +
+  "check its plan with plain EXPLAIN first (MySQL: EXPLAIN FORMAT=TREE), which shows the plan without running the query: " +
+  "a full or sequential scan of a big table means rewrite it to use an index or narrow it. EXPLAIN ANALYZE runs the query, so only use it on one already known to be quick.";
+
 export const sqlTools: Tool[] = [
   {
     name: SQL_QUERY_TOOL,
-    description:
-      "Run one read-only SQL statement against a configured database (MySQL or PostgreSQL; the connection decides the dialect). " +
-      "Only reading statements are permitted (SELECT, WITH, SHOW, EXPLAIN, and DESCRIBE on MySQL). " +
-      "An environment can have several connections: pass 'connection' to choose one (see sql_list_databases_tool for their names and engines). " +
-      "Pass 'database' to run against another database on the same server than the connection's default. " +
-      "Join along the foreign keys sql_schema_tool lists, and filter on indexed columns. " +
-      "Before a query that could be slow (a large table, no LIMIT, a filter or join on a column with no index, a function wrapped round an indexed column), " +
-      "check its plan with plain EXPLAIN first (MySQL: EXPLAIN FORMAT=TREE), which shows the plan without running the query: " +
-      "a full or sequential scan of a big table means rewrite it to use an index or narrow it. EXPLAIN ANALYZE runs the query, so only use it on one already known to be quick.",
+    // A getter, so the hint follows the setting without a restart.
+    get description() {
+      return SQL_QUERY_DESCRIPTION.replace("{hint}", getSettings().context.sql_columns_hint ? SQL_COLUMNS_HINT : "");
+    },
     parameters: Type.Object({
       query: Type.String({ description: "The SQL statement, in the dialect of the connection's engine." }),
       connection: CONNECTION_ARG,

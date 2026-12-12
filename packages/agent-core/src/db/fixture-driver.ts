@@ -50,8 +50,10 @@ export function fixtureDriver(dir: string): SqlDriver {
   };
 
   return {
-    async query(conn, sql, database) {
-      return db(conn, database).query(sql).all() as Row[];
+    async query(conn, sql, database, options) {
+      // Bound values go to the statement's `?` / `$1` placeholders (bun:sqlite binds both by position).
+      const statement = db(conn, database).query(sql);
+      return (options?.params ? statement.all(...(options.params as Array<string | number | bigint | boolean | null>)) : statement.all()) as Row[];
     },
     async tables(conn, database) {
       return (db(conn, database).query("SELECT name FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as Array<{ name: string }>).map((r) => r.name);

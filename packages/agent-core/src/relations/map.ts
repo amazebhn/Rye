@@ -214,6 +214,15 @@ export class KnowledgeMap {
     return { queries: p.queries ?? 0, asked: p.asked ?? [] };
   }
 
+  /** A table's columns as last described (schema tool or catalog) and when, or null if they were never recorded. */
+  tableColumns(scope: string, table: string): { columns: Array<{ name: string; type: string; key: string }>; describedAt: number } | null {
+    const row = this.db.query("SELECT props FROM entities WHERE kind = 'table' AND key = ?").get(tableKey(scope, table)) as { props: string } | null;
+    if (!row) return null;
+    const p = JSON.parse(row.props) as { columns?: Array<{ name: string; type: string; key: string }>; described_at?: string };
+    if (!p.columns?.length || !p.described_at) return null;
+    return { columns: p.columns, describedAt: Date.parse(p.described_at) };
+  }
+
   /** Tables whose name, columns or earlier questions match, best first. `scopePrefix` narrows to a connection. */
   searchTables(query: string, opts: { scopePrefix?: string; limit?: number } = {}): TableHit[] {
     const words = query.match(/[\p{L}\p{N}_]+/gu)?.flatMap((w) => [w, ...w.split("_")]).filter((w) => w.length > 1) ?? [];

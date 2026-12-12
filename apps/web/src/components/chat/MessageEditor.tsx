@@ -25,7 +25,10 @@ export default function MessageEditor({
   canSend,
   onSend,
   onCancel,
+  chatId,
 }: {
+  /** The chat the message is in, left out of "/chat" and "[[". */
+  chatId?: string;
   text: string;
   files: AttachmentRef[];
   refs: ContextRef[];
@@ -72,6 +75,7 @@ export default function MessageEditor({
         }
         onRemoveReference={(key) => setPointing((prev) => prev.filter((r) => refKey(r) !== key))}
         slash={{}}
+        chatId={chatId}
       />
       <div className="user-edit-actions">
         <button type="button" className="btn btn--sm btn--ghost" onClick={onCancel}>

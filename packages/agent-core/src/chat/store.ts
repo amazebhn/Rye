@@ -86,6 +86,25 @@ export interface ChatHistoryRecord {
   kind?: ChatKind;
   /** Server-owned: the chat a code session was started from (`chats.parent_chat_id`). */
   parentChatId?: string;
+  /**
+   * Server-owned (`chats.revision`): bumped by every write that changes the chat's messages or its pending
+   * question. A save carrying messages names the revision it started from (`baseRevision`) and is refused when
+   * the chat has moved on since (docs/design/cli.md §3.2). Chats from before read as 0.
+   */
+  revision?: number;
+}
+
+/**
+ * A save refused because the chat changed since the copy it was made from (a CLI turn, another tab): nothing was
+ * written, and `chat` is the stored chat to take instead.
+ */
+export interface StaleSave {
+  stale: true;
+  chat: ChatHistoryRecord;
+}
+
+export function isStaleSave(value: unknown): value is StaleSave {
+  return isObject(value) && value.stale === true;
 }
 
 /** A chat without its messages, for listings. */
@@ -178,6 +197,9 @@ interface ChatRow {
   // Added by `addKindColumns`; absent only in a database that predates them.
   kind?: string | null;
   parent_chat_id?: string | null;
+  // Added by `addKindColumns` too (the revision of docs/design/cli.md §3.2).
+  revision?: number;
+  server_revision?: number;
 }
 
 function rowToSummary(row: ChatRow): ChatSummary {
@@ -203,6 +225,7 @@ function rowToSummary(row: ChatRow): ChatSummary {
     agentId: row.agent_id ?? undefined,
     ...(row.kind && row.kind !== "chat" ? { kind: row.kind as ChatKind } : {}),
     ...(row.parent_chat_id ? { parentChatId: row.parent_chat_id } : {}),
+    revision: row.revision ?? 0,
     messageCount: row.message_count,
   };
 }
@@ -372,6 +395,12 @@ export class ChatStore {
     const have = new Set((this.db.query("PRAGMA table_info(chats)").all() as Array<{ name: string }>).map((c) => c.name));
     if (!have.has("kind")) this.db.exec("ALTER TABLE chats ADD COLUMN kind TEXT");
     if (!have.has("parent_chat_id")) this.db.exec("ALTER TABLE chats ADD COLUMN parent_chat_id TEXT");
+    // The revision (docs/design/cli.md §3.2), and the revision the server last wrote the chat's messages at itself
+    // (a CLI turn, a background run; 0 for never): a save with messages that names no revision (a tab loaded
+    // before revisions existed) is taken only while that is 0, and a tab may start a turn only in a copy that has
+    // seen it.
+    if (!have.has("revision")) this.db.exec("ALTER TABLE chats ADD COLUMN revision INTEGER NOT NULL DEFAULT 0");
+    if (!have.has("server_revision")) this.db.exec("ALTER TABLE chats ADD COLUMN server_revision INTEGER NOT NULL DEFAULT 0");
   }
 
   close(): void {
@@ -608,8 +637,15 @@ export class ChatStore {
 
   // ── Writing ────────────────────────────────────────────────────────────────
 
-  /** Write one chat and whichever of its messages changed. Caller holds the transaction. */
-  private write(chat: ChatHistoryRecord): void {
+  /**
+   * Write one chat and whichever of its messages changed. Caller holds the transaction. Returns the chat's
+   * revision after the write: one more than before when its messages or pending question changed.
+   */
+  private write(chat: ChatHistoryRecord): number {
+    const before = this.db.query("SELECT pending_prompt, revision FROM chats WHERE id = ?").get(chat.id) as
+      | { pending_prompt: string | null; revision: number }
+      | null;
+    const pendingJson = chat.pendingPrompt ? JSON.stringify(chat.pendingPrompt) : null;
     this.db
       .query(
         `INSERT INTO chats (id, title, session_id, updated_at, model, pending_prompt, env, unread, folder_id, folder_suggestion_dismissed, agent_id, message_count)
@@ -663,6 +699,60 @@ export class ChatStore {
       this.vectors = null;
       this.scheduleEmbedding();
     }
+    const revision = before?.revision ?? 0;
+    if (!changed && (before ? before.pending_prompt === pendingJson : !pendingJson)) return revision;
+    this.db.query("UPDATE chats SET revision = ? WHERE id = ?").run(revision + 1, chat.id);
+    return revision + 1;
+  }
+
+  /**
+   * The stored revision, and the revision of the server's last own write of the chat's messages (0: never); null
+   * for no chat.
+   */
+  revisionOf(id: string): { revision: number; serverRevision: number } | null {
+    const row = this.db.query("SELECT revision, server_revision FROM chats WHERE id = ?").get(id) as { revision: number; server_revision: number } | null;
+    return row ? { revision: row.revision, serverRevision: row.server_revision } : null;
+  }
+
+  /**
+   * Whether a save carrying messages may be written over the stored chat: it names the stored revision (or a later
+   * one), or it names none (a tab from before revisions) and the server never wrote the chat itself.
+   */
+  private saveIsCurrent(id: string, baseRevision: number | undefined): boolean {
+    const stored = this.revisionOf(id);
+    if (!stored) return true;
+    if (baseRevision === undefined) return stored.serverRevision === 0;
+    return baseRevision >= stored.revision;
+  }
+
+  /**
+   * Whether a tab may start a turn in its copy of the chat (`POST /chat/`'s `base_revision`): only one that has seen
+   * the server's own writes (a CLI turn), or the turn's messages would be saved without them. The tab's own saves
+   * don't count here, so a send right after its last save isn't refused while that save is still landing.
+   */
+  sendIsCurrent(id: string, baseRevision: number): boolean {
+    const stored = this.revisionOf(id);
+    return !stored || baseRevision >= stored.serverRevision;
+  }
+
+  /**
+   * A client's record merged with what the server keeps: messages (when it sent none, or the chat is of another
+   * kind), the folder and kind fields, and for a save that isn't current the pending question and the clock.
+   * `stale` when it carries messages over a newer chat.
+   */
+  private prepare(raw: unknown, parsed: ChatHistoryRecord): ChatHistoryRecord | "stale" {
+    const kind = this.kindFields(parsed.id);
+    const base = isObject(raw) && typeof raw.baseRevision === "number" && Number.isSafeInteger(raw.baseRevision) ? raw.baseRevision : undefined;
+    // A chat of another kind (a code session) has its messages written by the server only.
+    const detailsOnly = kind.kind !== undefined || !(isObject(raw) && Array.isArray(raw.messages));
+    if (!detailsOnly && !this.saveIsCurrent(parsed.id, base)) return "stale";
+    const stored = detailsOnly ? this.get(parsed.id) : null;
+    // Details from a copy older than the chat (a tab that hasn't seen a CLI turn): the question and the clock stay
+    // as stored, so an answered question doesn't come back and the chat doesn't look older than it is.
+    const behind = detailsOnly && stored && kind.kind === undefined && !this.saveIsCurrent(parsed.id, base)
+      ? { pendingPrompt: stored.pendingPrompt, updatedAt: Math.max(parsed.updatedAt, stored.updatedAt) }
+      : {};
+    return { ...parsed, ...(stored ? { messages: stored.messages } : {}), ...behind, ...serverOwned(kind.kind, parsed, stored), ...this.folderFields(parsed.id), ...kind };
   }
 
   private folderFields(id: string): FolderFields {
@@ -678,16 +768,53 @@ export class ChatStore {
    * that is how a client that never loaded the messages saves a rename, and it
    * means a save can only replace messages by actually sending them.
    */
-  upsert(raw: unknown): ChatHistoryRecord | null {
+  upsert(raw: unknown): ChatHistoryRecord | StaleSave | null {
     const parsed = normalizeChat(raw);
     if (!parsed || this.isDeleted(parsed.id)) return null;
-    const kind = this.kindFields(parsed.id);
-    // A chat of another kind (a code session) has its messages written by the server only.
-    const detailsOnly = kind.kind !== undefined || !(isObject(raw) && Array.isArray(raw.messages));
-    const stored = detailsOnly ? this.get(parsed.id) : null;
-    const chat = { ...parsed, ...(stored ? { messages: stored.messages } : {}), ...serverOwned(kind.kind, parsed, stored), ...this.folderFields(parsed.id), ...kind };
-    this.db.transaction(() => this.write(chat))();
-    return chat;
+    // Checked and written in one transaction, so a server write can't land between the check and the write.
+    let result: ChatHistoryRecord | "stale" = "stale";
+    this.db.transaction(() => {
+      const chat = this.prepare(raw, parsed);
+      if (chat === "stale") return;
+      result = { ...chat, revision: this.write(chat) };
+    })();
+    if (result === "stale") {
+      const stored = this.get(parsed.id);
+      return stored ? { stale: true, chat: stored } : null;
+    }
+    return result;
+  }
+
+  /**
+   * The server cuts a chat back to its first `index` messages (an edit or retry from the web app), clearing its
+   * question. Not a server-written turn: the tab that asked for it goes on saving the chat. Returns the revision.
+   */
+  cutMessages(id: string, index: number, updatedAt = Date.now()): number | null {
+    const stored = this.get(id);
+    if (!stored || this.isDeleted(id)) return null;
+    const chat = { ...stored, messages: stored.messages.slice(0, index), pendingPrompt: undefined, updatedAt: Math.max(updatedAt, stored.updatedAt + 1) };
+    let revision = 0;
+    this.db.transaction(() => {
+      revision = this.write(chat);
+    })();
+    return revision;
+  }
+
+  /** Renames a chat (the server titling a chat it made). Not a change to its messages: the revision stays. */
+  setTitle(id: string, title: string): boolean {
+    const changed = this.db.query("UPDATE chats SET title = ? WHERE id = ?").run(title, id).changes > 0;
+    if (changed) this.rememberWords(wordsOf(title));
+    return changed;
+  }
+
+  /**
+   * A new plain chat the server makes itself (a CLI chat saved into the list, docs/design/cli.md §3.2), marked as
+   * server-written from the start. Null when the id was deleted.
+   */
+  createChat(record: ChatHistoryRecord): ChatHistoryRecord | null {
+    const parsed = normalizeChat(record);
+    if (!parsed || this.isDeleted(parsed.id) || this.revisionOf(parsed.id)) return null;
+    return { ...parsed, revision: this.serverWrite(parsed) };
   }
 
   /** The stored kind fields (server-owned); empty for a plain chat or one that doesn't exist. */
@@ -718,8 +845,20 @@ export class ChatStore {
     const stored = this.get(id);
     if (!stored || this.isDeleted(id)) return null;
     const chat = { ...stored, messages: [...stored.messages, message], updatedAt: Math.max(updatedAt, stored.updatedAt + 1) };
-    this.db.transaction(() => this.write(chat))();
-    return chat;
+    return { ...chat, revision: this.serverWrite(chat) };
+  }
+
+  /**
+   * A write of the server's own (its messages or question): bumps the revision and records it as the server's, so
+   * a tab whose copy is older can neither save over it nor start a turn in it. Always at least revision 1.
+   */
+  private serverWrite(chat: ChatHistoryRecord): number {
+    let revision = 0;
+    this.db.transaction(() => {
+      revision = Math.max(1, this.write(chat));
+      this.db.query("UPDATE chats SET revision = ?, server_revision = ? WHERE id = ?").run(revision, revision, chat.id);
+    })();
+    return revision;
   }
 
   /**
@@ -738,8 +877,7 @@ export class ChatStore {
       ...(patch.pendingPrompt !== undefined ? { pendingPrompt: patch.pendingPrompt ?? undefined } : {}),
       ...(patch.unread !== undefined ? { unread: patch.unread ? true : undefined } : {}),
     };
-    this.db.transaction(() => this.write(chat))();
-    return chat;
+    return { ...chat, revision: this.serverWrite(chat) };
   }
 
   /**
@@ -760,12 +898,10 @@ export class ChatStore {
         const parsed = normalizeChat(raw);
         if (!parsed || seen.has(parsed.id) || this.isDeleted(parsed.id)) continue;
         seen.add(parsed.id);
-        const kind = this.kindFields(parsed.id);
-        // Server-written messages (a code chat's) are kept, whatever the client sent.
-        const stored = kind.kind !== undefined ? this.get(parsed.id) : null;
-        const chat = { ...parsed, ...(stored ? { messages: stored.messages } : {}), ...serverOwned(kind.kind, parsed, stored), ...this.folderFields(parsed.id), ...kind };
-        this.write(chat);
-        saved.push(chat);
+        // Server-written messages (a code chat's) are kept, whatever the client sent; a stale copy is skipped.
+        const chat = this.prepare(raw, parsed);
+        if (chat === "stale") continue;
+        saved.push({ ...chat, revision: this.write(chat) });
       }
     })();
     return saved;

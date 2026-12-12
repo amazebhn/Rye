@@ -2,16 +2,16 @@ import React, { useEffect, useMemo, useState } from "react";
 import { MessageSquare, MessagesSquare, NotebookPen, PenLine, TextQuote } from "lucide-react";
 import { noteName, type NoteSearchHit } from "@rye/shared";
 import type { AgentRecord, ChatRecord } from "../../utils/types";
-import { searchNotes } from "../../utils/notesApi";
 import { useAgents } from "../../contexts/AgentContext";
 import AgentAvatar from "../agents/AgentAvatar";
 import { kindClient, kindOf } from "../../chat/kinds";
 import { ChatStatusMarks, useCodeActivityByChat } from "./ChatStatus";
 import { clockOptions } from "../../utils/clock";
 import { Circle, CircleCheck } from "lucide-react";
-import { formatTaskRef, groupTasks, isClosed, parseTaskRef, taskIsLate, taskWhen } from "@rye/shared";
+import { formatTaskRef, groupTasks, isClosed, parseTaskRef, taskIsLate, taskWhen, type Task } from "@rye/shared";
 import { openAppPath, taskPath } from "../../utils/routes";
-import { useTasks, whenLabelFull } from "../../utils/tasksApi";
+import { searchTasksWithComments, useSearchTaskComments, useTasks, whenLabelFull, type TaskCommentMatch } from "../../utils/tasksApi";
+import { findQuery, type SearchTabId } from "./searchTabs";
 
 /*
  * What the search dialog (ChatSearch.tsx) can find, one "section" per kind of thing.
@@ -19,8 +19,10 @@ import { useTasks, whenLabelFull } from "../../utils/tasksApi";
  * To make a new kind searchable (artifacts, SOPs, ...):
  *   1. Write a `useXxxSection(input)` hook here that returns a `SearchSection`: its rows as `options`
  *      (each knows how to open itself) and a `render` that draws them. Match in the browser like agents do,
- *      or fetch like chats do and report `pending` / `error`.
- *   2. Call it in ChatSearch.tsx and add the result to its `sections` array, at the position it should be drawn.
+ *      or fetch like chats do and report `pending` / `error`. Give it its `tab`, and honour `full` (its own
+ *      tab is chosen: more rows, and what to list before anything is typed).
+ *   2. Call it in ChatSearch.tsx and add the result to its `sections` array, at the position it should be drawn,
+ *      and its tab to `searchTabs` (searchTabs.ts).
  * Arrow keys, Enter, hover, the empty state, the spinner and the footer count all follow from the section.
  */
 
@@ -49,6 +51,10 @@ export interface SearchSection {
   summary?: string;
   /** Keep the heading for screen readers only (a section that is one self-explanatory row). */
   hideLabel?: boolean;
+  /** The type tab that shows this section on its own; without one it is shown under All only. */
+  tab?: SearchTabId;
+  /** A muted line under the rows when some were left out: with `tab`, it switches to that tab. */
+  more?: { text: string; tab?: SearchTabId };
 }
 
 // ── Start a new chat ─────────────────────────────────────────────────────
@@ -79,6 +85,15 @@ export interface SearchInput {
   query: string;
   /** The query's words and "quoted phrases", lower-cased. */
   terms: string[];
+  /** The section's own tab is chosen: it lists more, and may list something before a query is typed. */
+  full?: boolean;
+}
+
+/** "3 more agents", or with a tab "Showing the first 50…" when the section's own tab can't show the rest either. */
+function moreLine(left: number, one: string, many: string, tab: SearchTabId, full: boolean | undefined, limit: number): SearchSection["more"] {
+  if (left <= 0) return undefined;
+  if (full) return { text: `Showing the first ${limit}. Add words to narrow it.` };
+  return { text: `${left} more ${left === 1 ? one : many}`, tab };
 }
 
 /** Words and "quoted phrases", the same way the server reads the query. */
@@ -140,7 +155,10 @@ interface Hit {
   missing?: string[];
 }
 
-const RECENT_COUNT = 8;
+/** Rows under All, and under the section's own tab (`full`). */
+const RECENT_COUNT = { all: 8, full: 30 };
+const ATTENTION_COUNT = { all: 5, full: 20 };
+const CHAT_HITS = { all: 30, full: 50 };
 /** How long typing has to pause before a search is sent. */
 const SEARCH_DEBOUNCE_MS = 250;
 
@@ -149,16 +167,23 @@ interface ChatSectionInput extends SearchInput {
   chats: ChatRecord[];
   /** Display name for a chat that belongs to an agent (its title is the agent's name). */
   agentName: (agentId: string) => string | undefined;
-  /** Open a chat, at a particular message when a message excerpt was chosen. */
-  onOpen: (chatId: string, messageIndex?: number) => void;
+  /**
+   * Open a chat, at a particular message when a message excerpt was chosen, with `find` (the query as plain text) to
+   * open the chat's find bar on it there.
+   */
+  onOpen: (chatId: string, messageIndex?: number, find?: string) => void;
   /** Chats being worked in (here, in another tab, on the server): their rows show the spinner, as in the sidebar. */
   runningChatIds?: ReadonlySet<string>;
 }
 
 const NONE: ReadonlySet<string> = new Set();
 
-/** Recent chats before anything is typed, then chats and messages matching the query, ranked by the server. */
-export function useChatSection({ query: q, terms, chats, agentName, onOpen, runningChatIds = NONE }: ChatSectionInput): SearchSection {
+/**
+ * Before anything is typed, chats waiting on the user ("Needs attention": a question or approval open, as the
+ * sidebar's waiting ring shows) and then recent chats; once there is a query, chats and messages matching it,
+ * ranked by the server.
+ */
+export function useChatSection({ query: q, terms, full, chats, agentName, onOpen, runningChatIds = NONE }: ChatSectionInput): SearchSection[] {
   // A chat with a custom agent shows that agent's avatar, not the generic chat icon, and its replies are labelled with the agent's name.
   const { agentById } = useAgents();
   // Another kind of chat (a code session) shows its kind's search icon; search hits don't carry the kind, so it is
@@ -190,7 +215,8 @@ export function useChatSection({ query: q, terms, chats, agentName, onOpen, runn
     // Typing fires a request per pause, not per key, and a search still running for an earlier query is dropped.
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      fetch(`/chat/search?q=${encodeURIComponent(q)}&limit=30`, { signal: controller.signal })
+      // Always as many as the Chats tab shows, so switching to it doesn't search again.
+      fetch(`/chat/search?q=${encodeURIComponent(q)}&limit=${CHAT_HITS.full}`, { signal: controller.signal })
         .then((r) => (r.ok ? (r.json() as Promise<{ hits: Hit[] }>) : Promise.reject(new Error(`HTTP ${r.status}`))))
         .then((data) => {
           if (cancelled) return;
@@ -206,37 +232,67 @@ export function useChatSection({ query: q, terms, chats, agentName, onOpen, runn
     };
   }, [q]);
 
-  const recent = useMemo(() => [...chats].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, RECENT_COUNT), [chats]);
+  const byRecent = useMemo(() => [...chats].sort((a, b) => b.updatedAt - a.updatedAt), [chats]);
+  // The same test as the sidebar's waiting ring (ChatStatusMarks): a question or approval open and nothing running,
+  // or a code session waiting for an approval.
+  const waitingIds = useMemo(
+    () => new Set(byRecent.filter((c) => (Boolean(c.pendingPrompt) && !runningChatIds.has(c.id)) || (kindOf(c) === "code" && codeActivity.get(c.id) === "needs_approval")).map((c) => c.id)),
+    [byRecent, runningChatIds, codeActivity],
+  );
 
   if (!q) {
-    return {
-      id: "chats",
-      label: "Recent",
-      options: recent.map((chat) => ({ key: `chat:${chat.id}`, open: () => onOpen(chat.id) })),
-      render: (optionProps) =>
-        recent.map((chat) => (
-          <div key={chat.id} {...optionProps(`chat:${chat.id}`)} data-kind="chat">
-            {chatIcon(chat.agentId, chat.id)}
-            <span className="chat-search-title-text">{(chat.agentId && agentName(chat.agentId)) || chat.title}</span>
-            {marks(chat.id)}
-            <span className="chat-search-when">{when(chat.updatedAt)}</span>
-          </div>
-        )),
-    };
+    const size = full ? "full" : "all";
+    const waiting = byRecent.filter((c) => waitingIds.has(c.id));
+    const attention = waiting.slice(0, ATTENTION_COUNT[size]);
+    // A chat already under "Needs attention" isn't listed twice.
+    const others = byRecent.filter((c) => !waitingIds.has(c.id));
+    const recent = others.slice(0, RECENT_COUNT[size]);
+    const row = (chat: ChatRecord, optionProps: OptionProps) => (
+      <div key={chat.id} {...optionProps(`chat:${chat.id}`)} data-kind="chat">
+        {chatIcon(chat.agentId, chat.id)}
+        <span className="chat-search-title-text">{(chat.agentId && agentName(chat.agentId)) || chat.title}</span>
+        {marks(chat.id)}
+        <span className="chat-search-when">{when(chat.updatedAt)}</span>
+      </div>
+    );
+    return [
+      {
+        id: "attention",
+        label: "Needs attention",
+        tab: "chats",
+        options: attention.map((chat) => ({ key: `chat:${chat.id}`, open: () => onOpen(chat.id) })),
+        render: (optionProps) => attention.map((chat) => row(chat, optionProps)),
+        more: moreLine(waiting.length - attention.length, "chat waiting", "chats waiting", "chats", full, ATTENTION_COUNT.full),
+      },
+      {
+        id: "chats",
+        label: "Recent",
+        tab: "chats",
+        options: recent.map((chat) => ({ key: `chat:${chat.id}`, open: () => onOpen(chat.id) })),
+        render: (optionProps) => recent.map((chat) => row(chat, optionProps)),
+        // Before a query, "more" in the Chats tab means older chats: searching finds them.
+        more: full && others.length > recent.length ? { text: `The ${recent.length} most recent. Type to search every chat.` } : undefined,
+      },
+    ];
   }
 
-  const hits = failed || !result ? [] : result.hits;
+  const found = failed || !result ? [] : result.hits;
+  const limit = full ? CHAT_HITS.full : CHAT_HITS.all;
+  const hits = found.slice(0, limit);
   const pending = !failed && (!result || result.query !== q);
-  return {
+  return [{
     id: "chats",
     label: "Chats",
+    tab: "chats",
     pending,
     error: failed ? "Chat search isn't available right now." : undefined,
     summary: hits.length > 0 ?`${hits.length} ${hits.length === 1 ? "chat" : "chats"}` : undefined,
+    // The server answers at most CHAT_HITS.full: a full answer may have left some out.
+    more: full ? (found.length >= CHAT_HITS.full ? { text: `Showing the first ${CHAT_HITS.full}. Add words to narrow it.` } : undefined) : moreLine(found.length - hits.length, "chat", "chats", "chats", false, limit),
     // A chat that matched on its title alone is one row; otherwise each matching message is a row.
     options: hits.flatMap((hit) =>
       hit.matches.length > 0
-        ? hit.matches.map((match) => ({ key: `chat:${hit.chatId}:${match.index}`, open: () => onOpen(hit.chatId, match.index) }))
+        ? hit.matches.map((match) => ({ key: `chat:${hit.chatId}:${match.index}`, open: () => onOpen(hit.chatId, match.index, findQuery(q)) }))
         : [{ key: `chat:${hit.chatId}`, open: () => onOpen(hit.chatId) }],
     ),
     render: (optionProps) =>
@@ -279,12 +335,12 @@ export function useChatSection({ query: q, terms, chats, agentName, onOpen, runn
           </section>
         );
       }),
-  };
+  }];
 }
 
 // ── Custom agents (matched in the browser) ───────────────────────────────
 
-const AGENT_LIMIT = 8;
+const AGENT_LIMIT = { all: 8, full: 50 };
 const EXCERPT_BEFORE = 40;
 const EXCERPT_LENGTH = 160;
 
@@ -334,22 +390,29 @@ interface AgentSectionInput extends SearchInput {
   onOpenAgent: (agent: AgentRecord) => void;
 }
 
-/** Custom agents whose name, handle, description or instructions contain the query. Nothing before a query is typed. */
-export function useAgentSection({ query: q, terms, onOpenAgent }: AgentSectionInput): SearchSection {
+/**
+ * Custom agents whose name, handle, description or instructions contain the query. Before a query is typed, nothing
+ * under All, and every agent by name under its own tab.
+ */
+export function useAgentSection({ query: q, terms, full, onOpenAgent }: AgentSectionInput): SearchSection {
   const { agents } = useAgents();
-  const matches = useMemo(() => {
-    if (!q || !agents) return [];
+  const limit = full ? AGENT_LIMIT.full : AGENT_LIMIT.all;
+  const found = useMemo(() => {
+    if (!agents) return [];
+    if (!q) return full ? [...agents].sort((a, b) => a.name.localeCompare(b.name)).map((agent) => ({ agent, score: 0, detail: agent.description })) : [];
     return agents
       .map((agent) => matchAgent(agent, terms))
       .filter((m): m is AgentMatch => m !== null)
-      .sort((a, b) => b.score - a.score || a.agent.name.localeCompare(b.agent.name))
-      .slice(0, AGENT_LIMIT);
-  }, [q, terms, agents]);
+      .sort((a, b) => b.score - a.score || a.agent.name.localeCompare(b.agent.name));
+  }, [q, terms, agents, full]);
+  const matches = found.slice(0, limit);
 
   return {
     id: "agents",
     label: "Agents",
-    summary: matches.length > 0 ? `${matches.length} ${matches.length === 1 ? "agent" : "agents"}` : undefined,
+    tab: "agents",
+    more: moreLine(found.length - matches.length, "agent", "agents", "agents", full, limit),
+    summary: q && matches.length > 0 ? `${matches.length} ${matches.length === 1 ? "agent" : "agents"}` : undefined,
     options: matches.map(({ agent }) => ({ key: `agent:${agent.id}`, open: () => onOpenAgent(agent) })),
     render: (optionProps) =>
       matches.map(({ agent, detail }) => (
@@ -369,22 +432,61 @@ export function useAgentSection({ query: q, terms, onOpenAgent }: AgentSectionIn
 
 // ── Tasks (matched in the browser) ───────────────────────────────────────
 
-const TASK_LIMIT = 8;
+const TASK_LIMIT = { all: 8, full: 50 };
+
+/**
+ * With "Search task comments" on (Settings → General → Search), the tasks the server finds through their comments
+ * (`GET /tasks/?q=…&comments=1`), each with the comment that did it. Nothing while it is off.
+ */
+function useTaskCommentHits(q: string, on: boolean): { query: string; hits: Array<{ task: Task; match: TaskCommentMatch }> } | null {
+  const [result, setResult] = useState<{ query: string; hits: Array<{ task: Task; match: TaskCommentMatch }> } | null>(null);
+  useEffect(() => {
+    if (!q || !on) return;
+    let cancelled = false;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      searchTasksWithComments(q, controller.signal)
+        .then(({ tasks, commentMatches }) => {
+          if (cancelled) return;
+          const byId = new Map(tasks.map((t) => [t.id, t]));
+          setResult({ query: q, hits: commentMatches.flatMap((match) => (byId.has(match.taskId) ? [{ task: byId.get(match.taskId)!, match }] : [])) });
+        })
+        // Comments that can't be searched just now are left out; titles and notes still match here.
+        .catch(() => { if (!cancelled) setResult({ query: q, hits: [] }); });
+    }, SEARCH_DEBOUNCE_MS);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [q, on]);
+  return on ? result : null;
+}
 
 /**
  * Tasks whose title, labels (`#work`) or notes contain every term: open ones first, soonest first.
  * **A task's number finds it first**: "T-12" (or "t12", "#T-12", or just "12") puts that task at the
- * top, ahead of tasks that only mention the number. Nothing before a query is typed, and nothing for
- * someone with no tasks. Opening one shows it in its sheet on the Tasks page.
+ * top, ahead of tasks that only mention the number. With "Search task comments" on, tasks found only through
+ * their comments follow, each with the comment's line under its title. Before a query is typed, nothing under All,
+ * and the open tasks in the List's order under its own tab; nothing at all for someone with no tasks. Opening one
+ * shows it in its sheet on the Tasks page.
  */
-export function useTasksSection({ query: q, terms }: SearchInput): SearchSection {
+export function useTasksSection({ query: q, terms, full }: SearchInput): SearchSection {
   const { tasks, timeZone } = useTasks();
-  const matches = useMemo(() => {
-    if (!q) return [];
+  const { agentById } = useAgents();
+  const searchComments = useSearchTaskComments();
+  const commentHits = useTaskCommentHits(q, searchComments);
+  const limit = full ? TASK_LIMIT.full : TASK_LIMIT.all;
+  const found = useMemo(() => {
     const now = Date.now();
+    const row = (task: Task, comment?: TaskCommentMatch) => {
+      const when = taskWhen(task);
+      return { task, comment, when: when ? whenLabelFull(when.at, when.allDay, now, timeZone) : "", late: taskIsLate(task, now, timeZone) };
+    };
+    if (!q) return full ? groupTasks(tasks.filter((task) => !isClosed(task)), now, timeZone).flatMap((g) => g.tasks).map((task) => row(task)) : [];
     // The whole query as a number: "T-12", or the digits alone.
     const named = parseTaskRef(q) ?? (/^\d{1,7}$/.test(q.trim()) ? Number(q.trim()) : null);
-    const found = tasks.filter((task) => {
+    const matched = tasks.filter((task) => {
       if (task.number === named) return false;
       const text = `${task.title}\n${task.labels.map((l) => `#${l}`).join(" ")}\n${task.notes}`.toLowerCase();
       // A term that is a reference ("t-12" among other words) names its task, and not T-120.
@@ -392,29 +494,48 @@ export function useTasksSection({ query: q, terms }: SearchInput): SearchSection
     });
     const first = named === null ? [] : tasks.filter((task) => task.number === named);
     // Then the List's own order: overdue, today, …, no date, then done.
-    return [...first, ...groupTasks(found, now, timeZone).flatMap((g) => g.tasks)].slice(0, TASK_LIMIT).map((task) => {
-      const when = taskWhen(task);
-      return { task, when: when ? whenLabelFull(when.at, when.allDay, now, timeZone) : "", late: taskIsLate(task, now, timeZone) };
-    });
-  }, [q, terms, tasks, timeZone]);
+    const own = [...first, ...groupTasks(matched, now, timeZone).flatMap((g) => g.tasks)];
+    // Found through a comment, after those (they arrive later, so they never push a row already shown).
+    const ownIds = new Set(own.map((t) => t.id));
+    const byComment = commentHits?.query === q ? commentHits.hits.filter((h) => !ownIds.has(h.task.id)) : [];
+    const local = new Map(tasks.map((t) => [t.id, t]));
+    const commentRows = groupTasks(byComment.map((h) => local.get(h.task.id) ?? h.task), now, timeZone)
+      .flatMap((g) => g.tasks)
+      .map((task) => row(task, byComment.find((h) => h.task.id === task.id)!.match));
+    return [...own.map((task) => row(task)), ...commentRows];
+  }, [q, terms, tasks, timeZone, full, commentHits]);
+  const matches = found.slice(0, limit);
+  const commentPending = Boolean(q) && searchComments && commentHits?.query !== q;
+  const author = (id: string) => (id === "user" ? "You" : id === "rye" ? "Rye" : agentById.get(id)?.name ?? "An agent");
 
   return {
     id: "tasks",
     label: "Tasks",
-    summary: matches.length > 0 ? `${matches.length} ${matches.length === 1 ? "task" : "tasks"}` : undefined,
+    tab: "tasks",
+    // Only while nothing is shown: the rows already matched stay as they are, and the empty state says "Searching…".
+    pending: commentPending && matches.length === 0,
+    more: moreLine(found.length - matches.length, "task", "tasks", "tasks", full, limit),
+    summary: q && matches.length > 0 ? `${matches.length} ${matches.length === 1 ? "task" : "tasks"}` : undefined,
     options: matches.map(({ task }) => ({ key: `task:${task.id}`, open: () => openAppPath(taskPath(task.id)) })),
     render: (optionProps) =>
-      matches.map(({ task, when, late }) => {
+      matches.map(({ task, comment, when, late }) => {
         const props = optionProps(`task:${task.id}`);
         const done = isClosed(task);
         return (
-          <div key={task.id} {...props} className={`chat-search-task${done ? " is-done" : ""}${props.className ? ` ${props.className}` : ""}`} data-kind="chat">
+          <div key={task.id} {...props} className={`chat-search-task${done ? " is-done" : ""}${comment ? " has-comment" : ""}${props.className ? ` ${props.className}` : ""}`} data-kind="chat">
             {done ? <CircleCheck size={15} aria-label="Done" /> : <Circle size={15} aria-label="Open" />}
             <span className="chat-search-title-text"><span className="task-number">{formatTaskRef(task)}</span><Highlighted text={task.title} terms={terms} /></span>
             {task.labels.slice(0, 2).map((label) => (
               <span key={label} className="skill-badge skill-badge--muted">#<Highlighted text={label} terms={terms.map((t) => t.replace(/^#/, "")).filter(Boolean)} /></span>
             ))}
             {when && <span className={`chat-search-when${late ? " is-late" : ""}`}>{when}</span>}
+            {comment && (
+              // Found by what someone wrote in its comments: who, and the line that matched.
+              <span className="chat-search-task-comment">
+                <span className="chat-search-role">{author(comment.author)}:</span>
+                <Highlighted text={comment.line} terms={terms} />
+              </span>
+            )}
           </div>
         );
       }),
@@ -423,9 +544,11 @@ export function useTasksSection({ query: q, terms }: SearchInput): SearchSection
 
 // ── Notes (GET /notes/search) ────────────────────────────────────────────
 
+const NOTE_HITS = { all: 12, full: 50 };
+
 interface NotesSectionInput extends SearchInput {
-  /** Open a note on the Notes page, at a line when an excerpt was chosen. */
-  onOpenNote: (path: string, line?: number) => void;
+  /** Open a note on the Notes page, at a line when an excerpt was chosen, with its find bar open on `find` there. */
+  onOpenNote: (path: string, line?: number, find?: string) => void;
 }
 
 /**
@@ -433,7 +556,7 @@ interface NotesSectionInput extends SearchInput {
  * do. Nothing before a query is typed, and nothing at all for someone who keeps no notes: the
  * server answers an empty vault without creating one.
  */
-export function useNotesSection({ query: q, terms, onOpenNote }: NotesSectionInput): SearchSection {
+export function useNotesSection({ query: q, terms, full, onOpenNote }: NotesSectionInput): SearchSection {
   const [result, setResult] = useState<{ query: string; hits: NoteSearchHit[] } | null>(null);
 
   useEffect(() => {
@@ -441,8 +564,10 @@ export function useNotesSection({ query: q, terms, onOpenNote }: NotesSectionInp
     let cancelled = false;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      searchNotes(q, controller.signal)
-        .then((hits) => {
+      // As many as the Notes tab shows, so switching to it doesn't search again; All shows the first few.
+      fetch(`/notes/search?q=${encodeURIComponent(q)}&limit=${NOTE_HITS.full}`, { signal: controller.signal })
+        .then((res) => (res.ok ? (res.json() as Promise<{ hits: NoteSearchHit[] }>) : Promise.reject(new Error(`HTTP ${res.status}`))))
+        .then(({ hits }) => {
           if (!cancelled) setResult({ query: q, hits });
         })
         // Notes that can't be searched just now are left out; chats and agents still answer.
@@ -457,17 +582,23 @@ export function useNotesSection({ query: q, terms, onOpenNote }: NotesSectionInp
     };
   }, [q]);
 
-  const hits = q && result ? result.hits : [];
+  const all = q && result ? result.hits : [];
+  const hits = all.slice(0, full ? NOTE_HITS.full : NOTE_HITS.all);
   const folderOf = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
   return {
     id: "notes",
     label: "Notes",
-    // Not `pending`: the dialog's spinner is the chats'; notes arrive under them without holding it.
+    tab: "notes",
+    // In its own tab the spinner and "Searching…" are the notes'; under All they arrive under the chats without holding it.
+    pending: full && Boolean(q) && (!result || result.query !== q),
+    more: full
+      ? (all.length >= NOTE_HITS.full ? { text: `Showing the first ${NOTE_HITS.full}. Add words to narrow it.` } : undefined)
+      : moreLine(all.length - hits.length, "note", "notes", "notes", false, NOTE_HITS.all),
     summary: hits.length > 0 ? `${hits.length} ${hits.length === 1 ? "note" : "notes"}` : undefined,
     options: hits.flatMap((hit) =>
       hit.excerpts.length > 0 && !hit.titleMatch
-        ? hit.excerpts.map((excerpt) => ({ key: `note:${hit.path}:${excerpt.line}`, open: () => onOpenNote(hit.path, excerpt.line) }))
-        : [{ key: `note:${hit.path}`, open: () => onOpenNote(hit.path) }, ...hit.excerpts.map((excerpt) => ({ key: `note:${hit.path}:${excerpt.line}`, open: () => onOpenNote(hit.path, excerpt.line) }))],
+        ? hit.excerpts.map((excerpt) => ({ key: `note:${hit.path}:${excerpt.line}`, open: () => onOpenNote(hit.path, excerpt.line, findQuery(q)) }))
+        : [{ key: `note:${hit.path}`, open: () => onOpenNote(hit.path) }, ...hit.excerpts.map((excerpt) => ({ key: `note:${hit.path}:${excerpt.line}`, open: () => onOpenNote(hit.path, excerpt.line, findQuery(q)) }))],
     ),
     render: (optionProps) =>
       hits.map((hit) => {

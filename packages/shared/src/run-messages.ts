@@ -49,6 +49,8 @@ export interface RunMessageMeta {
   pii?: PiiTurnStats;
   /** The tools were picked by keyword because the decision model couldn't be asked, and why (the `tool_pick` event). */
   toolPick?: string;
+  /** The reasoning effort the model was asked for (a task run's, from the task's priority; the `usage` event's `effort`). */
+  effort?: string;
 }
 
 /** The web app's `RenderMessage`, as far as a run writes it. */
@@ -140,6 +142,7 @@ export function applyRunEvent(messages: readonly RunMessage[], event: RunEvent, 
         ...(typeof event.cost_usd === "number" ? { costUsd: (m.costUsd ?? 0) + event.cost_usd } : event.cost_usd === null ? { unpricedCalls: (m.unpricedCalls ?? 0) + 1 } : {}),
         ...(str(event.model) ? { model: str(event.model) } : {}),
         ...(str(event.provider) ? { provider: str(event.provider) } : {}),
+        ...(str(event.effort) ? { effort: str(event.effort) } : {}),
       }));
     case "iter_summary": {
       const turns = [...(last.turns ?? [])];

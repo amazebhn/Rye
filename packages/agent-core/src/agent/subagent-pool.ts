@@ -9,7 +9,7 @@
  * findings. The pool belongs to its run: when the run ends, whatever is still going is stopped.
  */
 
-import type { SubagentUpdate } from "@rye/shared";
+import type { PromptPiiMark, SubagentUpdate } from "@rye/shared";
 import type { SubagentProgress } from "./subagent.js";
 import { subagentUpdate } from "./subagent.js";
 
@@ -19,13 +19,70 @@ export const SUBAGENT_TIME_LIMIT_MS = 4 * 60_000;
 /** The longest one `subagent_results_tool` call (or the end-of-turn check) waits. */
 export const MAX_WAIT_MS = 5 * 60_000;
 
+/** How long before a subagent's time runs out its unanswered approval is withdrawn, so it can still report. */
+export const APPROVAL_MARGIN_MS = 45_000;
+
+/** A question a subagent puts to the user (an MCP tool's approval), as the chat's approval card shows it. */
+export interface SubagentQuestion {
+  question: string;
+  options: string[];
+  tool?: string;
+  pii?: PromptPiiMark;
+  /** Checked again before the question is shown, after others queued ahead of it were answered. */
+  stillNeeded?: () => boolean;
+}
+
+/** How a subagent's question ended. */
+export type SubagentAnswer = { answer: string } | { skipped: true } | { timedOut: true } | { stopped: true };
+
+/** Asks the user, through the run's chat, and waits for the answer (see `SubagentPool.ask`). */
+export type SubagentAsk = (q: SubagentQuestion) => Promise<SubagentAnswer>;
+
 export type SubagentRunner = (
   task: string,
   onProgress: (p: SubagentProgress) => void,
   index: number,
   sessionId: string | undefined,
   signal: AbortSignal,
+  ask?: SubagentAsk,
 ) => Promise<string>;
+
+/** What the loop yields for a subagent's question: a live prompt, then its closing. Shaped like the loop's events. */
+export type SubagentPromptEvent =
+  | {
+      type: "prompt";
+      prompt_id: string;
+      prompt_type: "choice";
+      question: string;
+      options: string[];
+      live: true;
+      subagent: { id: string; task: string };
+      tool?: string;
+      pii?: PromptPiiMark;
+    }
+  | { type: "prompt_closed"; prompt_id: string; reason: string };
+
+interface Asking {
+  promptId: string;
+  entry: Entry;
+  q: SubagentQuestion;
+  shown: boolean;
+  settle: (a: SubagentAnswer) => void;
+}
+
+/** Every subagent question waiting in any run, by prompt id: what `POST /chat/approvals/:id` answers. */
+const asking = new Map<string, { sessionId: string | undefined; answer: (text: string) => void }>();
+
+/**
+ * Answers a subagent's question (`POST /chat/approvals/:id`). `unknown`: no such question is waiting (answered
+ * already, withdrawn, its run over, or another chat's).
+ */
+export function answerSubagentPrompt(promptId: string, sessionId: string | undefined, answer: string): "ok" | "unknown" {
+  const waiting = asking.get(promptId);
+  if (!waiting || (sessionId !== undefined && waiting.sessionId !== undefined && waiting.sessionId !== sessionId)) return "unknown";
+  waiting.answer(answer);
+  return "ok";
+}
 
 type Status = "queued" | "running" | "done" | "error";
 
@@ -39,6 +96,8 @@ interface Entry {
   delivered: boolean;
   calls: number;
   controller: AbortController;
+  /** When it started running (its time limit counts from here). */
+  startedAt?: number;
 }
 
 // Across every run, so a busy server doesn't flood the model provider.
@@ -77,6 +136,9 @@ export class SubagentPool {
   private queue: Entry[] = [];
   private running = 0;
   private updates: SubagentUpdate[] = [];
+  private prompts: SubagentPromptEvent[] = [];
+  /** Subagents' questions, oldest first; the first is the one on screen (the chat shows one question at a time). */
+  private questions: Asking[] = [];
   private waiters: Array<() => void> = [];
 
   constructor(
@@ -116,6 +178,80 @@ export class SubagentPool {
     const out = this.updates;
     this.updates = [];
     return out;
+  }
+
+  /** Subagents' questions shown or taken off screen since the last call, for the loop to yield. */
+  takePrompts(): SubagentPromptEvent[] {
+    const out = this.prompts;
+    this.prompts = [];
+    return out;
+  }
+
+  /**
+   * A subagent's question to the user. It goes to the chat as a live prompt (the run goes on: other subagents and
+   * the agent keep working, and only this subagent waits), one at a time in the order asked. It ends with the
+   * answer; `skipped` when an earlier answer settled it first (`stillNeeded`); `timedOut` when it is still
+   * unanswered `APPROVAL_MARGIN_MS` before the subagent's time runs out (withdrawn, so the subagent can still
+   * report what it found); `stopped` when the subagent or the run ends.
+   */
+  private ask(entry: Entry, q: SubagentQuestion): Promise<SubagentAnswer> {
+    if (entry.controller.signal.aborted) return Promise.resolve({ stopped: true });
+    return new Promise((resolve) => {
+      const limit = this.opts.timeLimitMs ?? SUBAGENT_TIME_LIMIT_MS;
+      const left = (entry.startedAt ?? Date.now()) + limit - APPROVAL_MARGIN_MS - Date.now();
+      const item: Asking = {
+        promptId: crypto.randomUUID(),
+        entry,
+        q,
+        shown: false,
+        settle: (a) => {
+          clearTimeout(timer);
+          entry.controller.signal.removeEventListener("abort", onAbort);
+          asking.delete(item.promptId);
+          const at = this.questions.indexOf(item);
+          if (at === -1) return;
+          this.questions.splice(at, 1);
+          if (item.shown) {
+            const reason = "answer" in a ? "answered" : "timedOut" in a ? "Withdrawn: not answered before the subagent's time ran out." : "The subagent stopped.";
+            this.prompts.push({ type: "prompt_closed", prompt_id: item.promptId, reason });
+          }
+          resolve(a);
+          this.showNext();
+          this.poke();
+        },
+      };
+      const timer = setTimeout(() => item.settle({ timedOut: true }), Math.max(left, 0));
+      const onAbort = () => item.settle({ stopped: true });
+      entry.controller.signal.addEventListener("abort", onAbort, { once: true });
+      asking.set(item.promptId, { sessionId: this.opts.sessionId, answer: (text) => item.settle({ answer: text }) });
+      this.questions.push(item);
+      this.showNext();
+    });
+  }
+
+  private showNext(): void {
+    while (this.questions.length > 0 && !this.questions[0].shown) {
+      const head = this.questions[0];
+      if (head.q.stillNeeded && !head.q.stillNeeded()) {
+        head.settle({ skipped: true });
+        continue;
+      }
+      head.shown = true;
+      const task = head.entry.task.replace(/\s+/g, " ").trim();
+      this.prompts.push({
+        type: "prompt",
+        prompt_id: head.promptId,
+        prompt_type: "choice",
+        question: head.q.question,
+        options: head.q.options,
+        live: true,
+        subagent: { id: head.entry.id, task: task.length > 200 ? `${task.slice(0, 200)}…` : task },
+        ...(head.q.tool ? { tool: head.q.tool } : {}),
+        ...(head.q.pii ? { pii: head.q.pii } : {}),
+      });
+      this.poke();
+      return;
+    }
   }
 
   /** Resolves at the next update or `poke()`. */
@@ -222,6 +358,7 @@ export class SubagentPool {
     try {
       if (signal.aborted) return;
       entry.status = "running";
+      entry.startedAt = Date.now();
       const limit = this.opts.timeLimitMs ?? SUBAGENT_TIME_LIMIT_MS;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const timedOut = new Promise<never>((_, reject) => {
@@ -232,7 +369,7 @@ export class SubagentPool {
       });
       try {
         const report = await Promise.race([
-          this.opts.run(entry.task, (p) => this.progress(entry, p), entry.index, this.opts.sessionId, signal),
+          this.opts.run(entry.task, (p) => this.progress(entry, p), entry.index, this.opts.sessionId, signal, (q) => this.ask(entry, q)),
           timedOut,
         ]);
         this.settle(entry, FAILED_REPORT.test(report) ? "error" : "done", report);

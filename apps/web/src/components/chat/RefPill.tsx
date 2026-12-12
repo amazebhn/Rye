@@ -1,5 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import React, { useEffect, useRef, useState } from "react";
 import { Kanban, MessageSquare, NotebookPen, type LucideIcon } from "lucide-react";
 import {
   findContextLinks,
@@ -11,12 +10,12 @@ import {
   type ContextLinkKind,
   type Task,
 } from "@rye/shared";
-import { AgentMentionText } from "../agents/AgentHoverCard";
 import { useTasksWhen, openRunChat } from "../../utils/tasksApi";
 import { notePagePath, openAppPath, taskPath } from "../../utils/routes";
 import { fetchNote } from "../../utils/notesApi";
 import { linkTargetOf } from "../../utils/contextLinks";
-import { useKeepInView } from "../../utils/keepInView";
+import { HoverCard } from "../shared/HoverCard";
+import { BiteText } from "./BiteMark";
 
 /*
  * Tasks, notes and other chats named inside a message, drawn as pills like an agent's @tag (the user asked for them
@@ -151,28 +150,10 @@ export function RefHoverCard({
   onHold?: (holding: boolean) => void;
   id?: string;
 }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
-  useLayoutEffect(() => {
-    const r = anchor.getBoundingClientRect();
-    const height = ref.current?.offsetHeight ?? 140;
-    const below = r.bottom + 6 + height <= window.innerHeight - 8;
-    setPos({ left: r.left, top: below ? r.bottom + 6 : Math.max(8, r.top - 6 - height) });
-  }, [anchor]);
-  useKeepInView(ref, pos !== null);
-  return createPortal(
-    <div
-      ref={ref}
-      id={id}
-      role="tooltip"
-      className="ref-card"
-      style={pos ? { left: pos.left, top: pos.top } : { visibility: "hidden", left: 0, top: 0 }}
-      onPointerEnter={() => onHold?.(true)}
-      onPointerLeave={() => onHold?.(false)}
-    >
+  return (
+    <HoverCard anchor={anchor} onHold={onHold} id={id}>
       <RefCardBody kind={kind} target={target} label={label} task={task} />
-    </div>,
-    document.body,
+    </HoverCard>
   );
 }
 
@@ -328,16 +309,17 @@ export function RefText({ text }: { text: string }) {
     }
   }
   for (const link of findContextLinks(text)) hits.push({ start: link.start, end: link.end, node: <RefPill kind={link.kind} target={link.target} label={link.label} /> });
-  if (hits.length === 0) return <AgentMentionText text={text} />;
+  // The text between pills: bites' values underlined (BiteText), the rest with agents' @tags.
+  if (hits.length === 0) return <BiteText text={text} />;
   hits.sort((a, b) => a.start - b.start);
   const out: React.ReactNode[] = [];
   let last = 0;
   hits.forEach((hit, i) => {
     if (hit.start < last) return;
-    if (hit.start > last) out.push(<AgentMentionText key={`t${i}`} text={text.slice(last, hit.start)} />);
+    if (hit.start > last) out.push(<BiteText key={`t${i}`} text={text.slice(last, hit.start)} />);
     out.push(<React.Fragment key={`r${i}`}>{hit.node}</React.Fragment>);
     last = hit.end;
   });
-  if (last < text.length) out.push(<AgentMentionText key="end" text={text.slice(last)} />);
+  if (last < text.length) out.push(<BiteText key="end" text={text.slice(last)} />);
   return <>{out}</>;
 }

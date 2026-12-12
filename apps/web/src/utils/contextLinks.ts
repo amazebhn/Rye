@@ -16,16 +16,34 @@ export interface LinkTarget {
   label: string;
   /** A second line in the list: the note's folder, "Chat". */
   detail: string;
+  /** A note's title (front matter or first heading) when it differs from its name: matched too, never shown. */
+  title?: string;
   at: number;
 }
 
-interface Targets {
+export interface Targets {
   notes: LinkTarget[];
   chats: LinkTarget[];
   loaded: boolean;
+  /**
+   * There are notes to point at: the vault exists or holds notes. Before the first load it is what the last load in
+   * this browser found (`VAULT_HINT`), so "/note" is offered (or not) from the first "/" without the menu changing
+   * when the list arrives.
+   */
+  vault: boolean;
 }
 
-let cache: Targets = { notes: [], chats: [], loaded: false };
+/** What the last load found about the vault, kept per browser; only a hint until the tree arrives. */
+const VAULT_HINT = "rye.notes-vault";
+function vaultHint(): boolean {
+  try {
+    return localStorage.getItem(VAULT_HINT) === "1";
+  } catch {
+    return false;
+  }
+}
+
+let cache: Targets = { notes: [], chats: [], loaded: false, vault: typeof localStorage === "undefined" ? false : vaultHint() };
 let fetchedAt = 0;
 let inFlight: Promise<void> | null = null;
 const listeners = new Set<() => void>();
@@ -45,15 +63,27 @@ function load(): Promise<void> {
       fetch("/chat/history?summary=1").then((r) => (r.ok ? (r.json() as Promise<ChatSummaryRow[] | { chats?: ChatSummaryRow[] }>) : [])).catch(() => []),
     ]);
     const chatRows = Array.isArray(chats) ? chats : chats.chats ?? [];
+    const notes = (tree?.notes ?? []).map((n: NoteSummary) => {
+      const folder = n.path.includes("/") ? n.path.slice(0, n.path.lastIndexOf("/")) : "";
+      const label = noteName(n.path);
+      return { kind: "note" as const, target: n.path, label, detail: folder || "Note", ...(n.title && n.title !== label ? { title: n.title } : {}), at: n.mtime };
+    });
+    // A tree that failed to load says nothing about the vault: the hint stands.
+    const vault = tree ? Boolean(tree.vault?.exists) || notes.length > 0 : cache.vault;
+    if (tree) {
+      try {
+        localStorage.setItem(VAULT_HINT, vault ? "1" : "0");
+      } catch {
+        // Private mode: the hint is only for this page.
+      }
+    }
     cache = {
-      notes: (tree?.notes ?? []).map((n: NoteSummary) => {
-        const folder = n.path.includes("/") ? n.path.slice(0, n.path.lastIndexOf("/")) : "";
-        return { kind: "note" as const, target: n.path, label: noteName(n.path), detail: folder || "Note", at: n.mtime };
-      }),
+      notes,
       chats: chatRows
         .filter((c) => c.id && formatContextLink("chat", c.id, c.title ?? "") !== null)
         .map((c) => ({ kind: "chat" as const, target: c.id, label: c.title?.trim() || "Untitled chat", detail: c.kind === "code" ? "Code session" : "Chat", at: c.updatedAt ?? 0 })),
       loaded: true,
+      vault,
     };
     fetchedAt = Date.now();
     for (const l of listeners) l();
@@ -86,14 +116,15 @@ export const linkTargetOf = (kind: ContextLinkKind, target: string): LinkTarget 
 /**
  * The notes and chats matching what follows "[[": every word of the query starts a word of the name (or, for a
  * note, of its path), newest first; with nothing typed, the newest. At most `limit`, notes and chats together,
- * each kind keeping at least a third of the rows when it has matches.
+ * each kind keeping at least a third of the rows when it has matches. `excludeChat`: the chat being written in, never
+ * offered (its own history is already there).
  */
-export function suggestLinkTargets(targets: Targets, query: string, limit = 8, exclude?: string): LinkTarget[] {
+export function suggestLinkTargets(targets: Targets, query: string, limit = 8, excludeChat?: string): LinkTarget[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   const matches = (t: LinkTarget) => {
-    if (t.target === exclude) return false;
+    if (excludeChat && t.kind === "chat" && t.target === excludeChat) return false;
     if (words.length === 0) return true;
-    const hay = `${t.label} ${t.kind === "note" ? t.target : ""}`.toLowerCase();
+    const hay = `${t.label} ${t.kind === "note" ? `${t.target} ${t.title ?? ""}` : ""}`.toLowerCase();
     const starts = hay.split(/[\s/._-]+/).filter(Boolean);
     return words.every((w) => starts.some((s) => s.startsWith(w)) || hay.includes(w));
   };
@@ -104,6 +135,12 @@ export function suggestLinkTargets(targets: Targets, query: string, limit = 8, e
   const fromNotes = Math.min(notes.length, Math.max(keep, limit - chats.length));
   const fromChats = Math.min(chats.length, limit - fromNotes);
   return [...notes.slice(0, fromNotes), ...chats.slice(0, fromChats)];
+}
+
+/** "/chat …" and "/note …": one kind only, matched the same way (newest first, by name, or for a note its path or title). */
+export function suggestLinkTargetsOf(targets: Targets, kind: ContextLinkKind, query: string, limit = 8, excludeChat?: string): LinkTarget[] {
+  const only = kind === "note" ? { ...targets, chats: [] } : { ...targets, notes: [] };
+  return suggestLinkTargets(only, query, limit, excludeChat);
 }
 
 /** The text "[[" turns into once a note or chat is chosen. */

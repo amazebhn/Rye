@@ -13,6 +13,8 @@ import type { RewindTurn } from "../agent/loop.js";
 export const StoredRewindSchema = z.object({
   chat_id: z.string().min(1).max(128),
   index: z.number().int().nonnegative(),
+  // The revision of the copy the edit or retry was made in: refused when the chat has moved on since (a CLI turn).
+  base_revision: z.number().int().nonnegative().optional(),
 });
 
 export const QuickRewindSchema = z.object({

@@ -32,7 +32,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { emptyPiiStats, type PiiDateMode, type PiiEmailForm, type PiiStrictness, type PiiToolPolicy, type PiiTurnStats, type PiiTypeKey } from "@rye/shared";
 import { detect, emailPieces, resolveSpans, type CompiledPattern, type DetectConfig, type Span } from "./detectors.js";
-import { StreamRestorer, restoreText, scanTokens, type TokenLookup, type TokenMatch } from "./tokens.js";
+import { StreamRestorer, looksLikeSql, restoreSqlText, restoreText, scanTokens, type TokenLookup, type TokenMatch } from "./tokens.js";
 import { worthMasking, type ChatVault, type ValueSource, type VaultEntry } from "./vault.js";
 
 /** Which built-in setting turns a token type on or off. Types not listed (custom patterns, "PII") are always on. */
@@ -290,6 +290,61 @@ export class PiiScope {
     return this.mapStrings(value, (s) => this.restore(s, count));
   }
 
+  /**
+   * A tool's arguments as the tool should get them: this chat's tokens swapped back for a tool that runs here
+   * (`local`), value by value, with a value put inside a quoted SQL string escaped for it; untouched for any
+   * other policy. Restoring restored arguments changes nothing, so this is safe to apply twice (the guard does it
+   * as the model's reply arrives, `executeTool` again before the tool runs).
+   */
+  argsForTool<T>(toolName: string, args: T, count = false): T {
+    if (this.config.toolPolicy(toolName) !== "local") return args;
+    const onInvented = count ? this.noteInvented : undefined;
+    return this.mapStrings(args, (s) => {
+      if (s.indexOf("_") === -1) return s;
+      return looksLikeSql(s) ? restoreSqlText(s, this.lookup, onInvented) : restoreText(s, this.lookup, onInvented);
+    });
+  }
+
+  /**
+   * Text that came from another chat (the investigation log holds every chat's calls as their models saw them),
+   * with that chat's tokens put into this chat's: each token is looked up in the vault of the chat it came from
+   * (`resolve`, which decrypts it there) and its value given this chat's token for it. No value is ever written
+   * into the text, only tokens. A token whose value can't be found (a deleted chat, a number no longer in its
+   * vault, a prefix two chats share) is left as written and added to `unknown`. `source`: the prefix of the chat
+   * the text came from, when known, so its tokens are translated even when they happen to look like this chat's.
+   */
+  translateForeign(
+    text: string,
+    resolve: (prefix: string, n: number) => VaultEntry | null,
+    opts: { source?: string | null; unknown?: Set<string> } = {},
+  ): string {
+    if (text.indexOf("_") === -1) return text;
+    const ours = this.vault.prefix;
+    const { matches } = scanTokens(text, true);
+    if (matches.length === 0) return text;
+    let out = "";
+    let at = 0;
+    for (const m of matches) {
+      // This chat's own tokens stay, unless the text is known to come from a chat whose prefix is the same.
+      if (m.prefix === ours && opts.source !== ours) continue;
+      const entry = resolve(m.prefix, m.n);
+      const written = text.slice(m.start, m.end);
+      if (!entry || entry.value === null || entry.type !== m.type) {
+        opts.unknown?.add(written);
+        continue;
+      }
+      const mine = this.vault.entryFor(entry.type, entry.value, entry.source === "reserved" ? "known" : entry.source, entry.matchable);
+      out += text.slice(at, m.start) + mine.token;
+      at = m.end;
+    }
+    return at === 0 ? text : out + text.slice(at);
+  }
+
+  /** Every string inside a JSON-like value, translated (`translateForeign`). */
+  translateForeignDeep<T>(value: T, resolve: (prefix: string, n: number) => VaultEntry | null, opts: { source?: string | null; unknown?: Set<string> } = {}): T {
+    return this.mapStrings(value, (s) => this.translateForeign(s, resolve, opts));
+  }
+
   /** Whether any string inside `value` holds one of this chat's tokens. */
   holdsTokens(value: unknown): boolean {
     let found = false;
@@ -495,7 +550,7 @@ export class PiiScope {
       this.restoreDeep(call.arguments, true);
       return call;
     }
-    const args = this.restoreDeep(call.arguments, true);
+    const args = this.argsForTool(call.name, call.arguments, true);
     return args === call.arguments ? call : { ...call, arguments: args };
   }
 
@@ -510,7 +565,7 @@ export class PiiScope {
         return { ...b, text };
       }
       if (b.type === "toolCall") {
-        const call = count ? this.restoreToolCall(b) : this.config.toolPolicy(b.name) === "local" ? { ...b, arguments: this.restoreDeep(b.arguments) } : b;
+        const call = count ? this.restoreToolCall(b) : this.config.toolPolicy(b.name) === "local" ? { ...b, arguments: this.argsForTool(b.name, b.arguments) } : b;
         if (call !== b) changed = true;
         return call;
       }

@@ -13,7 +13,8 @@ port = 7337
 # ---------------------------------------------------------------------------
 # LLM provider: "ollama" (local), "copilot" / "github" (GitHub Copilot API),
 # or a list to enable several, e.g. ["github", "ollama"]. Every listed
-# provider's models appear in the pickers; the first one fills blank tiers.
+# provider's models appear in the pickers; blank tiers prefer Copilot when it
+# is listed, else the first one (see [models]).
 # RYE_LLM_PROVIDER (comma-separated for a list, e.g. github,ollama)
 # ---------------------------------------------------------------------------
 llm_provider = "ollama"
@@ -116,7 +117,9 @@ model = ""
 #   low    → newest Claude Haiku, then GPT-4.x mini, then Gemini Flash
 #   medium → [copilot].model if set, else the newest Sonnet
 #   high   → newest Claude Opus (falls back to medium)
-# When Ollama is the first llm_provider, a blank tier uses [ollama].model.
+# Blank tiers use Copilot when it is listed in llm_provider (in any position),
+# else [ollama].model, and move to Copilot by themselves once it is added.
+# A tier with a model set here or in the app is never changed by Rye.
 # With harness = "claude", blank tiers are haiku / [claude].model / opus instead.
 # Each call starts Claude Code, so set low to a Copilot or Ollama model if the
 # small background tasks (labels, compaction) feel slow.

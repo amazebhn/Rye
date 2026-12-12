@@ -69,7 +69,24 @@ interface CachedToken {
   expiresAt: number; // unix seconds
 }
 
+/**
+ * The exchanged bearer lives only here, in this process's memory. It is never written to `process.env`:
+ * `COPILOT_GITHUB_TOKEN` there is the user's own GitHub token, which `copilotEnv()` (harness/env.ts) hands to
+ * the Copilot CLI of code sessions, and a short-lived bearer in its place broke them once it expired. Every
+ * model call is given the bearer as its `apiKey` (`apiKeyFor` in llm-provider.ts), so pi-ai never needs the
+ * variable (its Models API reads only the request's key; only its old `stream()`/`complete()` read the env).
+ */
 let cache: CachedToken | null = null;
+
+/** Tests only: replaces the token exchange (reading the OAuth token and asking GitHub), so nothing is contacted. */
+type TokenExchange = () => Promise<CachedToken>;
+let exchangeForTests: TokenExchange | null = null;
+
+/** Tests only: answer the exchange with `exchange` (null restores the real one). Drops the cached bearer. */
+export function setCopilotTokenExchangeForTests(exchange: TokenExchange | null): void {
+  exchangeForTests = exchange;
+  cache = null;
+}
 
 /**
  * Drop the cached bearer so the next getCopilotBearerToken() re-exchanges.
@@ -88,6 +105,11 @@ export async function getCopilotBearerToken(forceRefresh = false): Promise<strin
     return cache.bearer;
   }
   cache = null;
+
+  if (exchangeForTests) {
+    cache = await exchangeForTests();
+    return cache.bearer;
+  }
 
   const tried: string[] = [];
   let lastErr = "";

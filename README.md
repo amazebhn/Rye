@@ -104,6 +104,26 @@ This runs Turborepo across the monorepo:
 curl http://127.0.0.1:7337/health
 ```
 
+### 5. The `rye` command (optional)
+
+The CLI talks to the running server. There is no release yet: build it and link it from this checkout, which puts `rye` on your PATH through Bun's global bin folder (`~/.bun/bin`, which must be on PATH):
+
+```bash
+bun run --cwd apps/cli build
+cd apps/cli && bun link
+```
+
+Rebuild after pulling (or keep `just dev-cli` running, which watches). Then, for example:
+
+```bash
+rye chat                                   # interactive chat, saved in the web app's list; /help lists its commands
+rye chat --last                            # continue the latest chat (or --chat <id | title words>)
+rye task add "rotate the API key tomorrow 3pm #ops !high"
+rye task list --today
+rye note "Runbooks/Access"                 # opens in $VISUAL / $EDITOR / nvim / nano / vi
+rye chats search refunds
+```
+
 ---
 
 ## Configuration & Storage

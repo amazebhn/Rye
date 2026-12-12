@@ -2,8 +2,11 @@ import React, { useEffect, useRef } from "react";
 import type { CompanionKind } from "../../utils/companionPrefs";
 import { capybara } from "./capybaraModel";
 import { duck } from "./duckModel";
-import type { Animal, Pose, Treat } from "./toon";
-import { createRenderer, CSS_W, GROUND_Y, pixelSize, PX_PER_UNIT } from "./toonRenderer";
+import { smooth, type ActKind, type Animal, type HatKind, type Pose, type Treat, type Vec3 } from "./toon";
+import { HatSpring } from "./hatSway";
+import { useSeason, useSeasonalOn } from "../seasonal/prefs";
+import type { SeasonId } from "../seasonal/seasons";
+import { createRenderer, CSS_W, GROUND_Y, pixelSize, PX_PER_UNIT, screenPoint } from "./toonRenderer";
 
 /**
  * A small low-poly animal that lives on the top edge of the chat composer (or the foot of the window when there is
@@ -12,14 +15,23 @@ import { createRenderer, CSS_W, GROUND_Y, pixelSize, PX_PER_UNIT } from "./toonR
  * everything here is shared.
  *
  * What it does: mostly rests (stands and looks about, sits up, settles down, naps), facing along the edge, toward you,
- * or away to look up at the chat; watches the pointer for a while when it moves nearby; and between rests walks a
- * short way, at an amble, a walk or a hurry, looking about as it goes, often to one of the sprouts or worms that come
- * up out of the edge, to eat it. Every turn is stepped. It never takes a click (pointer-events: none). Hovering over
- * it is petting: it settles, shuts its eyes, leans its head to your hand and floats hearts from it (the duck quacks).
- * Paused while the tab is hidden; still (settled, facing you) under reduced motion.
+ * away to look up at the chat, or with its back to you, now and then glancing over the messages on screen or at a reply
+ * as it comes in, and
+ * doing some small thing (a yawn, a stretch, a shake, a head tilt; the duck preens and flaps); watches the pointer for
+ * a while when it moves nearby, and once in a while comes over to it; begs when a hand hovers just above it; and
+ * between rests walks a short way, at an amble, a walk or a hurry, three-quarters toward you or away, looking about as
+ * it goes, often to one of the sprouts or worms that come up out of the edge, to eat it. Every turn is stepped and goes
+ * the short way round; only a half turn picks a side (through facing you or its back). In season it wears a hat
+ * (hats.ts). It never takes a click
+ * (pointer-events: none). Hovering over it is petting: it settles, shuts its eyes, leans its head to your hand and
+ * floats hearts from it (the duck quacks). How busy it is drifts by itself with its mood (livelier and lazier spells,
+ * a brisk trot or a zoomie now and then). Paused while the tab is hidden; still (settled, facing you) under reduced
+ * motion.
  */
 
 const ANIMALS: Record<CompanionKind, Animal> = { capybara, duck };
+/** The hat for each season's decorations (hats.ts; the user: "worth trying pet hats"). */
+const HAT_FOR: Record<SeasonId, HatKind> = { christmas: "santa", halloween: "witch", newyear: "party" };
 
 const FPS = 30;
 /**
@@ -27,16 +39,86 @@ const FPS = 30;
  * feet nearer you then reach just over the line and the far ones stop just short of it.
  */
 const RAISE = 3;
-/** How near the pointer has to be, and how recently moved, for it to take an interest (CSS pixels, ms). */
-const WATCH_WITHIN = 280;
+/**
+ * Its interest in the pointer (CSS pixels, ms). A look starts when the pointer moves within `WATCH_WITHIN`, and lasts
+ * while it stays within `WATCH_LEAVE` and keeps moving now and then, and at least `LOOK_HOLD` (the user: "its look
+ * range could be further so its not snapping to look and look away").
+ */
+const WATCH_WITHIN = 500;
+const WATCH_LEAVE = 650;
 const WATCH_RECENT = 2500;
+const WATCH_STALE = 5000;
+const LOOK_HOLD = 1600;
+/** Coming over to the pointer: at most once in this long (ms), and the chances it does (the user: "doesn't always need to follow cursor"). */
+const FOLLOW_GAP: [number, number] = [30000, 60000];
+const FOLLOW_STANDING = 0.45;
+const FOLLOW_RESTING = 0.2;
+/** A hand this far above its top (CSS pixels), too high to pet, is begged from; one still this long is given up on (ms). */
+const BEG_ABOVE = 150;
+const BEG_STALE = 9000;
 /** How many treats can be out at once, and how long one is left before it goes again (ms). */
 const TREATS = 3;
 const TREAT_LASTS = 300000;
+/** The head's quickest turn, radians a second (it eases in and out as well: `Animal.headSpeed`). */
+const HEAD_MAX = 4;
+/** How long each small act lasts (ms), and how long before the same one again. */
+const ACT_LENGTH: Record<ActKind, [number, number]> = {
+  yawn: [2000, 2600],
+  stretch: [2300, 3000],
+  tilt: [1300, 2200],
+  shake: [650, 850],
+  hop: [380, 420],
+  preen: [2600, 4200],
+  flap: [800, 1100],
+};
+const ACT_AGAIN = 45000;
+/** Acts that need it standing on its feet. */
+const AFOOT_ACTS = new Set<ActKind>(["stretch", "shake", "hop", "flap"]);
 
-/** Where it can walk: the top edge of the main composer, else the foot of the content area. */
+/**
+ * How busy it is just now, from its mood (-1 lazy … 1 lively), which drifts by itself over minutes: there is no
+ * setting (the user: "I don't need pace setting it can be dynamic"). In a livelier spell it walks a little quicker,
+ * rests less, does small things more often, turns its head quicker and comes over to the pointer more; in a lazier
+ * one, the other way.
+ */
+interface Tempo {
+  /** Times its walking pace. */
+  pace: number;
+  /** Times how long it rests. */
+  rest: number;
+  /** Times how quickly its head turns. */
+  head: number;
+  /** Times the gaps between its small acts. */
+  acts: number;
+  /** Times its chance of coming over to the pointer. */
+  follow: number;
+  /** Its chance of getting up off the ground to beg. */
+  beg: number;
+}
+const tempoFor = (mood: number): Tempo => ({
+  pace: 1 + 0.15 * mood,
+  rest: 1 - 0.3 * mood,
+  head: 1 + 0.25 * mood,
+  acts: 1 - 0.35 * mood,
+  follow: 1 + 0.4 * mood,
+  beg: 0.55 + 0.2 * mood,
+});
+/** A mood lasts a few minutes before it drifts toward another (ms); it eases there over about this long (s). */
+const MOOD_SPELL: [number, number] = [90000, 240000];
+const MOOD_EASE = 40;
+/** A burst of speed (a zoomie): its pace, and at most one in this long (ms). */
+const ZOOM_PACE: [number, number] = [1.75, 2.05];
+const ZOOM_GAP = 180000;
+
+/**
+ * Where it can walk: the top edge of the main composer, else the foot of the content area. Never a floating
+ * composer (Quick chat, ⌘K's Tab compose, which is the dock's size and so would win on width) or a message's
+ * edit box: it stays on the chat's own composer while those are open.
+ */
 function findPerch(): { y: number; left: number; right: number } {
-  const boxes = [...document.querySelectorAll<HTMLElement>(".input-box")].filter((el) => !el.closest(".quick-chat") && el.getClientRects().length > 0);
+  const boxes = [...document.querySelectorAll<HTMLElement>(".input-box")].filter(
+    (el) => !el.closest(".quick-chat, .chat-search-overlay, .user-edit") && el.getClientRects().length > 0,
+  );
   const box = boxes.sort((a, b) => b.getBoundingClientRect().width - a.getBoundingClientRect().width)[0];
   if (box) {
     const r = box.getBoundingClientRect();
@@ -49,15 +131,51 @@ function findPerch(): { y: number; left: number; right: number } {
 
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+/** Development only: how far a bent hat's top is drawn from where it sits as built, in drawn pixels (right, up). */
+function topOffset([bent, rest]: [Vec3, Vec3]): [number, number] {
+  const dpr = window.devicePixelRatio || 1;
+  const drawn = pixelSize(dpr) / dpr;
+  const a = screenPoint(bent);
+  const b = screenPoint(rest);
+  return [+((a[0] - b[0]) / drawn).toFixed(2), +((b[1] - a[1]) / drawn).toFixed(2)];
+}
 const approach = (from: number, to: number, step: number) => (Math.abs(to - from) <= step ? to : from + Math.sign(to - from) * step);
 /** Moves `from` toward `to`, quickly at first and gently at the end. */
 const ease = (from: number, to: number, rate: number, dt: number) => from + (to - from) * (1 - Math.exp(-rate * dt));
+/**
+ * One step of a critically damped spring (`w` radians a second, speed capped at `max`): it eases out of where it was
+ * and into where it is going, so a head never snaps from one look to the next.
+ */
+function spring(pos: number, vel: number, target: number, w: number, max: number, dt: number): [number, number] {
+  const n = Math.max(1, Math.ceil((w * dt) / 0.25));
+  const h = dt / n;
+  for (let i = 0; i < n; i++) {
+    vel = clamp(vel + (w * w * (target - pos) - 2 * w * vel) * h, -max, max);
+    pos += vel * h;
+  }
+  return [pos, vel];
+}
 
 /**
  * Facing, as a yaw: `toward` radians round from side-on toward the camera (or, negative, away from it), looking right
- * or left. Left and right are joined by way of the camera, so turning round shows its face, never its back.
+ * or left. Only where it ends up: which way round it turns to get there is `turnWay`'s choice, in `Companion`.
  */
 const facing = (right: boolean, toward: number) => (right ? -toward : -(Math.PI - toward));
+/** An angle brought into -π…π. */
+const wrap = (a: number) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
+/**
+ * Every turn goes the short way round (the user: facing the chat, it "would turn 270d instead of just turning 90d").
+ * Only a turn within this much (radians, about 20°) of a half turn, where both ways are about as long, picks a side:
+ * through facing you or through its back.
+ */
+const HALF_TURN_BAND = 0.35;
+/** The most a turn may sweep in one direction without a stop (radians, about 200°): checked in development. */
+const MAX_SWEEP = Math.PI + HALF_TURN_BAND;
+/** Walking three-quarters away: this much further round than its usual walk, the other side of side-on. */
+const AWAY_WALK = 0.14;
+/** Resting with its back turned: this much further round than when it looks up at the chat. */
+const BACK_REST = 0.15;
 
 /** A treat on the edge, by its distance along the perch. */
 interface TreatItem {
@@ -68,17 +186,47 @@ interface TreatItem {
 
 /** How it rests: on its feet, sitting up on its haunches, or settled down on the ground. */
 type Posture = "stand" | "sit" | "loaf";
-/** Which way it faces while it rests: along the edge, toward you, or away, looking up at the chat. */
-type View = "side" | "you" | "chat";
+/**
+ * Which way it faces while it rests: along the edge, toward you, three-quarters away looking up at the chat, or with
+ * its back turned, looking about at whatever is off in the scene.
+ */
+type View = "side" | "you" | "chat" | "back";
+
+/** A walk over to the pointer: given up when this time comes, or when the pointer has gone this much further off than `gap`. */
+interface Follow {
+  giveUpAt: number;
+  gap: number;
+}
 
 type Mode =
-  /** Walking to `target` (or to `treat`, to eat it), `pace` times its usual speed. */
-  | { kind: "walk"; target: number; pace: number; treat: TreatItem | null }
+  /**
+   * Walking to `target` (or to `treat`, to eat it), `pace` times its usual speed. `follow`: walking over to the
+   * pointer, which it keeps heading for (its middle under it) while the pointer stays about. `zoom`: a dash, with
+   * this many dashes back still to go. `away`: it walks three-quarters away from you, its back partly turned.
+   */
+  | { kind: "walk"; target: number; pace: number; treat: TreatItem | null; follow?: Follow | null; zoom?: number; away?: boolean }
   | { kind: "idle"; until: number; posture: Posture; prop: boolean; view: View }
-  | { kind: "nap"; until: number; zAt: number }
-  | { kind: "eat"; treat: TreatItem; biteAt: number; bites: number }
-  /** Petted, in the posture it was found in (on its feet, it settles down). */
-  | { kind: "pet"; posture: Posture };
+  /** Asleep: it yawns as it settles (`drowsy`), sleeps, then wakes slowly, eyes half open (`waking`). */
+  | { kind: "nap"; until: number; zAt: number; stage: "drowsy" | "asleep" | "waking"; stageUntil: number; away: boolean }
+  | { kind: "eat"; treat: TreatItem; biteAt: number; bites: number; away: boolean }
+  /**
+   * Petted, in the posture it was found in (on its feet, it settles down). `rise`: found down with its back to you,
+   * it gets up, steps round to face you, and goes down again.
+   */
+  | { kind: "pet"; posture: Posture; rise: boolean }
+  /**
+   * Begging a hand that hovers above it, too high to pet: standing (the capybara may sit up), it looks up at the hand,
+   * then at you, and back; hops, nods, or quacks. `awayAt`: when the hand left. `rise` as for petting.
+   */
+  | { kind: "beg"; posture: "stand" | "sit"; atYou: boolean; switchAt: number; awayAt: number | null; until: number; rise: boolean };
+
+/** A message on screen it can look at. */
+interface ChatRow {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
 
 /** Pixel art as an SVG: one path per colour, `px` CSS pixels to each of its pixels (the animal's own pixel size). */
 function pixelSvg(rows: string[], colors: Record<string, string>, px: number): string {
@@ -102,11 +250,25 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
   const layerRef = useRef<HTMLDivElement>(null);
   const groundRef = useRef<HTMLDivElement>(null);
   const floatsRef = useRef<HTMLDivElement>(null);
+  // A seasonal hat while the season's decorations are on (Settings → Advanced → Seasonal decorations): read
+  // through a ref, so a hat coming or going never starts the animal over.
+  const season = useSeason();
+  const seasonalOn = useSeasonalOn();
+  const hat = seasonalOn && season ? HAT_FOR[season.id] : null;
+  const hatRef = useRef<HatKind | null>(hat);
+  useEffect(() => {
+    hatRef.current = hat;
+  }, [hat]);
 
   useEffect(() => {
     const layer = layerRef.current;
     if (!layer) return;
     const animal = ANIMALS[kind];
+    /** Its mood, -1 lazy … 1 lively, easing toward one that changes every few minutes, mostly near the middle. */
+    let mood = rand(-0.4, 0.3);
+    let moodTo = mood;
+    let moodAt = performance.now() + rand(MOOD_SPELL[0], MOOD_SPELL[1]);
+    const tempo = () => tempoFor(mood);
     // A canvas of its own per mount: cleanup loses the WebGL context, and a canvas whose context was lost hands back
     // that same dead context (React's development double mount hit exactly that). It goes over the treats and under
     // the hearts.
@@ -129,6 +291,8 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
     /** How far ahead of its middle its mouth is on screen when it eats. */
     const mouthPx = animal.mouth * PX_PER_UNIT * Math.cos(animal.walkYaw * 0.6);
     const treatSize = { w: Math.max(...animal.treat.frames[0].map((r) => r.length)) * px, h: animal.treat.frames[0].length * px };
+    /** Its usual walking speed, CSS pixels a second, near enough. */
+    const speed = stridePx * animal.cadence * Math.cos(animal.walkYaw);
 
     const perch = findPerch();
     // It starts on its perch, somewhere in the right half, already settled: it doesn't need to walk the moment the
@@ -139,7 +303,8 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
     let placedOn = { left: perch.left, right: perch.right };
     // It starts settled down or (an animal that can, the capybara) sitting up on its haunches, with the same odds as any
     // rest (the user: "capy can start sitting too, not just settled").
-    const startUp = !still && Math.random() < animal.sitChance / Math.max(0.01, animal.sitChance + animal.settleChance);
+    const sitShare = animal.sitChance / Math.max(0.01, animal.sitChance + animal.settleChance);
+    const startUp = !still && Math.random() < sitShare;
     const pose: Pose = {
       yaw: facing(true, animal.frontYaw),
       phase: 0,
@@ -157,7 +322,18 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
       call: 0,
       prop: 0,
       time: 0,
+      yawn: 0,
+      stretch: 0,
+      tilt: 0,
+      shake: 0,
+      hop: 0,
+      preen: 0,
+      flap: 0,
+      hat: hatRef.current,
     };
+    const hatSpring = new HatSpring(animal.hatFeel);
+    /** Development only (`__ryeCompanion.hat`): a hat to wear whatever the season (null: none), or undefined to follow it. */
+    let forceHat: HatKind | null | undefined;
     let mode: Mode = still
       ? { kind: "idle", until: Infinity, posture: "loaf", prop: false, view: "you" }
       : { kind: "idle", until: performance.now() + rand(8000, 20000), posture: startUp ? "sit" : "loaf", prop: false, view: "you" };
@@ -170,18 +346,76 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
     let heartAt = 0;
     let callAt = 0;
     let callUntil = 0;
+    /** The head's turn and nod speeds (it is a spring: see `spring`). */
+    let headYawVel = 0;
+    let headPitchVel = 0;
     /** Where it is looking when nothing has its attention: a glance, held for a while. */
     let glance = { yaw: 0, pitch: 0, until: 0 };
-    /** Its interest in the pointer: it watches for a while, then has had enough for a while. */
-    let watch = { since: 0, span: rand(2500, 6000), boredUntil: 0 };
+    /** Its interest in the pointer: a look held at least a moment, then, after a while, enough for a while. */
+    let look = { on: false, since: 0, holdUntil: 0, span: 0, boredUntil: 0 };
+    /** The pointer where it may be seen and may pet (see `resolvePointer`), or null. */
     let pointer: { x: number; y: number } | null = null;
+    /** The pointer as it last moved, before that check; whether it moved since, and when it was last checked. */
+    let raw: { x: number; y: number; time: number } | null = null;
+    let rawMoved = false;
+    let rawCheckedAt = -1e9;
+    /** Where the pointer was last seen, to finish a look at after it has gone. */
+    let lastPointer = { x: 0, y: 0 };
     let pointerAt = -1e9;
+    /** Whether the page shows the open hand (the pointer is on it). */
+    let grabbing = false;
+    /** Whether it has decided, this time it is watching the pointer, to come over to it or not; and not before when. */
+    let decided = false;
+    let followAfter = 0;
+    /** Since when a hand has hovered above it; whether it has decided, this time, to get up and beg; not before when. */
+    let aboveSince = 0;
+    let begDecided = false;
+    let begAfter = 0;
     /** How fast the pointer is moving, CSS pixels a second, smoothed: stroking. */
     let stroke = 0;
     /** The sprouts or worms out on the edge, and the one that has just come up and caught its eye. */
     let treats: TreatItem[] = [];
     let treatAt = now + rand(12000, 25000);
     let spotted: { treat: TreatItem; from: number; until: number } | null = null;
+    /** The small thing it is doing, if any, the one it will do once it can, and when it may do another. */
+    let act: { kind: ActKind; start: number; end: number; side: number } | null = null;
+    let queuedAct: ActKind | null = null;
+    let lastActKind: ActKind | null = null;
+    const lastAct: Partial<Record<ActKind, number>> = {};
+    let actAt = now + rand(9000, 20000);
+    /** The messages on screen (read every so often, never every frame), and the last one, to notice a new reply. */
+    let rows: ChatRow[] = [];
+    let rowsAt = 0;
+    let lastRow: { el: Element; h: number } | null = null;
+    let newsAt = 0;
+    let newsAfter = 0;
+    /** A look over the chat: points held in turn (along a line, or from one message to another). */
+    let gaze: { points: Array<{ x: number; y: number; ms: number }>; i: number; nextAt: number } | null = null;
+    /** No zoomie before when; and until when its next walk is brisk (just after it wakes). */
+    let zoomAfter = now + rand(30000, 90000);
+    let perkyUntil = 0;
+    /** Which way round it is coming for a half turn: toward `to`, turning this way (+1 or -1), through its back or not. */
+    let via: { to: number; dir: number; back: boolean } | null = null;
+    /** How far it has turned one way since it last stood still or turned the other way (radians), for the check. */
+    let sweep = 0;
+    /** Development only (`__ryeCompanion.walk`, below): which way round the next wide turn goes, instead of chance. */
+    let forceVia: boolean | null = null;
+    /** Counts, for checking it in a browser (development only, below). */
+    const stats = {
+      decisions: { standing: [0, 0], resting: [0, 0] },
+      arrivals: [] as number[],
+      begs: 0,
+      acts: {} as Record<string, number>,
+      chatLooks: 0,
+      news: 0,
+      zooms: 0,
+      /** Half turns, by the side they came round; and the widest sweep one way (radians) and how many went past `MAX_SWEEP`. */
+      turns: { back: 0, you: 0 },
+      maxSweep: 0,
+      overSweeps: 0,
+      walks: { away: 0, toward: 0 },
+      views: {} as Record<string, number>,
+    };
 
     // Whole device pixels, so the picture's own pixels stay sharp.
     const snap = (v: number) => Math.round(v * dpr) / dpr;
@@ -207,18 +441,59 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
       const head = headAt();
       float(className, `<span>${word}</span>`, head.x + Math.sign(Math.cos(pose.yaw)) * 10 - 8, head.y - 16);
     };
+    const quack = () => {
+      if (!animal.call) return;
+      say(animal.call);
+      callUntil = now + 320;
+    };
 
     /**
-     * The head turn and nod that look at a point on screen, taken as `depth` pixels nearer you than it is. Its head
-     * only turns so far; `past` is how much further it would have to.
+     * The head turn and nod that look at a point on screen, taken as `depth` pixels nearer you than it is (negative:
+     * into the screen, as the chat is). Its head only turns so far; `past` is how much further it would have to.
      */
     const aimAt = (px: number, py: number, depth: number) => {
       const head = headAt();
       const dx = px - head.x;
-      const wanted = -Math.atan2(depth, dx) - pose.yaw;
+      const wanted = wrap(-Math.atan2(depth, dx) - pose.yaw);
       const reach = animal.headRange * 1.25;
       const yaw = clamp(wanted, -reach, reach);
       return { yaw, pitch: clamp(Math.atan2(head.y - py, Math.hypot(dx, depth)), -0.4, 0.5), past: Math.abs(wanted - yaw) };
+    };
+    /**
+     * A head turn of `a` radians round toward you (negative: away from you, into the scene), whichever way it faces:
+     * the same turn of the head is toward you facing right and away facing left.
+     */
+    const towardYou = (a: number) => (Math.cos(pose.yaw) >= 0 ? -a : a);
+    /** Down (sitting up or settled) with its back to you. */
+    const downAway = () => (pose.sit > 0.05 || pose.haunch > 0.05) && Math.sin(pose.yaw) > 0.2;
+
+    /**
+     * Where it turns to, as a yaw it can step to from where it is: always the short way round (the user: facing the
+     * chat, it "would turn 270d instead of just turning 90d"), which shows its back whenever that is the short way.
+     * Only a half turn (within `HALF_TURN_BAND` of 180°), where both ways are about as long, picks a side, once:
+     * mostly through its back when its back is already turned or it is turning to face away, about a third of the time
+     * otherwise (the user: "pets can turn around away from screen"). It keeps to that side until it gets there.
+     */
+    const turnWay = (canon: number) => {
+      const d = wrap(canon - pose.yaw);
+      if (via && Math.abs(wrap(via.to - canon)) > 0.3) via = null;
+      if (!via && Math.abs(d) < Math.PI - HALF_TURN_BAND) return pose.yaw + d;
+      if (!via) {
+        const alt = d - Math.sign(d) * 2 * Math.PI;
+        // The way whose middle faces further from you is the way through its back.
+        const dIsBack = Math.sin(pose.yaw + d / 2) > Math.sin(pose.yaw + alt / 2);
+        const back = forceVia ?? Math.random() < (Math.sin(pose.yaw) > 0.15 ? 0.8 : Math.sin(canon) > 0.15 ? 0.65 : 0.35);
+        forceVia = null;
+        via = { to: canon, dir: Math.sign(back === dIsBack ? d : alt) || 1, back };
+        stats.turns[back ? "back" : "you"] += 1;
+      }
+      const along = Math.sign(d) === via.dir ? d : d - Math.sign(d) * 2 * Math.PI;
+      // There (or, should it ever be, further than a half turn and a bit that way): the short way, and the side is done.
+      if (Math.abs(d) < 0.05 || Math.abs(along) > MAX_SWEEP) {
+        via = null;
+        return pose.yaw + d;
+      }
+      return pose.yaw + along;
     };
 
     const removeTreat = (treat: TreatItem, eaten: boolean) => {
@@ -232,54 +507,249 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
       }
     };
 
+    /** A hand hovering just above it: too high to pet, near enough to beg from. */
+    const handAbove = () => {
+      if (!pointer || now - pointerAt > BEG_STALE) return false;
+      const top = y - height;
+      return Math.abs(pointer.x - x) < halfWidth * 1.3 && pointer.y <= top && pointer.y > top - BEG_ABOVE;
+    };
+
     // It rests more than it walks (the user: "they can rest more than they need to walk"): walks are short and to
-    // somewhere, rests are long, and nothing cuts a rest short but your hand. Left alone it spends about three
-    // quarters of its time standing about, sitting, settled or asleep (measured; keep it over two thirds).
+    // somewhere, rests are long, and nothing cuts a rest short but your hand. Left alone it spends about four fifths
+    // of its time standing about, sitting, settled or asleep (measured; keep it over two thirds).
     /**
-     * Sets off somewhere: more often than not to a treat, if any are out (the nearest, at its own pace: they are in
-     * no hurry, and a treat may wait a good while); else mostly a short way, sometimes further, at an amble, a walk
-     * or a hurry.
+     * Sets off somewhere: more often than not to a treat, if any are out (the nearest, at its own pace: it doesn't
+     * drop a rest for one, but one that has only just come up is worth a brisk trot when it does set off); now and
+     * then, more in a lively spell, a zoomie (a dash a good way along and back); else mostly a short way, sometimes
+     * further, mostly unhurried, sometimes brisk (more so in a lively spell, and just after it wakes).
      */
     const roam = (p: { left: number; right: number }) => {
+      const lively = Math.max(0, mood);
+      // About a third of its walks go three-quarters away from you, back partly turned, rather than always toward you;
+      // more often when its back is turned already.
+      const away = Math.random() < (Math.sin(pose.yaw) > 0.2 ? 0.55 : 0.3);
+      stats.walks[away ? "away" : "toward"] += 1;
       if (treats.length && Math.random() < 0.6) {
         const nearest = [...treats].sort((a, b) => Math.abs(p.left + a.offset - x) - Math.abs(p.left + b.offset - x))[0];
-        mode = { kind: "walk", target: x, pace: rand(1, 1.3), treat: nearest };
+        const fresh = now - nearest.born < 60000;
+        mode = { kind: "walk", target: x, pace: fresh ? rand(1.3, 1.55) : rand(1, 1.3), treat: nearest, away };
         return;
       }
-      const far = Math.random() < 0.2;
       const roomRight = p.right - x;
       const roomLeft = x - p.left;
       let dir = Math.random() < roomRight / Math.max(1, roomRight + roomLeft) ? 1 : -1;
       if ((dir > 0 ? roomRight : roomLeft) < 50) dir = -dir;
-      const r = Math.random();
+      if (now > zoomAfter && p.right - p.left > 300 && Math.random() < 0.05 + 0.12 * lively) {
+        zoomAfter = now + ZOOM_GAP;
+        perkyUntil = 0;
+        dir = roomRight > roomLeft ? 1 : -1;
+        mode = { kind: "walk", target: clamp(x + dir * rand(160, 260), p.left, p.right), pace: rand(ZOOM_PACE[0], ZOOM_PACE[1]), treat: null, zoom: Math.random() < 0.6 ? 1 : 0, away };
+        stats.zooms += 1;
+        return;
+      }
+      const far = Math.random() < 0.2;
+      const brisk = now < perkyUntil || Math.random() < 0.12 + 0.18 * lively;
+      const amble = !brisk && Math.random() < 0.45 + 0.25 * Math.max(0, -mood);
+      perkyUntil = 0;
       mode = {
         kind: "walk",
         target: clamp(x + dir * (far ? rand(110, 220) : rand(30, 90)), p.left, p.right),
-        pace: r < 0.4 ? rand(0.68, 0.85) : r < 0.85 ? rand(0.95, 1.1) : rand(1.3, 1.5),
+        pace: brisk ? rand(1.3, 1.55) : amble ? rand(0.68, 0.85) : rand(0.95, 1.1),
         treat: null,
+        away,
       };
     };
-    /** Which way a rest faces: mostly along the edge, sometimes toward you, sometimes away to look up at the chat. */
+    /**
+     * Which way a rest faces: along the edge, toward you, away looking up at the chat, or with its back turned. Its
+     * back is turned in four rests of ten (the user: it looked awkward always facing you).
+     */
     const view = (): View => {
       const r = Math.random();
-      return r < 0.25 ? "chat" : r < 0.55 ? "you" : "side";
+      const v: View = r < 0.22 ? "chat" : r < 0.4 ? "back" : r < 0.62 ? "you" : "side";
+      stats.views[v] = (stats.views[v] ?? 0) + 1;
+      return v;
     };
-    /** Sits up or settles down where it is for a good while, sometimes with its prop. */
+    /**
+     * Sits up or settles down where it is for a good while, sometimes with its prop. Not down on the ground while a
+     * hand hovers above it (the user: "shouldn't lay down if the cursor is too high for pets"): it sits up, if it
+     * can, or stays on its feet.
+     */
     const settle = () => {
-      const up = Math.random() < animal.sitChance / Math.max(0.01, animal.sitChance + animal.settleChance);
-      mode = { kind: "idle", until: now + (up ? rand(13000, 30000) : rand(15000, 34000)), posture: up ? "sit" : "loaf", prop: Math.random() < animal.propChance, view: view() };
+      const above = handAbove();
+      const up = above ? animal.sitChance > 0 : Math.random() < sitShare;
+      const long = tempo().rest;
+      if (above && !up) mode = { kind: "idle", until: now + rand(6000, 14000) * long, posture: "stand", prop: false, view: "you" };
+      else mode = { kind: "idle", until: now + (up ? rand(13000, 30000) : rand(15000, 34000)) * long, posture: up ? "sit" : "loaf", prop: Math.random() < animal.propChance, view: view() };
     };
     /** Stops for a while: asleep, settled down, sitting up, or standing and looking about. */
     const rest = () => {
       const r = Math.random();
-      if (r < animal.napChance) mode = { kind: "nap", until: now + rand(25000, 55000), zAt: now + 2600 };
-      else if (r < animal.napChance + animal.settleChance + animal.sitChance) settle();
-      else mode = { kind: "idle", until: now + rand(6000, 14000), posture: "stand", prop: false, view: view() };
+      const long = tempo().rest;
+      if (r < animal.napChance && !handAbove()) {
+        // A nap is long (the user: "sleeping could be longer"), with a yawn as it settles.
+        // Now and then it curls up with its back to you.
+        mode = { kind: "nap", until: now + rand(60000, 150000) * long, zAt: 0, stage: "drowsy", stageUntil: now + 2800, away: Math.random() < 0.3 };
+        startAct("yawn");
+      } else if (r < animal.napChance + animal.settleChance + animal.sitChance) settle();
+      else mode = { kind: "idle", until: now + rand(6000, 14000) * long, posture: "stand", prop: false, view: view() };
+    };
+    const beg = (posture: "stand" | "sit") => {
+      mode = { kind: "beg", posture, atYou: false, switchAt: now + rand(900, 1500), awayAt: null, until: now + rand(9000, 18000), rise: downAway() };
+      stats.begs += 1;
+      look.on = false;
+      gaze = null;
+    };
+    /** Comes over to the pointer, which it then follows while it stays about; now and then it gives up on the way. */
+    const follow = (target: number, pace: number) => {
+      const gap = Math.abs(target - x);
+      const bored = Math.random() < 0.3;
+      const giveUpAt = bored ? now + (gap / (speed * pace * tempo().pace)) * rand(300, 700) : Infinity;
+      mode = { kind: "walk", target, pace, treat: null, follow: { giveUpAt, gap } };
+    };
+
+    const startAct = (k: ActKind) => {
+      const [a, b] = ACT_LENGTH[k];
+      act = { kind: k, start: now, end: now + rand(a, b), side: Math.random() < 0.5 ? -1 : 1 };
+      lastAct[k] = now;
+      lastActKind = k;
+      stats.acts[k] = (stats.acts[k] ?? 0) + 1;
+    };
+    /** One of its small acts, at random among those that fit how it is (none twice running, none too often). */
+    const pickAct = (afoot: boolean, watching: boolean): ActKind | null => {
+      const options = (Object.entries(animal.acts) as Array<[ActKind, number]>).filter(
+        ([k]) =>
+          k !== lastActKind &&
+          now - (lastAct[k] ?? -1e9) > ACT_AGAIN * tempo().acts &&
+          (!AFOOT_ACTS.has(k) || afoot) &&
+          (!watching || k === "tilt"),
+      );
+      let r = Math.random() * options.reduce((s, [, w]) => s + w, 0);
+      for (const [k, w] of options) {
+        r -= w;
+        if (r <= 0) return k;
+      }
+      return null;
+    };
+
+    /**
+     * The messages on screen, read at most every 1.2 s: what it looks at when it looks around the chat. A last
+     * message that is new or has grown since (a reply coming in) is news, and draws a look.
+     */
+    const readChat = () => {
+      rowsAt = now;
+      const list = document.querySelector<HTMLElement>(".message-list");
+      if (!list) {
+        rows = [];
+        lastRow = null;
+        return;
+      }
+      const lr = list.getBoundingClientRect();
+      const els = list.querySelectorAll<HTMLElement>(".message-row");
+      const out: ChatRow[] = [];
+      for (let i = Math.max(0, els.length - 14); i < els.length; i++) {
+        const body = els[i].querySelector<HTMLElement>(".md-body, .user-bubble") ?? els[i];
+        const r = body.getBoundingClientRect();
+        const top = Math.max(r.top, lr.top);
+        const bottom = Math.min(r.bottom, lr.bottom, y - height - 20);
+        if (bottom - top < 6 || r.width < 20) continue;
+        out.push({ left: r.left, right: Math.min(r.right, r.left + 640), top, bottom });
+      }
+      rows = out;
+      const last = els[els.length - 1];
+      if (!last) {
+        lastRow = null;
+        return;
+      }
+      const h = last.getBoundingClientRect().height;
+      if (lastRow && (last !== lastRow.el || h > lastRow.h + 12) && now > newsAfter) {
+        newsAt = now;
+        newsAfter = now + rand(9000, 16000);
+        stats.news += 1;
+      }
+      lastRow = { el: last, h };
+    };
+    /** Plans a look over the chat: along a line of one message (the newest, for news), or from one message to another. */
+    const planGaze = (news: boolean) => {
+      if (!rows.length) return false;
+      const points: Array<{ x: number; y: number; ms: number }> = [];
+      if (news || Math.random() < 0.6) {
+        const row = news ? rows[rows.length - 1] : rows[Math.floor(Math.random() * rows.length)];
+        const ly = news ? row.bottom - 10 : rand(row.top + 8, Math.max(row.top + 9, row.bottom - 8));
+        const n = 3 + Math.floor(Math.random() * 3);
+        for (let i = 0; i < n; i++) points.push({ x: row.left + ((row.right - row.left) * (i + 0.5)) / n, y: ly, ms: rand(450, 800) });
+      } else {
+        for (let i = 0, n = 2 + Math.floor(Math.random() * 2); i < n; i++) {
+          const row = rows[Math.floor(Math.random() * rows.length)];
+          points.push({ x: rand(row.left, (row.left + row.right) / 2), y: (row.top + row.bottom) / 2, ms: rand(1000, 1900) });
+        }
+      }
+      gaze = { points, i: 0, nextAt: now + points[0].ms };
+      stats.chatLooks += 1;
+      return true;
+    };
+
+    /**
+     * Whether the point is on the page the animal stands on with nothing floating over it. Judged by what the browser
+     * hits there (the companion's layer never takes the pointer, so that is whatever is under it): it must be inside
+     * the area holding its perch (`.main`), and neither inside anything fixed in place within it nor inside a dialog,
+     * menu, list box, tooltip or popover. That is what every floating thing in Rye is (the Quick chat card, the
+     * floating Artifacts panel, dialogs, menus and hover cards are fixed or portalled out of `.main`; the composer's
+     * own popovers carry a role), so a new panel is covered without being named here. A docked panel beside the chat
+     * is simply somewhere the animal isn't.
+     */
+    const openAt = (px: number, py: number): boolean => {
+      const hit = document.elementFromPoint(px, py);
+      if (!hit) return false;
+      const host = document.querySelector(".input-box")?.closest(".main") ?? document.querySelector(".main") ?? document.body;
+      if (!host.contains(hit)) return false;
+      if (hit.closest('[role="dialog"], [role="menu"], [role="listbox"], [role="tooltip"], [popover]')) return false;
+      for (let el: Element | null = hit; el && el !== host; el = el.parentElement) {
+        if (getComputedStyle(el).position === "fixed") return false;
+      }
+      return true;
+    };
+    /**
+     * Brings `pointer` up to date with the last move (at most once a frame, and every 300 ms while the hand rests): the
+     * pointer counts only if it is on open page and the animal isn't itself under something (then it neither watches,
+     * comes over nor is petted, and the open hand goes). Only then is the stroke's speed taken and its hat brushed.
+     */
+    const resolvePointer = () => {
+      if (!raw) return;
+      const time = performance.now();
+      if (!rawMoved && time - rawCheckedAt < 300) return;
+      rawMoved = false;
+      rawCheckedAt = time;
+      // Far from it the pointer is never acted on, so it isn't checked.
+      const near = Math.hypot(raw.x - x, raw.y - y) < WATCH_LEAVE + 100;
+      if (near && (!openAt(raw.x, raw.y) || !openAt(x, y - height * 0.5))) {
+        pointer = null;
+        return;
+      }
+      if (pointer && raw.time > pointerAt) {
+        stroke = Math.max(stroke, Math.min(600, (Math.hypot(raw.x - pointer.x, raw.y - pointer.y) / (raw.time - pointerAt)) * 1000));
+        // Stroking it brushes its hat's top along with the hand.
+        if (mode.kind === "pet") hatSpring.nudge(raw.x - pointer.x, raw.y - pointer.y);
+      }
+      pointer = { x: raw.x, y: raw.y };
+      lastPointer = pointer;
+      pointerAt = raw.time;
     };
 
     const step = (dt: number) => {
       const p = findPerch();
       y = p.y;
+      resolvePointer();
+      // Turning either way round, its yaw would wander off by whole turns: the same facing, kept near zero.
+      pose.yaw = wrap(pose.yaw);
+      // Its mood drifts: every few minutes it heads for another, mostly near the middle, now and then a lively or a
+      // lazy spell, and eases there over a minute or so.
+      if (now > moodAt) {
+        const r = Math.random();
+        moodTo = r < 0.2 ? rand(0.5, 0.9) : r < 0.4 ? rand(-0.9, -0.5) : rand(-0.35, 0.3);
+        moodAt = now + rand(MOOD_SPELL[0], MOOD_SPELL[1]);
+      }
+      mood = ease(mood, moodTo, 1 / MOOD_EASE, dt);
+      const t = tempo();
       // In its first seconds the composer may only now have appeared (at mount the perch was often the window's foot):
       // it is simply placed at the same spot along the new perch, still settled, rather than walking over to it.
       if (now - startedAt < 3000 && (Math.abs(p.left - placedOn.left) > 4 || Math.abs(p.right - placedOn.right) > 4)) {
@@ -291,18 +761,45 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
       // standing on thin air beyond the composer's corner.
       x = clamp(x, p.left - 6, p.right + 6);
       stroke = ease(stroke, 0, 3, dt);
+      const afootNow = pose.sit < 0.05 && pose.haunch < 0.05 && pose.walk < 0.05 && Math.abs(pose.turn) < 0.05;
 
       // Petting: the pointer over its body. It stays as it was found (sitting up, or settled); on its feet it
       // settles down.
       const petted = pointer !== null && Math.abs(pointer.x - x) < halfWidth && pointer.y < y + 4 && pointer.y > y - height;
+      // An open hand while it is under the pointer (the user asked). The layer never takes the pointer, so the
+      // cursor is set on the page for as long as the hand is on it.
+      if (petted !== grabbing) {
+        grabbing = petted;
+        document.documentElement.classList.toggle("companion-petting", petted);
+      }
       if (petted && mode.kind !== "pet") {
-        mode = { kind: "pet", posture: pose.haunch > 0.5 ? "sit" : "loaf" };
+        mode = { kind: "pet", posture: pose.haunch > 0.5 ? "sit" : "loaf", rise: downAway() };
         heartAt = now + 250;
         callAt = now + 150;
+        act = null;
+        gaze = null;
       }
-      if (!petted && mode.kind === "pet") mode = { kind: "idle", until: now + rand(2500, 5000), posture: mode.posture, prop: false, view: "you" };
+      const above = handAbove();
+      if (above) aboveSince ||= now;
+      else {
+        aboveSince = 0;
+        begDecided = false;
+      }
+      if (!petted && mode.kind === "pet") {
+        // A hand lifted off it but still over it: it begs for more, sitting up or on its feet, never lying down.
+        if (above) beg(mode.posture === "sit" || (animal.sitChance > 0 && Math.random() < sitShare) ? "sit" : "stand");
+        else mode = { kind: "idle", until: now + rand(2500, 5000), posture: mode.posture, prop: false, view: "you" };
+      }
       // A window that shrank (or a composer that moved) leaves it off its perch: walk back on.
       if (mode.kind === "idle" && (x < p.left - 2 || x > p.right + 2)) mode = { kind: "walk", target: clamp(x, p.left, p.right), pace: 1, treat: null };
+      // A hand hovering above it for a moment, too high to pet: it begs (the user: "look towards you and back at the
+      // cursor optionally as a beg if the cursor is a little to high up to give pets"). Sitting or standing it
+      // begins at once; settled down, it often gets up for it.
+      if (mode.kind === "idle" && aboveSince && now - aboveSince > 350 && now > begAfter && (!act || !AFOOT_ACTS.has(act.kind))) {
+        const down = mode.posture === "loaf";
+        if (!down || (!begDecided && Math.random() < t.beg)) beg(mode.posture === "sit" ? "sit" : animal.sitChance > 0 && Math.random() < sitShare * 0.6 ? "sit" : "stand");
+        begDecided = true;
+      }
 
       // Things to eat come up out of the edge now and then, away from it and from each other, up to a few at a time
       // (the user: "could be more than one at a time but they dont eat immediately"). One coming up only catches
@@ -313,8 +810,8 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
         // A short walk from where it is (not the far end of the edge: going for one shouldn't be a trek), clear of
         // the others.
         const here = x - p.left;
-        const taken = [here, ...treats.map((t) => t.offset)];
-        const apart = (offset: number) => Math.min(...taken.map((t) => Math.abs(t - offset)));
+        const taken = [here, ...treats.map((tr) => tr.offset)];
+        const apart = (offset: number) => Math.min(...taken.map((tr) => Math.abs(tr - offset)));
         const offset = Array.from({ length: 8 }, () => clamp(here + (Math.random() < 0.5 ? -1 : 1) * rand(60, 200), mouthPx + 20, mouthPx + 20 + room)).sort((a, b) => apart(b) - apart(a))[0];
         if (apart(offset) > 40) {
           const el = document.createElement("span");
@@ -341,6 +838,18 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
       let travelling = false;
       let cadence = animal.cadence;
       if (mode.kind === "walk") {
+        // Coming over to the pointer: it keeps heading for it while the pointer stays about, so that its middle ends
+        // up right under the hand (the user: "so it stays center mass on the cursor"). It gives up, slowing to a stop
+        // a step or two on, when the pointer goes, keeps moving away, or it has had enough.
+        const f = mode.follow;
+        if (f) {
+          const gap = pointer ? Math.abs(pointer.x - x) : Infinity;
+          const fresh = pointer !== null && now - pointerAt < WATCH_STALE;
+          if (!fresh || gap > WATCH_LEAVE || gap > f.gap + 160 || now > f.giveUpAt) {
+            mode.follow = null;
+            mode.target = x + Math.sign(Math.cos(pose.yaw)) * 12;
+          } else if (pointer) mode.target = pointer.x;
+        }
         let target = clamp(mode.target, p.left, p.right);
         const treat = mode.treat;
         if (treat) {
@@ -352,16 +861,28 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
         // Its steps lag its speed, so it can carry a little past where it meant to stop. Turning back for a few pixels
         // was a walk in an arc, outward, and at the end of the perch it stepped against the edge, overshot again and
         // turned again (the user saw it "stuck trying to walk off" by the sidebar): a small overshoot is arriving.
+        // Following a hand, that band is narrower, so it ends up under it, not beside it.
         const heading = Math.cos(pose.yaw) > 0;
-        const overshot = pose.walk > 0.1 && Math.abs(left) < 10 && (left > 0) !== heading && !treat;
+        const band = mode.kind === "walk" && mode.follow ? 5 : 10;
+        const overshot = pose.walk > 0.1 && Math.abs(left) < band && (left > 0) !== heading && !treat;
         if (Math.abs(left) > 1.5 && !overshot) faceRight = left > 0;
-        yawTarget = facing(faceRight, animal.walkYaw);
+        // Three-quarters toward you, or (an `away` walk) three-quarters away, its back partly turned.
+        yawTarget = turnWay(facing(faceRight, mode.kind === "walk" && mode.away ? -(animal.walkYaw + AWAY_WALK) : animal.walkYaw));
         if (mode.kind !== "walk") {
           // The treat went: it stays where it is.
         } else if (Math.abs(left) < 1.5 || overshot) {
           if (treat) {
             faceRight = p.left + treat.offset > x;
-            mode = { kind: "eat", treat, biteAt: 0, bites: 0 };
+            mode = { kind: "eat", treat, biteAt: 0, bites: 0, away: !!mode.away };
+          } else if (mode.follow) {
+            // Arrived under the hand: a hand above it is begged from; one on it is petting (above); otherwise it
+            // stands and looks up for a while, ready to be petted.
+            if (pointer) stats.arrivals.push(Math.round(Math.abs(pointer.x - x)));
+            if (handAbove()) beg(animal.sitChance > 0 && Math.random() < sitShare * 0.6 ? "sit" : "stand");
+            else mode = { kind: "idle", until: now + rand(5000, 10000) * t.rest, posture: "stand", prop: false, view: "you" };
+          } else if (mode.zoom) {
+            // A zoomie: round, and dash back a way.
+            mode = { kind: "walk", target: clamp(x - Math.sign(left || 1) * rand(110, 200), p.left, p.right), pace: mode.pace * rand(0.9, 1), treat: null, zoom: mode.zoom - 1, away: !mode.away };
           } else rest();
         } else if (pose.sit < 0.05 && pose.haunch < 0.05) {
           // Up on its feet: it walks the way it faces, so turning round is a small arc (slowing, coming round,
@@ -373,29 +894,44 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
           const atEdge = (x <= p.left + 1 && !heading) || (x >= p.right - 1 && heading);
           travelling = !atEdge;
           const round = Math.min(1, Math.abs(yawTarget - pose.yaw) / 1.2);
-          gait = atEdge ? 0 : Math.min(1.13, Math.pow(mode.pace, 0.3)) * clamp(Math.abs(left) / 16, 0.3, 1) * (1 - 0.55 * round);
-          cadence *= Math.pow(mode.pace, 0.7);
+          const pace = mode.pace * t.pace;
+          gait = atEdge ? 0 : Math.min(1.13, Math.pow(pace, 0.3)) * clamp(Math.abs(left) / 16, 0.3, 1) * (1 - 0.55 * round);
+          cadence *= Math.pow(pace, 0.7);
         }
       } else if (mode.kind === "idle") {
-        // Along the edge, toward you, or (the user: "they can also turn away from the 'camera' and look up at the
-        // chat messages") three-quarters away from you, head up.
-        yawTarget = facing(faceRight, mode.view === "you" ? animal.frontYaw : mode.view === "chat" ? -animal.awayYaw : animal.walkYaw);
+        // Along the edge, toward you, (the user: "they can also turn away from the 'camera' and look up at the chat
+        // messages") three-quarters away from you, head up, or further round, its back to you.
+        const toward = { you: animal.frontYaw, chat: -animal.awayYaw, back: -(animal.awayYaw + BACK_REST), side: animal.walkYaw }[mode.view];
+        yawTarget = turnWay(facing(faceRight, toward));
         posture = mode.posture;
-        if (now > mode.until) {
+        if (now > mode.until && !act) {
           // Done standing about, it often sits or settles down right there instead of walking on.
           if (mode.posture === "stand" && Math.random() < 0.4) settle();
           else roam(p);
         }
       } else if (mode.kind === "nap") {
-        yawTarget = facing(faceRight, animal.walkYaw + 0.15);
+        yawTarget = turnWay(facing(faceRight, (mode.away ? -1 : 1) * (animal.walkYaw + 0.15)));
         posture = "loaf";
-        if (pose.doze > 0.9 && now > mode.zAt) {
-          say("z", "companion-word companion-z");
-          mode.zAt = now + rand(2200, 3200);
+        if (mode.stage === "drowsy" && now > mode.stageUntil) {
+          mode.stage = "asleep";
+          mode.zAt = now + 2600;
+        } else if (mode.stage === "asleep") {
+          if (pose.doze > 0.9 && now > mode.zAt) {
+            say("z", "companion-word companion-z");
+            mode.zAt = now + rand(2200, 3200);
+          }
+          if (now > mode.until) {
+            mode.stage = "waking";
+            mode.stageUntil = now + rand(2800, 4500);
+          }
+        } else if (mode.stage === "waking" && now > mode.stageUntil) {
+          // Awake: it gets up and stretches before it does anything else, and sets off brisk.
+          mode = { kind: "idle", until: now + rand(4000, 8000) * t.rest, posture: "stand", prop: false, view: "side" };
+          queuedAct = "stretch";
+          perkyUntil = now + 30000;
         }
-        if (now > mode.until) mode = { kind: "idle", until: now + rand(4000, 8000), posture: "loaf", prop: false, view: "side" };
       } else if (mode.kind === "eat") {
-        yawTarget = facing(faceRight, animal.walkYaw * 0.6);
+        yawTarget = turnWay(facing(faceRight, (mode.away ? -1 : 1) * animal.walkYaw * 0.6));
         const treat = mode.treat;
         if (!treats.includes(treat)) mode = { kind: "idle", until: now + rand(2000, 4000), posture: "stand", prop: false, view: "side" };
         else if (pose.eat > 0.9 && now > mode.biteAt) {
@@ -411,18 +947,40 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
             rest();
           } else treat.el.dataset.bite = String(mode.bites);
         }
+      } else if (mode.kind === "beg") {
+        // Begging: facing you, sitting up or on its feet, looking up at the hand, then at you, and back. Found sitting
+        // with its back to you, it gets up and steps round first.
+        yawTarget = turnWay(facing(faceRight, animal.frontYaw));
+        posture = mode.rise ? "stand" : mode.posture;
+        if (above) mode.awayAt = null;
+        else mode.awayAt ??= now;
+        if ((mode.awayAt !== null && now - mode.awayAt > 900) || now > mode.until) {
+          begAfter = now + rand(6000, 12000);
+          rest();
+        } else if (above && pointer && Math.abs(pointer.x - x) > halfWidth * 0.9 && mode.posture === "stand" && afootNow) {
+          // The hand moved along: it shuffles over to stay under it.
+          follow(pointer.x, 1);
+        } else if (now > mode.switchAt) {
+          mode.atYou = !mode.atYou;
+          mode.switchAt = now + (mode.atYou ? rand(600, 1000) : rand(1100, 2000));
+          if (!mode.atYou) {
+            // Back to the hand, now and then with a hop (on its feet) or a quack.
+            if (mode.posture === "stand" && afootNow && !act && Math.random() < 0.4) startAct("hop");
+            else if (animal.call && Math.random() < 0.45) quack();
+          }
+        }
       } else {
-        // Petted: if it is on its feet it steps round to face you, then settles (already down, it stays as it is).
-        yawTarget = facing(faceRight, animal.frontYaw);
-        posture = mode.posture;
+        // Petted: if it is on its feet it steps round to face you, then settles. Already down it stays as it is, unless
+        // its back is to you: then it gets up, steps round to face you, and goes down again.
+        yawTarget = turnWay(facing(faceRight, animal.frontYaw));
+        posture = mode.rise ? "stand" : mode.posture;
         // Hearts come up from under your hand, faster while you stroke it.
         if (now > heartAt && pointer) {
           spawnHeart(pointer.x + rand(-9, 9), pointer.y - 24 + rand(-3, 3));
           heartAt = now + (stroke > 50 ? 360 : 760);
         }
         if (animal.call && now > callAt) {
-          say(animal.call);
-          callUntil = now + 320;
+          quack();
           callAt = now + rand(2600, 4200);
         }
       }
@@ -438,7 +996,7 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
       pose.turn = approach(pose.turn, turning ? clamp(toTurn * 3.5, -animal.turn, animal.turn) : 0, 6 * dt);
       // Stepping round is quicker, smaller steps than walking: half as quick again on the spot, and nearly that
       // while it is coming round in a walk.
-      if (turning) cadence *= travelling ? 1 + 0.4 * Math.min(1, Math.abs(toTurn) / 1.2) : 1.5;
+      if (turning) cadence *= (travelling ? 1 + 0.4 * Math.min(1, Math.abs(toTurn) / 1.2) : 1.5) * (travelling ? 1 : Math.sqrt(t.pace));
 
       pose.walk = approach(pose.walk, gait, 3.5 * dt);
       if (pose.walk > 0 || pose.turn !== 0) {
@@ -448,7 +1006,16 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
         pose.phase += cycles * Math.PI * 2;
         if (travelling) x += stridePx * Math.min(1.15, pose.walk) * Math.cos(pose.yaw) * cycles;
         const turned = pose.turn * cycles;
+        const before = pose.yaw;
         pose.yaw = turning && Math.abs(turned) < Math.abs(toTurn) && turned * toTurn > 0 ? pose.yaw + turned : afoot && Math.abs(toTurn) < 0.05 ? yawTarget : pose.yaw;
+        // The check that no turn goes the long way: how far it has come round one way without stopping.
+        const by = pose.yaw - before;
+        sweep = by === 0 || Math.sign(by) !== Math.sign(sweep) ? by : sweep + by;
+      } else sweep = 0;
+      if (Math.abs(sweep) > stats.maxSweep) stats.maxSweep = Math.abs(sweep);
+      if (Math.abs(sweep) > MAX_SWEEP) {
+        stats.overSweeps += 1;
+        sweep = 0;
       }
       pose.time = now / 1000;
       // It stops stepping before it sits or settles, changes from one to the other by way of its feet, and goes
@@ -458,24 +1025,85 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
       // It starts down only once it faces the way it means to (getting up from one posture to turn and take another
       // included); once it is on its way down, or down, it stays.
       const faced = Math.abs(yawTarget - pose.yaw) <= 0.02;
+      // Got up to face you (petted or begging from a rest with its back turned): round now, it can go down again.
+      if ((mode.kind === "pet" || mode.kind === "beg") && mode.rise && faced && afoot) mode.rise = false;
       pose.sit = approach(pose.sit, !stepping && posture === "loaf" && pose.haunch < 0.05 && (faced || pose.sit > 0.05) ? 1 : 0, down);
       pose.haunch = approach(pose.haunch, !stepping && posture === "sit" && pose.sit < 0.05 && (faced || pose.haunch > 0.05) ? 1 : 0, down);
       const seated = Math.max(pose.sit, pose.haunch);
       pose.pet = approach(pose.pet, mode.kind === "pet" ? 1 : 0, 4 * dt);
-      pose.prop = approach(pose.prop, mode.kind === "idle" && mode.prop && seated > 0.9 ? 1 : 0, 7 * dt);
-      pose.doze = approach(pose.doze, mode.kind === "nap" && pose.sit > 0.9 ? 1 : 0, (mode.kind === "nap" ? 1.1 : 4) * dt);
+      // A seasonal hat (no yuzu while it has one: one thing on its head at a time).
+      pose.hat = forceHat !== undefined ? forceHat : hatRef.current;
+      pose.prop = approach(pose.prop, mode.kind === "idle" && mode.prop && seated > 0.9 && !pose.hat ? 1 : 0, 7 * dt);
+      // Asleep its head sinks; waking, it comes up slowly, not all the way at first.
+      const dozeTo = mode.kind === "nap" && pose.sit > 0.9 ? (mode.stage === "asleep" ? 1 : mode.stage === "waking" ? 0.3 : 0) : 0;
+      pose.doze = approach(pose.doze, dozeTo, (mode.kind === "nap" ? (mode.stage === "waking" ? 0.3 : 1.1) : 1.5) * dt);
       pose.eat = approach(pose.eat, mode.kind === "eat" && Math.abs(yawTarget - pose.yaw) < 0.15 ? 1 : 0, 3.5 * dt);
 
-      // Where it looks. Petted: its head leans to your hand and up into it, nodding. Eating: down, nibbling. Turned
-      // to the chat: up at it, along the lines. A treat that has just come up: over at it, for a moment. Otherwise,
-      // when the pointer moves nearby it watches it for a while (turning round to it, if it is standing), then
-      // loses interest; and the rest of the time it glances about and holds each look, walking as well as standing,
-      // so it is never just a side view going by.
+      // Small acts (the user: "more dynamisism"): now and then, while it rests, a yawn, a stretch, a head tilt, a
+      // shake or a hop (the duck preens and flaps), at random, never the same twice running nor any too often. Acts
+      // done on its feet wait until it stands still; anything but resting puts an end to one.
+      const busy = mode.kind === "walk" || mode.kind === "eat" || mode.kind === "pet";
+      if (act && (now > act.end || (busy && act.kind !== "yawn") || (AFOOT_ACTS.has(act.kind) && !afoot))) act = null;
+      if (!act && queuedAct && mode.kind === "idle") {
+        if (!AFOOT_ACTS.has(queuedAct) || (afootNow && faced)) {
+          if (animal.acts[queuedAct]) startAct(queuedAct);
+          queuedAct = null;
+        }
+      }
+      if (!act && mode.kind === "idle" && now > actAt) {
+        const pick = pickAct(afootNow && faced && posture === "stand", look.on);
+        if (pick) startAct(pick);
+        actAt = now + (pick ? rand(9000, 22000) : 3000) * t.acts;
+      }
+      {
+        const a = act;
+        const k = a ? clamp((now - a.start) / (a.end - a.start), 0, 1) : 0;
+        const env = a ? smooth(0, 0.2, k) * (1 - smooth(0.75, 1, k)) : 0;
+        const of = (kind: ActKind) => (a && a.kind === kind ? env : 0);
+        pose.yawn = approach(pose.yawn, of("yawn"), 4 * dt);
+        pose.stretch = approach(pose.stretch, of("stretch"), 3 * dt);
+        pose.preen = approach(pose.preen, of("preen"), 3 * dt);
+        pose.flap = approach(pose.flap, of("flap"), 6 * dt);
+        pose.tilt = approach(pose.tilt, a && a.kind === "tilt" ? env * 0.46 * a.side : 0, 2 * dt);
+        // A shake: a few quick swings either way, dying away.
+        pose.shake = a && a.kind === "shake" ? Math.sin(k * Math.PI * 2 * 4.5) * 0.17 * (1 - k * 0.5) * smooth(0, 0.1, k) : 0;
+        // A hop: up and down again, about three drawn pixels.
+        pose.hop = a && a.kind === "hop" ? Math.sin(Math.PI * k) * 0.085 : 0;
+      }
+
+      // Where it looks. Petted: its head leans to your hand and up into it, nodding. Eating: down, nibbling. Begging:
+      // up at the hand and at you in turn. Otherwise, when the pointer moves nearby it watches it for a while
+      // (turning round to it, if it is standing), then loses interest; a treat that has just come up: over at it,
+      // for a moment; turned to the chat, or now and then while it rests: along a message's line, or from one
+      // message to another, and at a new reply as it comes in; and the rest of the time it glances about and holds
+      // each look, walking as well as standing, so it is never just a side view going by.
       let aim = { yaw: 0, pitch: 0 };
       const free = mode.kind === "idle" || (mode.kind === "walk" && !mode.treat);
-      const near = pointer !== null && now - pointerAt < WATCH_RECENT && Math.hypot(pointer.x - x, pointer.y - (y - height / 2)) < WATCH_WITHIN;
-      if (!near || !free) watch.since = 0;
+      const resting = mode.kind === "idle";
+      if (resting && now - rowsAt > 1200) readChat();
+      const dist = pointer ? Math.hypot(pointer.x - x, pointer.y - (y - height / 2)) : Infinity;
+      if (!look.on) {
+        if (free && pointer && now - pointerAt < WATCH_RECENT && dist < WATCH_WITHIN && now > look.boredUntil) {
+          look = { on: true, since: now, holdUntil: now + LOOK_HOLD, span: rand(3500, 8000), boredUntil: 0 };
+          decided = false;
+          gaze = null;
+        }
+      } else {
+        const keep = pointer !== null && now - pointerAt < WATCH_STALE && dist < WATCH_LEAVE;
+        const tired = now - look.since > look.span;
+        if (!free || tired || (!keep && now > look.holdUntil)) {
+          look.on = false;
+          if (tired) look.boredUntil = now + rand(5000, 11000);
+          // Its eyes come back to something near ahead, and the head eases there.
+          glance = { yaw: rand(-0.2, 0.1), pitch: 0, until: now + rand(900, 1800) };
+        }
+      }
+      if (gaze && (!resting || look.on)) gaze = null;
+      // A reply coming in draws a look along its newest line, if it is resting and nothing else has its eye.
+      if (newsAt && resting && !look.on && !spotted && !gaze) planGaze(true);
+      newsAt = 0;
       if (spotted && (now > spotted.until || !free)) spotted = null;
+      const reach = animal.headRange * 1.25;
       if (mode.kind === "pet" && pointer) {
         const head = headAt();
         aim = {
@@ -484,82 +1112,156 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
         };
       } else if (mode.kind === "eat") {
         aim = { yaw: 0, pitch: pose.eat > 0.5 ? -0.5 + Math.sin(now / 70) * 0.12 : -0.2 };
+      } else if (mode.kind === "beg") {
+        const target = pointer ?? lastPointer;
+        // A nod while it begs, more of one when it sits up and can't hop.
+        const bob = Math.sin(now / 170) * (mode.posture === "sit" ? 0.1 : 0.06);
+        if (mode.atYou) aim = { yaw: clamp(wrap(-Math.PI / 2 - pose.yaw), -reach, reach), pitch: 0.05 + bob };
+        else {
+          const at = aimAt(target.x, target.y, 40);
+          aim = { yaw: at.yaw, pitch: Math.max(at.pitch, 0.3) + bob };
+        }
       } else if (mode.kind === "walk" && mode.treat) {
         aim = { yaw: 0, pitch: -0.1 };
-      } else if (free && near && pointer && now > watch.boredUntil) {
-        if (!watch.since) {
-          watch.since = now;
-          // Standing, it sometimes comes over for a closer look.
-          if (mode.kind === "idle" && mode.posture === "stand" && Math.abs(pointer.x - x) > 120 && Math.random() < 0.4) {
-            mode = { kind: "walk", target: clamp(pointer.x - Math.sign(pointer.x - x) * 50, p.left, p.right), pace: rand(1, 1.3), treat: null };
+      } else if (free && look.on) {
+        const target = pointer ?? lastPointer;
+        // A hand that stays about for a moment (not one just passing by) may bring it over (the user asked: "walk over
+        // to the cursor if its nearby/idle", then "doesn't always need to follow cursor"): sometimes when it is
+        // standing about, now and then when it is resting, never when asleep (a nap isn't `free`) or busy with a
+        // treat, and at most once in a while. Decided once each time it watches.
+        if (!decided && now - look.since > 800 && !act && pointer) {
+          decided = true;
+          const dx = Math.abs(pointer.x - x);
+          const standing = mode.kind === "idle" && mode.posture === "stand";
+          const chance = mode.kind !== "idle" ? 0 : (standing ? FOLLOW_STANDING : FOLLOW_RESTING) * t.follow;
+          if (mode.kind === "idle" && now > followAfter && dx > halfWidth * 0.8) {
+            const go = Math.random() < chance;
+            const tally = stats.decisions[standing ? "standing" : "resting"];
+            tally[0] += 1;
+            if (go) {
+              tally[1] += 1;
+              followAfter = now + rand(FOLLOW_GAP[0], FOLLOW_GAP[1]);
+              // Brisk when it is a way off: it wants the attention.
+              follow(pointer.x, dx > 140 ? rand(1.25, 1.5) : rand(1, 1.15));
+            }
           }
         }
         // Whatever it was looking at, it is the pointer now.
-        if (mode.kind === "idle" && mode.view === "chat") mode.view = "side";
-        const at = aimAt(pointer.x, pointer.y, 90);
+        if (mode.kind === "idle" && (mode.view === "chat" || mode.view === "back")) mode.view = "side";
+        const at = aimAt(target.x, target.y, 90);
         aim = at;
-        // Standing, it turns round to something behind it.
-        if (mode.kind === "idle" && mode.posture === "stand" && at.past > 0.5) faceRight = pointer.x > x;
-        if (now - watch.since > watch.span) watch = { since: 0, span: rand(2500, 6000), boredUntil: now + rand(5000, 11000) };
+        // Standing, it turns round (stepping) to something its head can't reach, rather than holding its head at
+        // the end of its turn.
+        if (mode.kind === "idle" && mode.posture === "stand" && at.past > 0.15 && Math.abs(target.x - x) > 24) faceRight = target.x > x;
       } else if (free && spotted && now > spotted.from) {
         aim = aimAt(p.left + spotted.treat.offset, y - treatSize.h / 2, 30);
+      } else if (mode.kind === "idle" && (gaze || (mode.view === "chat" && now > glance.until && planGaze(false)))) {
+        const g = gaze!;
+        const point = g.points[g.i];
+        aim = aimAt(point.x, point.y, -30);
+        if (now > g.nextAt) {
+          g.i += 1;
+          if (g.i >= g.points.length) {
+            gaze = null;
+            glance = { yaw: aim.yaw * 0.5, pitch: mode.view === "chat" ? 0.3 : 0.05, until: now + rand(1200, 2600) };
+          } else g.nextAt = now + g.points[g.i].ms;
+        }
       } else if (mode.kind === "idle" && mode.view === "chat") {
-        aim = { yaw: Math.sin(now / 1900) * 0.22, pitch: 0.34 + Math.sin(now / 2700) * 0.07 };
+        aim = now < glance.until ? glance : { yaw: Math.sin(now / 1900) * 0.22, pitch: 0.34 + Math.sin(now / 2700) * 0.07 };
       } else if (free) {
         if (now > glance.until) {
           const r = Math.random();
+          const range = animal.headRange;
           if (mode.kind === "walk") {
-            // Walking: ahead, or round toward you for a few steps.
-            glance = { yaw: r < 0.45 ? 0 : rand(-animal.headRange, -0.2), pitch: rand(-0.04, 0.1), until: now + rand(900, 2600) };
+            // Walking: ahead, round toward you for a few steps, or off away from you at something in the scene.
+            glance = { yaw: r < 0.4 ? 0 : r < 0.72 ? towardYou(rand(0.2, range)) : towardYou(-rand(0.2, range * 0.85)), pitch: rand(-0.04, 0.1), until: now + rand(900, 2600) };
+          } else if (r < 0.2 && planGaze(false)) {
+            // Now and then, a look over the chat.
           } else {
+            // Ahead, a look round at you, or a look away (more of those with its back turned, now and then up).
+            const back = mode.kind === "idle" && mode.view === "back";
+            const yaw =
+              mode.kind === "idle" && mode.view === "you"
+                ? towardYou(0.3 + rand(-0.12, 0.12))
+                : r < 0.3
+                  ? 0
+                  : r < (back ? 0.48 : 0.6)
+                    ? towardYou(rand(0.2, range))
+                    : towardYou(-rand(0.15, range));
             glance = {
-              yaw: mode.kind === "idle" && mode.view === "you" ? -0.3 + rand(-0.12, 0.12) : r < 0.3 ? 0 : rand(-animal.headRange, animal.headRange * 0.45),
-              pitch: r > 0.82 ? -0.22 : r > 0.7 ? 0.1 : 0,
+              yaw,
+              pitch: r > 0.82 ? -0.22 : r > 0.7 || (back && r < 0.2) ? 0.12 : 0,
               until: now + rand(900, 3200),
             };
           }
         }
         aim = glance;
       }
-      pose.headYaw = ease(pose.headYaw, aim.yaw, animal.headSpeed, dt);
-      pose.headPitch = ease(pose.headPitch, aim.pitch, animal.headSpeed, dt);
+      // The head is a spring: it eases out of one look and into the next (quicker under a hand, eating or begging).
+      const quick = mode.kind === "pet" || mode.kind === "eat" || mode.kind === "beg" ? 2 : 1;
+      const w = animal.headSpeed * t.head * quick;
+      [pose.headYaw, headYawVel] = spring(pose.headYaw, headYawVel, aim.yaw, w, HEAD_MAX * t.head * quick, dt);
+      [pose.headPitch, headPitchVel] = spring(pose.headPitch, headPitchVel, aim.pitch, w, HEAD_MAX * t.head * quick, dt);
 
-      // Blinks and twitches; eyes shut while petted or asleep. Stroking sets off twitches.
+      // Blinks and twitches; eyes shut while petted or asleep, half open as it wakes and drooping as it dozes off.
       if (now > blinkAt) blinkAt = now + rand(2500, 6000);
-      pose.eyes = mode.kind === "pet" || pose.doze > 0.3 ? 0 : blinkAt - now < 130 ? 0 : 1;
+      const blinking = blinkAt - now < 130;
+      const waking = mode.kind === "nap" && mode.stage === "waking";
+      const drowsy = mode.kind === "nap" && mode.stage === "drowsy";
+      pose.eyes = mode.kind === "pet" || (pose.doze > 0.3 && !waking) || blinking ? 0 : waking ? 0.55 : drowsy ? 0.7 : 1;
       if (now > twitchAt && mode.kind !== "nap") {
         twitchUntil = now + animal.twitchFor * 1000;
-        twitchAt = now + (mode.kind === "pet" ? (stroke > 50 ? rand(0.5, 1) : rand(1.4, 2.6)) : rand(animal.twitchEvery[0], animal.twitchEvery[1])) * 1000;
+        twitchAt = now + (mode.kind === "pet" ? (stroke > 50 ? rand(0.5, 1) : rand(1.4, 2.6)) : rand(animal.twitchEvery[0], animal.twitchEvery[1]) * t.acts) * 1000;
       }
       if (mode.kind === "pet" && stroke > 50) twitchAt = Math.min(twitchAt, now + 900);
       pose.twitch = now < twitchUntil ? 1 : 0;
       pose.call = approach(pose.call, now < callUntil ? 1 : 0, 12 * dt);
     };
 
+    /**
+     * The hat's soft top (hatSway.ts), worked out after each frame from where the model put the hat's foot (so the next
+     * frame draws it): it swings behind the head, leans a little to a petting hand's side and sags while it sleeps.
+     * Never under reduced motion, where the hat stays as built.
+     */
+    const swayHat = (dt: number) => {
+      if (!pose.hatBase || still) {
+        if (pose.hatSway) hatSpring.reset();
+        pose.hatSway = null;
+        return;
+      }
+      const lean = mode.kind === "pet" && pointer ? clamp((pointer.x - x) / (halfWidth * 0.5), -1, 1) * pose.pet : 0;
+      pose.hatSway = hatSpring.update(pose.hatBase, x / PX_PER_UNIT, dt, lean, pose.doze);
+    };
+
     let raf = 0;
     let last = now;
-    const frame = (t: number) => {
+    const frame = (time: number) => {
       raf = requestAnimationFrame(frame);
-      if (t - last < 1000 / FPS - 2) return;
-      const dt = Math.min(0.1, (t - last) / 1000);
-      last = t;
-      now = t;
+      if (time - last < 1000 / FPS - 2) return;
+      const dt = Math.min(0.1, (time - last) / 1000);
+      last = time;
+      now = time;
       step(dt);
       place();
       renderer.draw(animal, pose);
+      swayHat(dt);
     };
 
+    // The pointer counts only where it is over the page the animal stands on, and only while the animal itself isn't
+    // under something (the user: "you can pet the pet behind the quick chat/artifacts"): moves are noted as they
+    // come (`raw`) and checked at most once a drawn frame (`resolvePointer`, from `step`), and again every so often
+    // while the pointer rests, since a panel can open under a still hand.
     const onPointer = (e: PointerEvent) => {
       if (e.pointerType === "touch") {
+        raw = null;
         pointer = null;
         return;
       }
-      const t = performance.now();
-      if (pointer && t > pointerAt) stroke = Math.max(stroke, Math.min(600, (Math.hypot(e.clientX - pointer.x, e.clientY - pointer.y) / (t - pointerAt)) * 1000));
-      pointer = { x: e.clientX, y: e.clientY };
-      pointerAt = t;
+      raw = { x: e.clientX, y: e.clientY, time: performance.now() };
+      rawMoved = true;
     };
     const onLeave = () => {
+      raw = null;
       pointer = null;
     };
     const onVisibility = () => {
@@ -574,10 +1276,62 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
       const p = findPerch();
       x = p.right - 20;
       y = p.y;
+      pose.hat = hatRef.current;
       place();
       renderer.draw(animal, pose);
     };
+    // For checking it in a browser: what it is doing, counts of its choices, and a way to put it in a rest or a walk
+    // (for screenshots of a given view). Development builds only.
+    const debug = window as unknown as { __ryeCompanion?: unknown };
+    if (import.meta.env.DEV) {
+      debug.__ryeCompanion = {
+        stats,
+        rest: (view: View, posture: Posture, right = true, ms = 120000) => {
+          faceRight = right;
+          act = null;
+          mode = { kind: "idle", until: now + ms, posture, prop: false, view };
+        },
+        act: (k: ActKind) => startAct(k),
+        /** A hat whatever the season ("santa", "witch", "party"), null for none, or undefined to follow the season again. */
+        hat: (h: HatKind | null | undefined) => {
+          forceHat = h;
+        },
+        walk: (dx: number, away = false, back: boolean | null = null) => {
+          forceVia = back;
+          via = null;
+          act = null;
+          mode = { kind: "walk", target: x + dx, pace: 1, treat: null, away };
+        },
+        state: () => ({
+          mode: mode.kind,
+          posture: mode.kind === "idle" || mode.kind === "pet" || mode.kind === "beg" ? mode.posture : null,
+          stage: mode.kind === "nap" ? mode.stage : null,
+          follow: mode.kind === "walk" && !!mode.follow,
+          x,
+          y,
+          sit: pose.sit,
+          haunch: pose.haunch,
+          walk: pose.walk,
+          act: act?.kind ?? null,
+          look: look.on,
+          gaze: !!gaze,
+          headYaw: pose.headYaw,
+          yaw: pose.yaw,
+          turn: pose.turn,
+          view: mode.kind === "idle" ? mode.view : null,
+          hat: pose.hat ?? null,
+          sway: pose.hatSway ? { ...pose.hatSway } : null,
+          // How far the sway moves the hat's top on screen, in drawn pixels (right, up), from where it sits as built.
+          top: pose.hatBase && pose.hatSway && pose.hatTop ? topOffset(pose.hatTop) : null,
+          away: mode.kind === "walk" || mode.kind === "eat" || mode.kind === "nap" ? !!mode.away : null,
+          mood,
+          pace: mode.kind === "walk" ? mode.pace : null,
+        }),
+      };
+    }
     const tidy = () => {
+      document.documentElement.classList.remove("companion-petting");
+      if (import.meta.env.DEV) delete debug.__ryeCompanion;
       renderer.dispose();
       canvas.remove();
       groundRef.current?.replaceChildren();

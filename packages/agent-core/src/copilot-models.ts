@@ -23,6 +23,8 @@ export interface ModelsCache {
   fetchedAt: number;
   /** `supported_endpoints` per model id, for models whose metadata lists them. */
   endpoints?: Record<string, string[]>;
+  /** The reasoning efforts a model takes (`capabilities.supports.reasoning_effort`), for models whose metadata lists them. */
+  efforts?: Record<string, string[]>;
 }
 
 /** The pi-ai API that talks to a Copilot model's inference endpoint. */
@@ -30,6 +32,21 @@ export type CopilotApi = "openai-completions" | "openai-responses";
 
 // Latest endpoints seen from the live catalog, so routing doesn't reread the cache file each turn.
 let liveEndpoints: Record<string, string[]> | null = null;
+// Likewise the reasoning efforts each model takes.
+let liveEfforts: Record<string, string[]> | null = null;
+
+/**
+ * The reasoning efforts a catalog entry says the model takes: `capabilities.supports.reasoning_effort`, a
+ * list of levels ("low", "medium", "high", …), or `true` for the usual three. Undefined: it takes none
+ * (no effort is ever sent to it).
+ */
+export function catalogEfforts(supports: unknown): string[] | undefined {
+  const value = (supports as { reasoning_effort?: unknown } | null | undefined)?.reasoning_effort;
+  if (value === true) return ["low", "medium", "high"];
+  if (!Array.isArray(value)) return undefined;
+  const levels = value.filter((v): v is string => typeof v === "string" && v.length > 0);
+  return levels.length > 0 ? levels : undefined;
+}
 
 /**
  * Copilot fetch with auth retry.
@@ -68,10 +85,10 @@ export function readModelsCache(): ModelsCache | null {
   }
 }
 
-export function writeModelsCache(models: string[], endpoints?: Record<string, string[]>): void {
+export function writeModelsCache(models: string[], endpoints?: Record<string, string[]>, efforts?: Record<string, string[]>): void {
   try {
     mkdirSync(DATA_DIR, { recursive: true });
-    writeFileSync(MODELS_CACHE_FILE, JSON.stringify({ models, fetchedAt: Date.now(), endpoints }), "utf8");
+    writeFileSync(MODELS_CACHE_FILE, JSON.stringify({ models, fetchedAt: Date.now(), endpoints, efforts }), "utf8");
   } catch {
     // Best-effort; a failed cache write just means we refetch next time.
   }
@@ -86,21 +103,32 @@ export async function fetchCopilotModels(): Promise<string[]> {
   );
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
   const data = (await resp.json()) as {
-    data?: Array<{ id: string; capabilities?: { type?: string }; supported_endpoints?: unknown }>;
+    data?: Array<{ id: string; capabilities?: { type?: string; supports?: unknown }; supported_endpoints?: unknown }>;
   };
   const chat = (data.data ?? []).filter((m) => m.capabilities?.type === "chat");
   const models = chat.map((m) => m.id);
   const endpoints: Record<string, string[]> = {};
+  const efforts: Record<string, string[]> = {};
   for (const m of chat) {
     if (Array.isArray(m.supported_endpoints)) {
       endpoints[m.id] = m.supported_endpoints.filter((e): e is string => typeof e === "string");
     }
+    const levels = catalogEfforts(m.capabilities?.supports);
+    if (levels) efforts[m.id] = levels;
   }
   if (models.length > 0) {
     liveEndpoints = endpoints;
-    writeModelsCache(models, endpoints);
+    liveEfforts = efforts;
+    writeModelsCache(models, endpoints, efforts);
   }
   return models;
+}
+
+/** The reasoning efforts the catalog lists for a model; undefined when it lists none (or the catalog was never fetched). */
+export function copilotReasoningEfforts(id: string): string[] | undefined {
+  // Read once: a cache from before efforts were kept lists none, until the catalog is fetched again.
+  liveEfforts ??= readModelsCache()?.efforts ?? {};
+  return liveEfforts[id];
 }
 
 /** Endpoints the catalog lists for a model, or undefined when it lists none or the model is unknown. */

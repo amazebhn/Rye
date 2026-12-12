@@ -141,6 +141,12 @@ export class PiiVaultDb {
         updated_at INTEGER NOT NULL,
         PRIMARY KEY (connection, database, tbl, col)
       );
+      CREATE TABLE IF NOT EXISTS pii_grants (
+        session_id TEXT NOT NULL,
+        server TEXT NOT NULL,
+        granted_at INTEGER NOT NULL,
+        PRIMARY KEY (session_id, server)
+      );
     `);
     const check = keyCheck(key);
     const stored = (this.db.query("SELECT value FROM pii_meta WHERE key = 'key_check'").get() as { value: string } | null)?.value;
@@ -198,8 +204,34 @@ export class PiiVaultDb {
   forget(sessionId: string): void {
     this.db.transaction(() => {
       this.db.query("DELETE FROM pii_values WHERE session_id = ?").run(sessionId);
+      this.db.query("DELETE FROM pii_grants WHERE session_id = ?").run(sessionId);
       this.db.query("DELETE FROM pii_sessions WHERE session_id = ?").run(sessionId);
     })();
+  }
+
+  // --- real values for an MCP server, granted by the user for one chat ---
+
+  grants(sessionId: string): string[] {
+    return (this.db.query("SELECT server FROM pii_grants WHERE session_id = ? ORDER BY server").all(sessionId) as Array<{ server: string }>).map((r) => r.server);
+  }
+
+  grant(sessionId: string, server: string): void {
+    this.ensureSession(sessionId);
+    this.db.query("INSERT OR IGNORE INTO pii_grants (session_id, server, granted_at) VALUES (?, ?, ?)").run(sessionId, server, Date.now());
+  }
+
+  /** One of a chat's entries by its number, its value decrypted; null when the chat or the number is gone. */
+  entry(sessionId: string, n: number): VaultEntry | null {
+    const r = this.db.query("SELECT n, token, type, value, source, matchable FROM pii_values WHERE session_id = ? AND n = ?").get(sessionId, n) as
+      | { n: number; token: string; type: string; value: Uint8Array | null; source: string; matchable: number }
+      | null;
+    if (!r) return null;
+    return { n: r.n, type: r.type, token: r.token, value: r.value === null ? null : this.decrypt(sessionId, r.n, r.value), source: r.source as ValueSource, matchable: r.matchable === 1 };
+  }
+
+  /** The sessions using a prefix (two characters, so more than one chat may share it). */
+  sessionsWithPrefix(prefix: string): string[] {
+    return (this.db.query("SELECT session_id FROM pii_sessions WHERE prefix = ?").all(prefix) as Array<{ session_id: string }>).map((r) => r.session_id);
   }
 
   // --- values ---

@@ -66,9 +66,21 @@ function stringList(value: unknown): string[] {
   return typeof value === "string" && value ? [value] : [];
 }
 
+/**
+ * Optional extras for one statement. Left out, a query runs exactly as it always has (the agent's SQL tools never
+ * pass them).
+ * - `params`: values bound to the statement's placeholders (`$1` on Postgres, `?` on MySQL and SQLite), so a value
+ *   never becomes part of the SQL text (Bites' lookups, bites/lookup.ts).
+ * - `timeoutMs`: the statement's own limit, in place of `QUERY_TIMEOUT_MS` (a hover can't wait 55 s).
+ */
+export interface QueryOptions {
+  params?: readonly unknown[];
+  timeoutMs?: number;
+}
+
 export interface SqlDriver {
   /** Run one read-only statement. `database` overrides the connection's default. */
-  query(conn: DbConnection, sql: string, database?: string): Promise<Row[]>;
+  query(conn: DbConnection, sql: string, database?: string, options?: QueryOptions): Promise<Row[]>;
   /** Table names; on Postgres, `schema.table` for anything outside `public`. */
   tables(conn: DbConnection, database?: string): Promise<string[]>;
   /** A table's columns, or null if there is no such table. */
@@ -167,8 +179,17 @@ async function mysqlKill(conn: DbConnection, threadId: number, database?: string
   }
 }
 
+/**
+ * One statement on a MySQL connection: a prepared statement, with `params` bound to its `?` when there are any.
+ * Without them the call is exactly `execute(sql)`, as it always was. Exported for the drivers' tests.
+ */
+export function mysqlExecute(c: Pick<Connection, "execute">, sql: string, params?: readonly unknown[]): Promise<[Row[], unknown]> {
+  return (params ? c.execute(sql, [...params] as never) : c.execute(sql)) as Promise<[Row[], unknown]>;
+}
+
 const mysqlDriver: SqlDriver = {
-  async query(conn, sql, database) {
+  async query(conn, sql, database, options) {
+    const timeoutMs = options?.timeoutMs ?? QUERY_TIMEOUT_MS;
     const c = await mysqlConnect(conn, database);
     try {
       // Read before the query starts: the connection is busy afterwards.
@@ -177,11 +198,11 @@ const mysqlDriver: SqlDriver = {
       const timedOut = new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
           void mysqlKill(conn, threadId, database).then((killed) =>
-            reject(new QueryTimeoutError(QUERY_TIMEOUT_MS, killed, `thread ${threadId}; see SHOW PROCESSLIST`)),
+            reject(new QueryTimeoutError(timeoutMs, killed, `thread ${threadId}; see SHOW PROCESSLIST`)),
           );
-        }, QUERY_TIMEOUT_MS);
+        }, timeoutMs);
       });
-      const run = c.execute(sql) as Promise<[Row[], unknown]>;
+      const run = mysqlExecute(c, sql, options?.params);
       // After the kill the query rejects too; that late rejection must not go unhandled.
       run.catch(() => {});
       try {
@@ -336,20 +357,33 @@ function splitTable(table: string): { schema: string | null; name: string } {
   return dot === -1 ? { schema: null, name: unquoted } : { schema: unquoted.slice(0, dot), name: unquoted.slice(dot + 1) };
 }
 
+/**
+ * What runs inside a Postgres query's read-only transaction: the statement timeout, then the statement, with
+ * `params` bound to its `$1`… when there are any (without them the call is exactly `unsafe(statement)`, as it always
+ * was). Exported for the drivers' tests.
+ */
+export async function postgresStatements(
+  tx: { unsafe(query: string, params?: unknown[]): unknown },
+  statement: string,
+  options?: QueryOptions,
+): Promise<unknown> {
+  const timeoutMs = Math.max(1, Math.round(options?.timeoutMs ?? QUERY_TIMEOUT_MS));
+  await tx.unsafe(`SET LOCAL statement_timeout = ${timeoutMs}`);
+  return options?.params ? tx.unsafe(statement, [...options.params]) : tx.unsafe(statement);
+}
+
 const postgresDriver: SqlDriver = {
-  async query(conn, statement, database) {
+  async query(conn, statement, database, options) {
+    const timeoutMs = options?.timeoutMs ?? QUERY_TIMEOUT_MS;
     return withPostgres(conn, database, 10, async (sql) => {
       try {
         // A read-only transaction is enforced by the server, whatever the statement says, and the
         // server itself cancels a statement that runs too long.
-        const rows = (await sql.begin("read only", async (tx) => {
-          await tx.unsafe(`SET LOCAL statement_timeout = ${QUERY_TIMEOUT_MS}`);
-          return tx.unsafe(statement);
-        })) as Row[];
+        const rows = (await sql.begin("read only", (tx) => postgresStatements(tx, statement, options) as Promise<Row[]>)) as Row[];
         return plainRows(Array.isArray(rows) ? [...rows] : []);
       } catch (err) {
         // 57014 = query_canceled, which here means the statement timeout fired.
-        if ((err as { errno?: string }).errno === "57014") throw new QueryTimeoutError(QUERY_TIMEOUT_MS, true, "");
+        if ((err as { errno?: string }).errno === "57014") throw new QueryTimeoutError(timeoutMs, true, "");
         throw err;
       }
     });

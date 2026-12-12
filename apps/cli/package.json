@@ -1,8 +1,8 @@
 {
   "name": "@rye/cli",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "Rye production support agent — CLI",
+  "description": "Rye's command line: chat with the agent, add and track tasks, open notes, read chats and SOPs, against a running Rye server",
   "type": "module",
   "bin": {
     "rye": "./dist/index.js"
@@ -11,6 +11,7 @@
     "dev": "bun build src/index.ts --outdir dist --target bun --sourcemap=external --watch",
     "build": "bun build src/index.ts --outdir dist --target bun --sourcemap=external",
     "typecheck": "tsc --noEmit",
+    "test": "bun test tests",
     "lint": "eslint src/",
     "clean": "rm -rf dist"
   },

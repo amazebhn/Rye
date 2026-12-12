@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { BarChart3, Blocks, Bot, Cpu, Plug, Plus, RotateCcw, ScanSearch, Settings2, ShieldCheck, SlidersHorizontal, SquareCode, UserRound, Wrench, Zap, type LucideIcon } from "lucide-react";
+import { BarChart3, Blocks, Bot, Cpu, Plug, Plus, RotateCcw, ScanSearch, ScanText, Settings2, ShieldCheck, SlidersHorizontal, SquareCode, UserRound, Wrench, Zap, type LucideIcon } from "lucide-react";
 import CodeSettingsSection from "../code/CodeSettingsSection";
 import { CodeSetupSection } from "../code/CodeSetup";
 import { useCodeAvailable, useCodeSetup } from "../../utils/codeApi";
@@ -20,8 +20,11 @@ import DictationSetting from "./DictationSetting";
 import ShortcutsSetting from "./ShortcutsSetting";
 import ProfileSettings from "./ProfileSettings";
 import PrivacySection from "./PrivacySection";
+import BitesSection from "./BitesSection";
 import CompanionSetting from "./CompanionSetting";
+import SeasonalSetting from "./SeasonalSetting";
 import SidebarSetting from "./SidebarSetting";
+import SearchSetting from "./SearchSetting";
 import type { SettingsPageKey } from "../../utils/routes";
 import ToolsSection, { type ToolFocus } from "./ToolsSection";
 import SidebarButton from "../shell/SidebarButton";
@@ -36,8 +39,12 @@ type Source = "settings" | "config" | "auto" | "default";
 type DecisionProvider = "off" | "ollama" | "clef" | "chat";
 
 interface TierInfo {
+  /** The model chosen for the tier, "" when it is on Auto. */
   configured: string;
+  /** The model the tier runs on now. */
   effective: string;
+  /** What Auto resolves to with the providers set up now (absent from an older server). */
+  auto?: string;
   source: Source;
 }
 
@@ -131,6 +138,7 @@ const ALL_PAGES: { key: SettingsTab; name: string; icon: LucideIcon; soon?: bool
   { key: "tools", name: "Tools", icon: Wrench },
   { key: "mcp", name: "MCP servers", icon: Plug },
   { key: "privacy", name: "Privacy", icon: ShieldCheck },
+  { key: "bites", name: "Bites", icon: ScanText },
   { key: "code", name: "Code", icon: SquareCode },
   { key: "usage", name: "Usage", icon: BarChart3 },
   { key: "integrations", name: "Integrations", icon: Blocks, soon: true },
@@ -275,21 +283,27 @@ function SettingsPage({
       return (
         <div className="settings-body"><PrivacySection onStatus={onStatus} /></div>
       );
+    case "bites":
+      return (
+        <div className="settings-body settings-body--wide"><BitesSection /></div>
+      );
     case "profile":
       return (
         <div className="settings-body"><ProfileSettings onStatus={onStatus} /></div>
       );
     case "advanced":
-      // What you hear and speak first (dictation is the input for both the mic and voice mode), the companion last.
+      // What you hear and speak first (dictation is the input for both the mic and voice mode), the companion and seasonal decorations last.
       return (
         <div className="settings-body">
           <DictationSetting />
           <VoiceSetting />
           <CompanionSetting />
+          <SeasonalSetting />
         </div>
       );
     default:
-      // How it looks, then the sidebar and the folders that sort its chats, then what reaches you and the keys.
+      // How it looks, then the sidebar and the folders that sort its chats, what ⌘K looks through, then what reaches
+      // you and the keys.
       return (
         <div className="settings-body">
           <section className="settings-section" aria-labelledby="settings-appearance-title">
@@ -302,6 +316,7 @@ function SettingsPage({
           </section>
           <SidebarSetting />
           <FoldersSection {...folderProps} />
+          <SearchSetting />
           <NotificationsSetting />
           <ShortcutsSetting />
         </div>
@@ -418,7 +433,8 @@ function ModelsPage({ onStatus }: { onStatus: (status: SaveStatus) => void }) {
                         onChange={(e) => void save("PUT", { [tier.key]: e.target.value })}
                         aria-label={`${tier.name} tier model`}
                       >
-                        <option value="">{info.configured ? "Auto" : `Auto · ${formatModelName(info.effective)}`}</option>
+                        {/* Auto names the model it resolves to now; a chosen tier shows its own model's name. */}
+                        <option value="">{info.auto || !info.configured ? `Auto · ${formatModelName(info.auto ?? info.effective)}` : "Auto"}</option>
                         {groupModelsByProvider(options).map((group) => (
                           <optgroup key={group.provider.id} label={group.provider.name}>
                             {group.models.map((m) => <option key={m} value={m}>{formatModelName(m)}</option>)}
@@ -462,7 +478,7 @@ function ModelsPage({ onStatus }: { onStatus: (status: SaveStatus) => void }) {
                         </div>
                         <span className="settings-task-model" title={data.tiers[tier].effective}>
                           <ProviderLogo model={data.tiers[tier].effective} size={12} />
-                          {formatModelName(data.tiers[tier].effective)}
+                          {`${data.tiers[tier].configured ? "" : "Auto · "}${formatModelName(data.tiers[tier].effective)}`}
                         </span>
                       </div>
                     </div>

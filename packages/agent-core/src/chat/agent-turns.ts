@@ -12,7 +12,7 @@
  * wrote it, exactly as in a chat a tab runs.
  */
 
-import type { RunEvent } from "@rye/shared";
+import type { RunEvent, SSEEvent } from "@rye/shared";
 import type { AgentDefinition } from "../agents/store.js";
 import { turnModelFor } from "../agents/turns.js";
 import { CONTINUE_MESSAGE } from "../agent/continue.js";
@@ -20,6 +20,25 @@ import type { AgentEvent } from "../agent/loop.js";
 import { runWithContext, type RunContext } from "../run-context.js";
 import { toolTitle } from "../tools/titles.js";
 import type { RunTurn, TurnInput } from "./background.js";
+
+/**
+ * A `prompt` event as it is streamed: the question and its options, and, when they apply, PII mode's mark and the
+ * tool (`prompt_pii`, `prompt_tool`), and for a subagent's live question `live` and who asks (`prompt_subagent`).
+ */
+export function promptSse(ev: Extract<AgentEvent, { type: "prompt" }>): RunEvent & SSEEvent {
+  return {
+    type: "prompt",
+    prompt_id: ev.prompt_id,
+    prompt_type: ev.prompt_type,
+    question: ev.question,
+    options: ev.options,
+    multi_select: ev.multi_select,
+    ...(ev.pii ? { prompt_pii: ev.pii } : {}),
+    ...(ev.tool ? { prompt_tool: ev.tool } : {}),
+    ...(ev.live ? { live: true as const } : {}),
+    ...(ev.subagent ? { prompt_subagent: ev.subagent } : {}),
+  };
+}
 
 /** One agent event as `POST /chat/` streams it; null for the ones it doesn't send. */
 export function agentEventToSse(ev: AgentEvent): RunEvent | null {
@@ -41,11 +60,13 @@ export function agentEventToSse(ev: AgentEvent): RunEvent | null {
     case "goal":
       return { type: "goal", goal: ev.goal };
     case "usage":
-      return { type: "usage", input_tokens: ev.input_tokens, output_tokens: ev.output_tokens, context_pct: ev.context_pct, model: ev.model, provider: ev.provider, cost_usd: ev.cost_usd };
+      return { type: "usage", input_tokens: ev.input_tokens, output_tokens: ev.output_tokens, context_pct: ev.context_pct, model: ev.model, provider: ev.provider, cost_usd: ev.cost_usd, ...(ev.effort ? { effort: ev.effort } : {}) };
     case "pause":
       return { type: "pause", content: ev.message, rounds: ev.rounds };
     case "prompt":
-      return { type: "prompt", prompt_id: ev.prompt_id, prompt_type: ev.prompt_type, question: ev.question, options: ev.options, multi_select: ev.multi_select };
+      return promptSse(ev);
+    case "prompt_closed":
+      return { type: "prompt_closed", prompt_id: ev.prompt_id, content: ev.reason };
     case "iter_summary":
       return { type: "iter_summary", content: ev.content };
     case "env_changed":
@@ -85,7 +106,9 @@ export function agentTurns(deps: AgentTurnsDeps): RunTurn {
       yield { type: "error", error: "The agent this was given to no longer exists. Give the task to someone else and run it again." };
       return;
     }
-    const context: RunContext = { envKey: deps.envKey(), sopDraftMode: false, pendingDraftEvents: [], signal: input.signal };
+    // The turn's reasoning effort (a task's priority, read as the turn started) rides on the run's context, where
+    // only the agent loop's own model calls read it.
+    const context: RunContext = { envKey: deps.envKey(), sopDraftMode: false, pendingDraftEvents: [], signal: input.signal, sessionId: input.sessionId, ...(input.effort ? { effort: input.effort } : {}) };
     const model = turnModelFor(input.model, agent);
     const events = runWithContext(context, () =>
       deps.run({

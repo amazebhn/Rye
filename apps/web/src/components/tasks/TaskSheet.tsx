@@ -291,7 +291,10 @@ function Links({ links: all }: { links: TaskLink[] }) {
   );
 }
 
-const FIELD_NAMES: Record<string, string> = { title: "the title", notes: "the notes", priority: "the priority", dueAt: "the due date", dueAllDay: "the due date", remindAt: "the reminder", labels: "the labels", links: "the links", status: "the status", assignee: "the assignee", position: "the order" };
+const FIELD_NAMES: Record<string, string> = { title: "the title", notes: "the notes", priority: "the priority", dueAt: "the due date", dueAllDay: "the due date", remindAt: "the reminder", labels: "the labels", links: "the links", status: "the status", assignee: "the assignee" };
+
+/** An entry that only moved the card within its column (logged before reordering stopped being logged). */
+const isReorder = (entry: TaskActivity) => entry.action === "updated" && Object.keys(entry.changes).every((f) => f === "position");
 
 function activityLine(entry: TaskActivity, who: string): string {
   switch (entry.action) {
@@ -303,9 +306,9 @@ function activityLine(entry: TaskActivity, who: string): string {
     case "restored": return `${who} restored it`;
     case "reminded": return (entry.changes as { late?: boolean }).late ? "Rye sent the reminder, late" : "Rye sent the reminder";
     default: {
-      // Words that came with a change (an outcome) aren't a field, and a move on the Board isn't worth a line of its own.
-      const fields = [...new Set(Object.keys(entry.changes).filter((f) => f !== "outcome").map((f) => FIELD_NAMES[f] ?? f))];
-      const named = fields.length > 1 ? fields.filter((f) => f !== "the order") : fields;
+      // Words that came with a change (an outcome) aren't a field, and the order on the Board isn't activity (entries
+      // logged before the server stopped logging it are left out of the list, `isReorder`).
+      const named = [...new Set(Object.keys(entry.changes).filter((f) => f !== "outcome" && f !== "position").map((f) => FIELD_NAMES[f] ?? f))];
       return `${who} changed ${named.length > 2 ? `${named.slice(0, -1).join(", ")} and ${named.at(-1)}` : named.join(" and ")}`;
     }
   }
@@ -340,7 +343,7 @@ function Activity({ task, now, timeZone }: { task: Task; now: number; timeZone: 
       </button>
       <Collapse open={open}>
         <ol className="task-activity-list">
-          {(entries ?? []).map((entry) => {
+          {(entries ?? []).filter((entry) => !isReorder(entry)).map((entry) => {
             const outcome = (entry.changes as { outcome?: { to?: unknown } }).outcome?.to;
             // Someone else's change to your list can be taken back with one click (design §3).
             const canUndo = entry.actor !== "user" && UNDOABLE.has(entry.action);

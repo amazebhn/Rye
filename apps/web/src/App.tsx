@@ -20,13 +20,14 @@ import ChatSearchModal from "./components/shell/ChatSearch";
 import ChatHeader from "./components/chat/ChatHeader";
 import MessageList from "./components/chat/MessageList";
 import MessageInput from "./components/chat/MessageInput";
+import type { QueuedPreview } from "./components/chat/QueuedTray";
 import GoalPill from "./components/chat/GoalPill";
 import SopPanel from "./components/sops/SopPanel";
 import SkillPanel from "./components/skills/SkillPanel";
 import MemoryPanel from "./components/memory/MemoryPanel";
 import TasksPanel from "./components/tasks/TasksPanel";
 import HomeToday from "./components/tasks/HomeToday";
-import TaskToasts from "./components/tasks/TaskToasts";
+import TaskToasts, { showTaskToast } from "./components/tasks/TaskToasts";
 import { TaskSourceContext } from "./components/tasks/addAsTask";
 import TaskChatBadge from "./components/tasks/TaskChatBadge";
 import { onRunChatChanged, settleServerRun, useServerRunningChats } from "./utils/tasksApi";
@@ -45,13 +46,15 @@ import { openQuickChat, QUICK_CHAT_EVENT, type QuickChatDetail } from "./utils/q
 import { useCompanion } from "./utils/companionPrefs";
 import { notifyRunEnd, useNotifications } from "./utils/notifications";
 import { useChatFolders } from "./components/shell/useChatFolders";
-import { MAX_ATTACHMENTS, addAndUpload, readyRefs, refForServer, refKey, refLabel, type AttachmentRef, type ContextRef, type PendingAttachment } from "./utils/attachments";
+import { MAX_ATTACHMENTS, addAndUpload, readyRefs, refForServer, refKey, refLabel, sentAsPending, type AttachmentRef, type ContextRef, type PendingAttachment } from "./utils/attachments";
 import { ADD_CONTEXT_EVENT, type AddContextDetail } from "./utils/contextRefs";
+import { setBitesEnv } from "./utils/bitesApi";
 import { NOTES_PATH, notePagePath, PANEL_PATHS, parseAppPath, redirectMovedPath, settingsPath, sopPath, type AppRoute } from "./utils/routes";
 import { markNoteOpened } from "./utils/sidebarNotes";
 import type { ToolFocus } from "./components/settings/ToolsSection";
 import type { VoiceComposerState, VoiceRunObserver } from "./voice/types";
 import { matchesShortcut, readShortcut } from "./utils/shortcuts";
+import { useChatFind } from "./components/chat/ChatFind";
 
 // Voice mode (voice/VoiceMode.tsx) and everything behind it (voice detection, ONNX Runtime, Kokoro) load on first use.
 const VoiceMode = React.lazy(() => import("./voice/VoiceMode"));
@@ -84,6 +87,9 @@ function readActiveChatId(): string | undefined {
 const DRAFTS_STORAGE_KEY = "rye.drafts";
 // Draft key for a new chat that has no id yet.
 const NEW_CHAT_DRAFT = "new";
+// Draft key for ⌘K's composer (Tab in the search dialog): a new chat of its own, apart from /new's draft. Not kept
+// in localStorage.
+const SEARCH_COMPOSE_DRAFT = "search-compose";
 
 /**
  * The quick chat (components/quick/QuickChat.tsx): Rye's chat in a floating card, run through the same
@@ -152,6 +158,17 @@ function chatIdFromPath(pathname: string): string | undefined {
 }
 
 /**
+ * One message's address, `/c/<id>?m=<index>` (the CLI links what a terminal can't draw there: a chart, a diagram,
+ * an artifact): the chat, and the message's index in it, which is scrolled to once the chat is loaded.
+ */
+function messageFromLocation(): { chatId: string; index: number } | null {
+  const chatId = chatIdFromPath(window.location.pathname);
+  const m = new URLSearchParams(window.location.search).get("m");
+  if (!chatId || m === null || !/^\d{1,6}$/.test(m)) return null;
+  return { chatId, index: Number(m) };
+}
+
+/**
  * "/" is Home: the greeting, a large composer and starter prompts. NEW_CHAT_PATH is a new chat that
  * looks like any other chat (composer docked at the bottom), with the greeting as a placeholder
  * that floats away when the first message goes in. Neither has a chat id until the first send.
@@ -161,6 +178,25 @@ const NEW_CHAT_PATH = "/new";
 /** Home or a blank new chat: addresses that show no chat, even if one was open last time. */
 function isEmptyChatPath(pathname: string): boolean {
   return pathname === "/" || pathname === NEW_CHAT_PATH;
+}
+
+/**
+ * Focus the chat's composer (not Quick chat's) with the caret at the end of its text, once the page has drawn it:
+ * after ⌘K's Tab, so what was typed in search can be written on at once.
+ */
+function focusComposerAtEnd() {
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    const el = Array.from(document.querySelectorAll<HTMLElement>(".chat-input")).find((input) => !input.closest(".quick-chat, .chat-search-dialog"));
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    const selection = window.getSelection();
+    if (!selection) return;
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }));
 }
 
 function chatPath(chatId: string | undefined): string {
@@ -229,6 +265,11 @@ interface QueuedMessage {
   references?: ContextRef[];
 }
 
+/** What the composer's queued strip shows of one (QueuedTray). */
+function queuedPreview(m: QueuedMessage): QueuedPreview {
+  return { text: m.text, files: m.attachments?.length ?? 0, refs: m.references?.length ?? 0 };
+}
+
 // Live state of one chat's run. Kept with `running: false` when the run ends on a prompt.
 interface ChatRun {
   controller: AbortController;
@@ -273,6 +314,13 @@ export default function App() {
   const persistedRef = useRef<Map<string, ChatRecord>>(new Map());
   // Last /chat/history snapshot; records adopted from it are already on the server.
   const remoteRef = useRef<Map<string, ChatRecord>>(new Map());
+  // The revision of the messages this tab holds, per chat (docs/design/cli.md §3.2): set when they are loaded or
+  // saved, and named by every save that carries messages and every send. A copy that missed a turn written
+  // elsewhere (the CLI) is then reloaded instead of saved over. Kept out of the records, so learning one after a
+  // save doesn't make the chat look changed and upload it again.
+  const revisionsRef = useRef<Map<string, number>>(new Map());
+  // One save per chat at a time, each naming the revision the one before it returned (the latest record waits).
+  const saveQueueRef = useRef<Map<string, { next: ChatRecord | null }>>(new Map());
   // The URL wins; the stored id is only a fallback when the URL names no chat and isn't Home or /new
   // (e.g. a reload on /settings keeps the last chat ready for when the user goes back to it).
   const [activeChatId, setActiveChatId] = useState<string | undefined>(
@@ -328,7 +376,7 @@ export default function App() {
     const route = routeNow();
     return route.kind === "notes" ? route.path : null;
   });
-  const [noteFocus, setNoteFocus] = useState<{ line: number; token: number } | null>(null);
+  const [noteFocus, setNoteFocus] = useState<{ line: number; token: number; find?: string } | null>(null);
   // Unsent composer text per chat id (or NEW_CHAT_DRAFT).
   const [drafts, setDrafts] = useState<Record<string, string>>(readDrafts);
   const draftKey = activeChatId ?? NEW_CHAT_DRAFT;
@@ -603,6 +651,7 @@ export default function App() {
         // Details edited here while it loaded (a rename) are kept; a copy saved elsewhere since wins outright.
         const { partial: _partial, messageCount: _count, ...details } = full.updatedAt > current.updatedAt ? full : current;
         const loaded: ChatRecord = { ...details, messages: full.messages };
+        revisionsRef.current.set(id, full.revision ?? 0);
         // Nothing here differs from the server unless this tab had unsaved edits, so don't upload it back.
         const clean = current === persistedRef.current.get(id) || current === remoteRef.current.get(id);
         if (clean) remoteRef.current.set(id, loaded);
@@ -624,6 +673,24 @@ export default function App() {
     };
   }, [activeChatId, activeNeedsLoad, loadAttempt]);
   const displaySessionId = activeRun ? activeRun.sessionId : activeChat?.sessionId;
+  // A message's address (`/c/<id>?m=<index>`, opened on load or by Back/Forward): scrolled to once its chat is loaded.
+  const addressedMessageRef = useRef(messageFromLocation());
+  useEffect(() => {
+    const onPop = () => {
+      addressedMessageRef.current = messageFromLocation();
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+  useEffect(() => {
+    const wanted = addressedMessageRef.current;
+    if (!wanted || !chatsHydrated || wanted.chatId !== activeChatId || activeNeedsLoad) return;
+    addressedMessageRef.current = null;
+    const count = displayMessages.length;
+    if (count === 0) return;
+    setFocusMessage({ chatId: wanted.chatId, index: Math.min(wanted.index, count - 1), token: Date.now() });
+  }, [activeChatId, activeNeedsLoad, chatsHydrated, displayMessages.length]);
+
   // PII mode for the chat on show (utils/pii.ts): its switch is in the header's ⋯ menu. A chat with no session yet
   // (Home, a new chat) keeps the user's choice here until its first message carries it.
   const [newChatPii, setNewChatPii] = useState<boolean | null>(null);
@@ -756,6 +823,8 @@ export default function App() {
   useNotifications(chatOnScreen);
   const pickerEnvKey =
     (chatOnScreen ? (activeChat?.env ?? activeRun?.env) : undefined) ?? defaultEnv?.key;
+  // Bites underline only what the chat's environment can look up (utils/bitesApi.ts).
+  useEffect(() => setBitesEnv(pickerEnvKey), [pickerEnvKey]);
 
   // Opening a chat clears its unread flag.
   useEffect(() => {
@@ -776,7 +845,7 @@ export default function App() {
   useEffect(() => {
     try {
       // The quick chat's draft goes with it on a reload.
-      const kept = Object.entries(drafts).filter(([key, text]) => key !== QUICK_CHAT_ID && text.length <= MAX_PERSISTED_DRAFT);
+      const kept = Object.entries(drafts).filter(([key, text]) => key !== QUICK_CHAT_ID && key !== SEARCH_COMPOSE_DRAFT && text.length <= MAX_PERSISTED_DRAFT);
       if (kept.length) window.localStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(Object.fromEntries(kept)));
       else window.localStorage.removeItem(DRAFTS_STORAGE_KEY);
     } catch {
@@ -826,6 +895,8 @@ export default function App() {
         const normalized = normalizeChats((Array.isArray(loaded) ? loaded : []).map(fromSummary));
         // Seed the sync baseline so hydration doesn't re-upload what we just read.
         persistedRef.current = new Map(normalized.map((c) => [c.id, c]));
+        // A chat with no messages is whole already; the others get theirs (and their revision) when opened.
+        for (const c of normalized) if (!c.partial) revisionsRef.current.set(c.id, c.revision ?? 0);
         remoteRef.current = new Map(normalized.map((c) => [c.id, c]));
         setChats(normalized);
         const known = (id: string) => normalized.some((chat) => chat.id === id) || runsRef.current.has(id);
@@ -858,6 +929,67 @@ export default function App() {
     };
   }, []);
 
+  /**
+   * The stored chat, taken in place of this tab's copy because that copy missed a turn written elsewhere (the CLI):
+   * a save of it was refused (409 `stale`) or a message sent from it was. Nothing of the stored chat is overwritten.
+   * The tab's own unsent draft is untouched (drafts are kept apart from the chat record).
+   */
+  function takeStoredChat(stored: ChatRecord) {
+    const id = stored.id;
+    if (!Array.isArray(stored.messages) || deletedChatIdsRef.current.has(id)) return;
+    const run = runsRef.current.get(id);
+    if (run?.running) {
+      // This tab's own run is writing the chat (no other writer can run in its session meanwhile): its next save
+      // names the stored revision.
+      revisionsRef.current.set(id, stored.revision ?? 0);
+      return;
+    }
+    // A run parked on a question is superseded by the stored chat (the question may have been answered elsewhere).
+    if (run) {
+      runsRef.current.delete(id);
+      commitRuns();
+    }
+    revisionsRef.current.set(id, stored.revision ?? 0);
+    const { partial: _p, messageCount: _c, ...record } = stored;
+    const next: ChatRecord = { ...record, messages: stored.messages };
+    // Already on the server: never uploaded back.
+    remoteRef.current.set(id, next);
+    persistedRef.current.set(id, next);
+    setChats((prev) => normalizeChats(prev.map((c) => (c.id === id ? next : c))));
+  }
+
+  /** Saves one chat, one request at a time per chat, each naming the revision the tab holds. */
+  function putChat(chat: ChatRecord) {
+    const queue = saveQueueRef.current.get(chat.id);
+    if (queue) {
+      queue.next = chat;
+      return;
+    }
+    const entry: { next: ChatRecord | null } = { next: chat };
+    saveQueueRef.current.set(chat.id, entry);
+    void (async () => {
+      while (entry.next) {
+        const record = entry.next;
+        entry.next = null;
+        // A chat whose messages were never loaded is saved without them, so the server keeps its own.
+        const body = chatSaveBody(record, revisionsRef.current.get(record.id));
+        try {
+          const res = await fetch(`/chat/history/${record.id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+          const answer = (await res.json().catch(() => null)) as { revision?: number; code?: string; chat?: ChatRecord } | null;
+          if (res.ok && body.messages && typeof answer?.revision === "number") revisionsRef.current.set(record.id, answer.revision);
+          else if (res.status === 409 && answer?.code === "stale" && answer.chat) {
+            takeStoredChat(answer.chat);
+            // This tab's own run goes on writing: its latest copy is saved again against the stored revision.
+            if (runsRef.current.get(record.id)?.running && !entry.next) entry.next = chatsRef.current.find((c) => c.id === record.id) ?? null;
+          }
+        } catch {
+          // Best-effort persistence; keep UI responsive even if backend is down.
+        }
+      }
+      saveQueueRef.current.delete(chat.id);
+    })();
+  }
+
   // Persist only what actually changed. Records are replaced immutably, so a
   // reference diff against the last-synced snapshot identifies dirty chats.
   useEffect(() => {
@@ -868,14 +1000,7 @@ export default function App() {
 
       for (const chat of chats) {
         if (previous.get(chat.id) === chat || remoteRef.current.get(chat.id) === chat) continue;
-        void fetch(`/chat/history/${chat.id}`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          // A chat whose messages were never loaded is saved without them, so the server keeps its own.
-          body: JSON.stringify(chatSaveBody(chat)),
-        }).catch(() => {
-          // Best-effort persistence; keep UI responsive even if backend is down.
-        });
+        putChat(chat);
       }
 
       for (const id of previous.keys()) {
@@ -944,11 +1069,16 @@ export default function App() {
             next.push({ ...local, folderId: fresh.folderId, folderSuggestionDismissed: fresh.folderSuggestionDismissed });
             changed = true;
           }
-        } else if (fresh.updatedAt > local.updatedAt) {
+        } else if (
+          fresh.updatedAt > local.updatedAt ||
+          // Written elsewhere (a turn from the terminal) at the same clock: the revision says so.
+          (!local.partial && (fresh.revision ?? 0) > (revisionsRef.current.get(local.id) ?? 0))
+        ) {
           // Saved again elsewhere: take the server's details. Its messages aren't in the titles-only
           // list, so the chat is marked partial (never saved with messages, never sent into) and is
           // fetched again if it is on screen; what this tab already has stays visible meanwhile.
           const adopted = fresh.partial && !local.partial ? { ...fresh, messages: local.messages } : fresh;
+          if (!fresh.partial) revisionsRef.current.set(local.id, fresh.revision ?? 0);
           remoteById.set(local.id, adopted);
           next.push(adopted);
           changed = true;
@@ -969,6 +1099,7 @@ export default function App() {
       const localIds = new Set(prev.map((c) => c.id));
       for (const fresh of remote) {
         if (localIds.has(fresh.id) || deletedChatIdsRef.current.has(fresh.id)) continue;
+        if (!fresh.partial) revisionsRef.current.set(fresh.id, fresh.revision ?? 0);
         next.push(fresh);
         changed = true;
       }
@@ -1014,6 +1145,18 @@ export default function App() {
 
   // A chat of another kind (a code session) has a view of its own (chat/kinds.tsx), once the server supports the kind.
   const KindView = useKindView(activeChat);
+
+  // Find in chat (⌘F over a conversation, or ⌘K opening a message hit): Rye's own bar, since a long chat draws only a
+  // window of its messages (components/chat/ChatFind.tsx).
+  const chatFind = useChatFind({
+    chatId: activeChatId,
+    messages: displayMessages,
+    available: activePanel === "chat" && !KindView && !searchOpen && displayMessages.length > 0,
+    // Search found the message by another form of a word: no literal match there, so show the message as before.
+    onMissing: (index) => {
+      if (activeChatId) setFocusMessage({ chatId: activeChatId, index, token: Date.now() });
+    },
+  });
 
   useEffect(() => {
     const localRunning = () => [...runsRef.current].filter(([, run]) => run.running).map(([id]) => id);
@@ -1607,6 +1750,10 @@ export default function App() {
     const voiceListener = () => (voice && voiceChatRef.current === chatId ? voiceObserverRef.current : null);
     voiceListener()?.begin();
 
+    // A stored chat's revision as this tab holds it; none for a new chat or the quick chat.
+    const baseRevision = !quick && startSessionId ? revisionsRef.current.get(chatId) : undefined;
+    // Set when the server refused the send because the chat changed elsewhere: it is reloaded, nothing is saved.
+    let staleChat: ChatRecord | null = null;
     try {
       const resp = await fetch("/chat/", {
         method: "POST",
@@ -1630,16 +1777,22 @@ export default function App() {
             ? {
                 rewind: quick
                   ? { index: rewindIndex, messages: quickMessagesRef.current.map(({ role, content, id }) => ({ role, content, ...(id ? { id } : {}) })) }
-                  : { chat_id: chatId, index: rewindIndex },
+                  : { chat_id: chatId, index: rewindIndex, ...(baseRevision !== undefined ? { base_revision: baseRevision } : {}) },
               }
             : {}),
+          // The revision of the copy this is sent from: refused (409 `stale`) when a turn was written elsewhere since.
+          ...(baseRevision !== undefined ? { base_revision: baseRevision } : {}),
           ...(sending.length > 0 ? { attachments: sending.map((a) => a.id) } : {}),
           ...(pointing.length > 0 ? { references: pointing.map(refForServer) } : {}),
         }),
         signal: controller.signal,
       });
       if (!resp.ok || !resp.body) {
-        const detail = (await resp.json().catch(() => null)) as { error?: string } | null;
+        const detail = (await resp.json().catch(() => null)) as { error?: string; code?: string; chat?: ChatRecord } | null;
+        if (resp.status === 409 && detail?.code === "stale" && detail.chat && !quick) {
+          staleChat = detail.chat;
+          throw new Error(detail.error ?? "This chat changed elsewhere.");
+        }
         throw new Error(detail?.error ?? `HTTP ${resp.status}`);
       }
 
@@ -1664,7 +1817,10 @@ export default function App() {
               args?: Record<string, unknown>;
             };
 
-            if (event.type === "session" && event.session_id) {
+            if (event.type === "chat_revision" && event.chat_id && typeof event.revision === "number") {
+              // This edit or retry cut the stored chat: the saves that follow name the revision it left.
+              revisionsRef.current.set(event.chat_id, event.revision);
+            } else if (event.type === "session" && event.session_id) {
               currentSessionId = event.session_id;
               patchRun({ sessionId: event.session_id });
               saveChat(event.session_id, localMessages);
@@ -1822,6 +1978,8 @@ export default function App() {
                     : {}),
                 model: event.model ?? meta.model,
                 provider: event.provider ?? meta.provider,
+                // A task run's effort (its priority), as the server's own copy of the reply records it (applyRunEvent).
+                ...(typeof event.effort === "string" && event.effort ? { effort: event.effort } : {}),
               }));
             } else if (event.type === "iter_summary" && event.content) {
               // Attach the LLM-generated summary to the most recent completed turn
@@ -1836,6 +1994,22 @@ export default function App() {
                 }
                 return updated;
               });
+            } else if (event.type === "prompt" && event.prompt_type && event.question && event.live && event.prompt_subagent) {
+              // A subagent's question (its MCP approval): the run goes on while it waits, so it neither ends the run
+              // nor is saved with the chat; it is answered at /chat/approvals/:id and closed by `prompt_closed`.
+              const live: PendingPrompt = {
+                id: event.prompt_id ?? crypto.randomUUID(),
+                type: event.prompt_type,
+                question: event.question,
+                options: event.options,
+                live: true,
+                subagent: event.prompt_subagent,
+                ...(event.prompt_pii ? { pii: event.prompt_pii } : {}),
+                ...(event.prompt_tool ? { tool: event.prompt_tool } : {}),
+              };
+              patchRun({ prompt: live });
+            } else if (event.type === "prompt_closed" && event.prompt_id) {
+              if (runsRef.current.get(chatId)?.prompt?.id === event.prompt_id) patchRun({ prompt: null });
             } else if (event.type === "prompt" && event.prompt_type && event.question) {
               hadPrompt = true;
               currentPrompt = {
@@ -1844,6 +2018,8 @@ export default function App() {
                 question: event.question,
                 options: event.options,
                 ...(event.multi_select ? { multiSelect: true } : {}),
+                ...(event.prompt_pii ? { pii: event.prompt_pii } : {}),
+                ...(event.prompt_tool ? { tool: event.prompt_tool } : {}),
               };
               patchRun({ prompt: currentPrompt });
               voiceListener()?.prompt(currentPrompt);
@@ -1902,7 +2078,33 @@ export default function App() {
         saveChat(currentSessionId ?? chatId, streamPaused ? markLastPaused(localMessages) : localMessages, currentPrompt);
       }
     } catch (err) {
-      if (err instanceof Error && err.name === "AbortError") {
+      if (staleChat) {
+        // Sent from a copy that missed a turn written elsewhere (the CLI): nothing ran. The chat is reloaded, and
+        // what was sent goes back in the composer to send again (before anything typed since).
+        aborted = true;
+        const run = runsRef.current.get(chatId);
+        if (run?.controller === controller) {
+          runsRef.current.delete(chatId);
+          commitRuns();
+        }
+        takeStoredChat(staleChat);
+        if (fromComposer || overrideText === undefined) {
+          setDrafts((prev) => {
+            const cur = prev[draftKey] ?? "";
+            return { ...prev, [draftKey]: cur.trim() ? `${text}\n\n${cur}` : text };
+          });
+          if (sending.length > 0) updateFiles(draftKey, (items) => [...items, ...sentAsPending(sending)].slice(0, MAX_ATTACHMENTS));
+          for (const ref of pointing) addRef(draftKey, ref);
+        }
+        showTaskToast({
+          key: `stale-${chatId}`,
+          icon: "alert",
+          title: "This chat changed elsewhere",
+          detail: "It was reloaded with the new messages. Your message is back in the box to send again.",
+          actions: [],
+          timeoutMs: 8_000,
+        });
+      } else if (err instanceof Error && err.name === "AbortError") {
         aborted = true;
         patchMeta(() => ({ finishedAt: Date.now(), status: "stopped" }));
         // Persist whatever was streamed before the user hit stop
@@ -1939,7 +2141,8 @@ export default function App() {
         setChats((prev) => prev.map((c) => (c.id === chatId && !c.unread ? { ...c, unread: true } : c)));
       }
       // Drain this chat's queue only; other chats drain when their own runs finish.
-      const next = deleted || hadPrompt ? undefined : messageQueueRef.current.find((m) => m.chatId === chatId);
+      // Not after a refused stale send either: the queue's messages were written against the copy just replaced.
+      const next = deleted || hadPrompt || staleChat ? undefined : messageQueueRef.current.find((m) => m.chatId === chatId);
       if (next) {
         updateQueue((q) => q.filter((m) => m !== next));
         const baseMessages = streamPaused ? markLastPaused(localMessages) : localMessages;
@@ -1993,6 +2196,17 @@ export default function App() {
   }
 
   function answerPrompt(answer: string, target: ChatTarget = mainTarget) {
+    // A subagent's question is answered in place: the run is still going, and only that subagent waits for it.
+    const asked = target.prompt;
+    if (asked?.live && asked.subagent) {
+      dismissPrompt(target.chatId);
+      void fetch(`/chat/approvals/${encodeURIComponent(asked.id)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ answer, session_id: target.sessionId ?? undefined }),
+      }).catch(() => {});
+      return;
+    }
     const kind = target.prompt && isPermissionPrompt(target.prompt) ? "approval" : "answer";
     dismissPrompt(target.chatId);
     void sendMessage(answer, undefined, undefined, kind, undefined, undefined, target);
@@ -2063,12 +2277,49 @@ export default function App() {
     () => ({
       goal: true,
       newChat: () => slashActionsRef.current.newChat(),
-      search: () => setSearchOpen(true),
       quickChat: () => openQuickChat(),
     }),
     [],
   );
-  const quickSlash = useMemo(() => ({ search: () => setSearchOpen(true) }), []);
+  // Quick chat: lists and files, but nothing that leaves the card (⌘K opens search from anywhere).
+  const quickSlash = useMemo(() => ({}), []);
+  // ⌘K's composer: /goal, SOPs, tools, tasks, agents and files, but nothing that would leave the dialog.
+  const searchComposeSlash = useMemo(() => ({ goal: true }), []);
+
+  /**
+   * Enter in ⌘K's composer: a new chat, exactly as sending from /new (the model a new chat starts on, a new id, the
+   * address replaced by the chat's), then the dialog closes onto it with the reply streaming and focus in its composer.
+   */
+  function sendFromSearch() {
+    const files = fileDraftsRef.current[SEARCH_COMPOSE_DRAFT] ?? [];
+    if (files.some((a) => a.status === "uploading")) return;
+    const hasText = (drafts[SEARCH_COMPOSE_DRAFT] ?? "").trim().length > 0;
+    if (!hasText && !files.some((a) => a.status === "ready") && !(refDraftsRef.current[SEARCH_COMPOSE_DRAFT]?.length)) return;
+    startNewChat();
+    setActivePanel("chat");
+    // What startNewChat puts in the picker, read by sendMessage before the next render does.
+    selectedModelRef.current = readLastModel();
+    void sendMessage(undefined, undefined, undefined, undefined, undefined, undefined, {
+      chatId: undefined,
+      draftKey: SEARCH_COMPOSE_DRAFT,
+      messages: [],
+      sessionId: undefined,
+      prompt: null,
+      loading: false,
+    });
+    setSearchOpen(false);
+    focusComposerAtEnd();
+  }
+
+  // Edit on a queued message: out of the queue and back into the composer it came from, text (before anything
+  // typed since), files and references, to send again when ready.
+  function takeBackQueued(item: QueuedMessage, key: string) {
+    updateQueue((q) => q.filter((m) => m !== item));
+    const cur = drafts[key] ?? "";
+    setDraft(key, cur.trim() ? `${item.text}\n\n${cur}` : item.text);
+    if (item.attachments?.length) updateFiles(key, (items) => [...items, ...sentAsPending(item.attachments!)].slice(0, MAX_ATTACHMENTS));
+    for (const ref of item.references ?? []) addRef(key, ref);
+  }
 
   return (
     <SidebarControlContext.Provider value={sidebarControl}>
@@ -2188,6 +2439,7 @@ export default function App() {
             else setArtifactsPanel({ sessionId: displaySessionId, view: { kind: "list" } });
           }}
           onHandoff={displaySessionId ? () => void sendMessage(HANDOFF_PROMPT) : undefined}
+          onFind={activePanel === "chat" && !KindView && displayMessages.length > 0 ? () => chatFind.open() : undefined}
           titleExtra={activeChat?.kind === "run" ? <TaskChatBadge chatId={activeChatId} chatTitle={activeChat.title} /> : undefined}
           pii={chatPii.available ? { enabled: chatPii.state.enabled, fromDefault: chatPii.state.source === "environment", onChange: chatPii.set } : undefined}
           env={{ value: pickerEnvKey, onChange: changeEnv }}
@@ -2213,6 +2465,7 @@ export default function App() {
               <MessageInput
                 variant="hero"
                 slash={mainSlash}
+                chatId={activeChatId}
                 // Voice mode runs in a chat laid out like any other (composer docked): a blank new chat, or this empty agent chat.
                 onVoiceMode={startVoice}
                 input={input}
@@ -2258,6 +2511,7 @@ export default function App() {
           chatId={activeChatId}
           enableQuoteActions
           focusMessage={focusMessage && focusMessage.chatId === activeChatId ? focusMessage : undefined}
+          find={chatFind.view}
           sessionId={displaySessionId ?? ""}
           loading={loading}
           isViewingInflight={isViewingInflight || remoteRunning}
@@ -2272,6 +2526,8 @@ export default function App() {
         />
         </TaskSourceContext.Provider>
         </ArtifactsPanelContext.Provider>
+        {/* Find in chat: floats over the top right of the messages, taking no room (styles/find-bar.css). */}
+        {chatFind.bar}
         </div>
         {voiceOn && (
           // Voice mode draws nothing of its own: it listens and speaks, and tells the composer below what to show.
@@ -2293,6 +2549,7 @@ export default function App() {
         )}
         <MessageInput
           slash={mainSlash}
+          chatId={activeChatId}
           toolbarStatus={
             activeChatId && chatGoals[activeChatId] ? (
               <GoalPill
@@ -2309,13 +2566,12 @@ export default function App() {
           // The server working in this chat by itself (a task's run) can be stopped from here like a run of this tab's.
           isViewingInflight={isViewingInflight || serverWorkingHere}
           placeholder={serverWorkingHere && !activeRun?.running ? "Working on the task. Stop it to step in…" : undefined}
-          queued={activeQueue.map((m) => m.text)}
+          queued={activeQueue.map(queuedPreview)}
           onEditQueued={(i) => {
             const item = activeQueue[i];
             if (!item) return;
-            updateQueue((q) => q.filter((m) => m !== item));
-            setInput(input.trim() ? `${item.text}\n\n${input}` : item.text);
-            document.querySelector<HTMLTextAreaElement>(".chat-input")?.focus();
+            takeBackQueued(item, draftKey);
+            focusComposerAtEnd();
           }}
           onRemoveQueued={(i) => {
             const item = activeQueue[i];
@@ -2352,9 +2608,10 @@ export default function App() {
           agentName={(id) => agentById.get(id)?.name}
           onClose={() => setSearchOpen(false)}
           onOpenAgent={openAgentChat}
-          onOpenNote={(path, line) => {
-            // The token makes opening the same hit twice go to its line again.
-            setNoteFocus(line === undefined ? null : { line, token: Date.now() });
+          onOpenNote={(path, line, find) => {
+            // The token makes opening the same hit twice go to its line again. With `find`, the note opens with its
+            // find bar on the query, at the match on that line.
+            setNoteFocus(line === undefined ? null : { line, token: Date.now(), find });
             openPage(notePagePath(path));
           }}
           onNewChat={(draft) => {
@@ -2363,10 +2620,43 @@ export default function App() {
             // What was typed in search becomes the new chat's draft, ready to send or edit.
             if (draft) setDraft(NEW_CHAT_DRAFT, draft);
           }}
-          onOpen={(chatId, messageIndex) => {
+          compose={{
+            // Tab: the dialog becomes this composer (the chat's own, compact, like Quick chat's), with what was typed
+            // as its draft under a key of its own; Enter starts a new chat with it (sendFromSearch).
+            draft: drafts[SEARCH_COMPOSE_DRAFT] ?? "",
+            setDraft: (text) => setDraft(SEARCH_COMPOSE_DRAFT, text),
+            render: () => (
+              // The docked composer's own variant, so the floating input has the chat's sizes (shell.css drops its rule).
+              <MessageInput
+                hideModelPicker
+                slash={searchComposeSlash}
+                input={drafts[SEARCH_COMPOSE_DRAFT] ?? ""}
+                loading={false}
+                isViewingInflight={false}
+                onStop={() => undefined}
+                onInput={(text) => setDraft(SEARCH_COMPOSE_DRAFT, text)}
+                onSend={sendFromSearch}
+                attachments={fileDrafts[SEARCH_COMPOSE_DRAFT] ?? []}
+                onAddFiles={(files) => addFiles(SEARCH_COMPOSE_DRAFT, files)}
+                onRemoveAttachment={(key) => removeFile(SEARCH_COMPOSE_DRAFT, key)}
+                references={refDrafts[SEARCH_COMPOSE_DRAFT] ?? []}
+                onAddReference={(ref) => addRef(SEARCH_COMPOSE_DRAFT, ref)}
+                onRemoveReference={(key) => removeRef(SEARCH_COMPOSE_DRAFT, key)}
+                placeholder="Message a new chat…"
+              />
+            ),
+          }}
+          onOpen={(chatId, messageIndex, find) => {
             const chat = chatsRef.current.find((c) => c.id === chatId);
             if (!chat) return;
             switchToChat(chat);
+            if (messageIndex !== undefined && find) {
+              // A message hit opens the chat's find bar on the query, at that message's match (ChatFind falls back to
+              // showing the message when it holds no literal match).
+              setFocusMessage(null);
+              chatFind.open({ chatId, query: find, at: messageIndex });
+              return;
+            }
             // The token makes opening the same result twice scroll to it again.
             setFocusMessage(messageIndex === undefined ? null : { chatId, index: messageIndex, token: Date.now() });
           }}
@@ -2460,13 +2750,11 @@ export default function App() {
             input={drafts[QUICK_CHAT_ID] ?? ""}
             loading={quickTarget.loading}
             isViewingInflight={Boolean(quickRun)}
-            queued={quickQueue.map((m) => m.text)}
+            queued={quickQueue.map(queuedPreview)}
             onEditQueued={(i) => {
               const item = quickQueue[i];
               if (!item) return;
-              updateQueue((q) => q.filter((m) => m !== item));
-              const cur = drafts[QUICK_CHAT_ID] ?? "";
-              setDraft(QUICK_CHAT_ID, cur.trim() ? `${item.text}\n\n${cur}` : item.text);
+              takeBackQueued(item, QUICK_CHAT_ID);
               focusQuickChatComposer();
             }}
             onRemoveQueued={(i) => {

@@ -9,6 +9,12 @@
   /* The hearts' outline: a deeper pink, like the animal's dark outline. */
   --companion-line: color-mix(in srgb, var(--accent-pink-alt) 60%, var(--main-fg));
 }
+/* Petting: an open hand while the pointer is on the animal. The layer takes no pointer, so Companion.tsx sets this on
+   <html> for as long as the hand is on it, over whatever is underneath (the composer's text included). */
+html.companion-petting,
+html.companion-petting * {
+  cursor: grab !important;
+}
 /* Drawn small and scaled up with hard edges: a little pixelated. Its size is set by the renderer, so that each drawn
    pixel covers a whole number of screen pixels. */
 .companion {

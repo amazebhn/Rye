@@ -1,0 +1,404 @@
+/*
+ * Bites (docs/design/bites.md §3.5, §4, §7.4): the underline on a recognised value, its card, and Settings → Bites.
+ * Tokens only. Imported by components/chat/BiteMark.tsx and components/settings/BitesSection.tsx.
+ */
+
+/* ── The mark ───────────────────────────────────────────────────────────────
+ * A button with no box: the text keeps its own colour, size and weight, only a dotted line under it says it has a
+ * definition (like <abbr>). It adds nothing to the line box, so a mark appearing moves nothing. */
+.bite-mark {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  line-height: inherit;
+  text-align: inherit;
+  vertical-align: baseline;
+  cursor: pointer;
+  user-select: text;
+  -webkit-user-select: text;
+  text-decoration: underline dotted 1px;
+  text-decoration-color: var(--main-fg-faint);
+  text-underline-offset: 3px;
+  border-radius: 2px;
+}
+.bite-mark:hover,
+.bite-mark.is-open { text-decoration-color: var(--main-accent); }
+.bite-mark:focus-visible { outline: none; box-shadow: var(--focus-ring); text-decoration-color: var(--main-accent); }
+/* A whole code span that is one value: the span keeps its look, the line goes under it. */
+.bite-mark > code { text-decoration: inherit; text-decoration-color: inherit; }
+
+/* ── The card ───────────────────────────────────────────────────────────────
+ * A record's profile on the .ref-card surface, at one fixed width (the screen less 24px on a phone): one header row
+ * (the kind, the value, Copy, ⋯), the fields two to a row (one on a phone), and a one-line foot. The answer's rows
+ * are reserved from the first frame (--bite-rows, --bite-fields: reservedLayout), so it doesn't grow on arrival. */
+.ref-card.bite-card {
+  width: min(380px, calc(100vw - 24px));
+  min-width: 0;
+  max-width: none;
+  padding: 6px 10px 6px 12px;
+}
+.bite-card-inner { display: flex; flex-direction: column; min-width: 0; }
+.bite-card-head { display: flex; align-items: center; gap: 2px; height: 30px; min-width: 0; }
+/* The value and its ⓘ: the value gives way first, the ⓘ stays beside it. */
+.bite-card-id { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; }
+/* The value is a button that copies it: the code face, no box, a faint tint on hover. "Copied" is stacked in the
+ * same grid cell and swapped in for 1.5 s, so the button keeps its width. */
+.bite-card-value {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: inline-grid;
+  height: 24px;
+  margin-left: -4px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--main-fg);
+  font: inherit;
+  text-align: left;
+  cursor: copy;
+}
+.bite-card-value > * { grid-area: 1 / 1; min-width: 0; align-self: center; }
+.bite-card-value > code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 500;
+  color: inherit;
+  background: none;
+  padding: 0;
+}
+.bite-card-copied {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  visibility: hidden;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--main-fg-muted);
+  font-size: 12px;
+}
+.bite-card-value.is-copied > code { visibility: hidden; }
+.bite-card-value.is-copied > .bite-card-copied { visibility: visible; }
+.bite-card-value:hover { background: var(--main-surface); }
+.bite-card-value:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.bite-card-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--main-fg-muted);
+  cursor: pointer;
+}
+.bite-card-icon-btn:hover,
+.bite-card-icon-btn.active { background: var(--main-surface); color: var(--main-fg); }
+.bite-card-icon-btn:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+/* The card's ⋯ menu opens over it, in the menus' layer. */
+.bite-card .code-menu-pop { z-index: 500; }
+.bite-card-menu { min-width: 220px; }
+
+/* The ⓘ: the bite's type, where the answer came from, how long it took, the description (infoRows). Inside the card
+ * so the card stays open while the pointer is on it; in the card's layer, above its fields; kept on screen. */
+.bite-card-info { position: relative; display: inline-flex; flex-shrink: 0; }
+.bite-card-info-btn { width: 22px; height: 22px; }
+.bite-card-info-pop {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: -6px;
+  z-index: 2;
+  width: max-content;
+  min-width: 200px;
+  max-width: min(300px, calc(100vw - 24px));
+  padding: 8px 10px;
+  border: 1px solid var(--sidebar-menu-border);
+  border-radius: var(--radius-md);
+  background: var(--sidebar-menu-bg);
+  box-shadow: var(--shadow-float);
+  color: var(--main-fg);
+  font-size: 12px;
+  line-height: 17px;
+  white-space: normal;
+}
+.bite-card-info-pop dl { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; row-gap: 3px; margin: 0; }
+.bite-card-info-pop dl > div { display: contents; }
+.bite-card-info-pop dt { color: var(--main-fg-muted); }
+.bite-card-info-pop dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+
+/* The answer's place: --bite-rows rows of two fields (or --bite-fields rows of one on a phone), reserved. */
+.bite-card-body {
+  --bite-row: 34px;
+  --bite-gap: 4px;
+  min-height: max(0px, calc(var(--bite-rows, 0) * var(--bite-row) + (var(--bite-rows, 0) - 1) * var(--bite-gap)));
+  padding: 6px 0 2px;
+  border-top: 1px solid var(--main-border);
+  box-sizing: content-box;
+}
+.bite-card-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: var(--bite-row);
+  column-gap: 14px;
+  row-gap: var(--bite-gap);
+  margin: 0;
+}
+.bite-card-field { display: flex; flex-direction: column; justify-content: center; gap: 1px; min-width: 0; }
+.bite-card-field.is-wide { grid-column: 1 / -1; }
+.bite-card-field dt,
+.bite-card-field dd { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bite-card-field dt { color: var(--main-fg-muted); font-size: 11px; line-height: 14px; }
+.bite-card-field dd { font-size: 13px; line-height: 18px; height: 18px; font-variant-numeric: tabular-nums; }
+.bite-card-tag.skill-badge { display: inline-flex; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: top; }
+.bite-card-skeleton {
+  display: inline-block;
+  width: 70%;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--main-surface);
+  vertical-align: middle;
+}
+.bite-card-skeleton.is-label { width: 45%; height: 6px; }
+.bite-card-fields.is-waiting[aria-busy="true"] .bite-card-skeleton { animation: bite-pulse 1.2s ease-in-out infinite; }
+@keyframes bite-pulse { 50% { opacity: 0.45; } }
+
+.bite-card-message { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
+.bite-card-message > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.bite-card-error { color: var(--color-danger); }
+.bite-card-text-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--main-fg);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.bite-card-text-btn:hover { background: var(--main-surface); }
+.bite-card-text-btn:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.bite-card-link { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; color: var(--main-accent); }
+
+/* The pager, in the head when several rows matched: ‹ 1 of 5 ›. */
+.bite-card-pager { display: inline-flex; align-items: center; flex-shrink: 0; margin-right: 2px; }
+.bite-card-pager-count { min-width: 38px; text-align: center; font-size: 11.5px; color: var(--main-fg); font-variant-numeric: tabular-nums; }
+
+/* A phone: the card is the sheet's width, one field to a row, label beside value. */
+@media (max-width: 767px) {
+  .bite-card-body {
+    --bite-row: 24px;
+    --bite-gap: 0px;
+    min-height: calc(var(--bite-fields, 0) * var(--bite-row));
+  }
+  .bite-card-fields { grid-template-columns: minmax(0, 1fr); }
+  .bite-card-field { display: grid; grid-template-columns: minmax(0, 38%) minmax(0, 1fr); align-items: center; gap: 10px; }
+  .bite-card-field dt { font-size: 12.5px; line-height: 18px; }
+  .bite-card-field dd { font-size: 14px; line-height: 20px; height: 20px; }
+}
+.bite-card-spin { flex-shrink: 0; animation: spin 0.9s linear infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .bite-card-spin,
+  .bite-card-fields.is-waiting[aria-busy="true"] .bite-card-skeleton { animation: none; }
+}
+
+/* ── Settings → Bites ─────────────────────────────────────────────────────── */
+.bites-list .is-off .settings-task-name,
+.bites-card.is-off .bites-name { color: var(--main-fg-muted); }
+.bites-row-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.bites-row-open:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: var(--radius-sm); }
+.bites-row-desc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A card's title is a button (it opens the editor) that must read as the other list pages' card titles (sop-card):
+ * plain text on the card, no fill or frame (the browser's own button look showed as a grey box), like MCP's. */
+.bites-card .sop-card-header { align-items: center; }
+.bites-open {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-fg);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+}
+.bites-open > svg { flex-shrink: 0; color: var(--main-fg-muted); }
+.bites-open:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 3px; border-radius: var(--radius-xs); }
+.bites-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bites-shape {
+  margin: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+.bites-card { cursor: pointer; }
+
+.bites-modal { width: 720px; }
+.bites-form-heading {
+  margin: 22px 0 2px;
+  padding-top: 14px;
+  border-top: 1px solid var(--main-border);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--main-fg);
+}
+.bites-form-heading .form-label-hint { font-weight: 400; }
+.bites-choice { align-self: flex-start; }
+.bites-mono { font-family: 'Fira Code', 'Menlo', monospace; font-size: 12.5px; }
+.bites-desc { resize: vertical; min-height: 52px; }
+.bites-sql { resize: vertical; min-height: 84px; line-height: 1.5; }
+.bites-samples { resize: vertical; min-height: 64px; }
+/* Scoped to the form: the shared .form-input / .settings-select rules are width: 100% at the same specificity. */
+.bites-form .bites-select { width: auto; min-width: 0; }
+.bites-form .bites-num { width: 72px; flex: none; padding-right: 4px; }
+.bites-parts { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.bites-part { display: flex; align-items: center; gap: 6px; }
+.bites-part-kind,
+.bites-part-to { color: var(--main-fg-muted); font-size: 12.5px; white-space: nowrap; }
+.bites-part-kind { width: 140px; flex: none; }
+.bites-form .bites-part-chars { flex: 1; width: auto; min-width: 0; }
+.bites-form .bites-part-literal { flex: 1; min-width: 0; }
+.bites-row-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.bites-options { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 10px; }
+.bites-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--main-fg); }
+.bites-form .bites-check .settings-select { width: auto; }
+.bites-shape-line { margin: 10px 0 0; font-size: 12.5px; color: var(--main-fg-muted); min-height: 18px; }
+.bites-shape-line.is-problem { color: var(--color-danger); }
+.bites-hint { margin: 2px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--main-fg-muted); }
+.bites-sample-list { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 4px 0 0; padding: 0; list-style: none; min-height: 18px; font-size: 12px; }
+.bites-sample-list li { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.bites-sample-list li code { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bites-sample-list .is-match { color: var(--indicator-ok); }
+.bites-sample-list .is-miss { color: var(--main-fg-muted); }
+.bites-sample-word { color: var(--main-fg-muted); }
+.bites-warning { margin: 6px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--indicator-warn); }
+
+.bites-column { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+.bites-lookup { margin: 6px 0 0; padding: 10px 12px 12px; border: 1px solid var(--main-border); border-radius: var(--radius-md); display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.bites-lookup-legend { display: inline-flex; align-items: center; gap: 6px; padding: 0 4px; font-size: 12.5px; font-weight: 600; }
+.bites-lookup-where { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.bites-form .bites-lookup-where > .form-input { flex: 1; min-width: 120px; width: auto; }
+.bites-timeout { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--main-fg-muted); }
+.bites-field { display: grid; grid-template-columns: minmax(0, 160px) minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+.bites-field-col { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.bites-try { display: flex; gap: 6px; margin-top: 4px; }
+.bites-form .bites-try .form-input { flex: 1; min-width: 0; width: auto; }
+.bites-try-answer { min-height: 20px; }
+.bites-field-picks { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.bites-field-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--main-fg-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.bites-field-pick.is-on { color: var(--main-fg); background: var(--main-surface); }
+.bites-field-pick:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.bites-field-pick:disabled { cursor: default; }
+
+/* The column picker: a search over the catalog's table and column names, results in one ruled box under it. */
+.bites-picker { display: flex; flex-direction: column; gap: 6px; margin-bottom: 4px; }
+.bites-picker-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-md);
+  background: var(--main-bg);
+  color: var(--main-fg-muted);
+}
+.bites-picker-field:focus-within { border-color: var(--main-accent); box-shadow: var(--focus-ring); }
+.bites-picker-input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: none; color: var(--main-fg); font: inherit; font-size: 13px; outline: none; }
+.bites-picker-input::-webkit-search-cancel-button { display: none; }
+.bites-picker-results { max-height: 220px; overflow-y: auto; border: 1px solid var(--main-border); border-radius: var(--radius-md); padding: 2px 10px; }
+.bites-picker-results ul { margin: 0; padding: 0; list-style: none; }
+.bites-picker-results > .bites-hint { margin: 6px 0; }
+.bites-picker-table { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; min-width: 0; }
+.bites-picker-table + .bites-picker-table { border-top: 1px solid var(--main-border); }
+.bites-picker-where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: 'Fira Code', 'Menlo', monospace; font-size: 12px; }
+.bites-picker-conn { color: var(--main-fg-muted); margin-right: 6px; }
+.bites-picker-db { color: var(--main-fg-muted); }
+.bites-picker-name { color: var(--main-fg); font-weight: 600; }
+.bites-picker-cols { display: flex; flex-wrap: wrap; gap: 4px; }
+.bites-picker-cols .bites-field-pick { font-family: 'Fira Code', 'Menlo', monospace; font-size: 11.5px; }
+.bites-field-pick.is-hit:not(.is-on) { color: var(--main-fg); border-color: var(--main-fg-faint); }
+.bites-picker-note { margin-bottom: 4px; }
+
+/* "Edit with AI" sits at the footer's left, away from Cancel and Save. */
+.bites-ai-btn { margin-right: auto; display: inline-flex; align-items: center; gap: 6px; }
+
+/* Edit with AI: the shared AI Editor (AiEditorSheet), floating over the page's right like the floating Artifacts card. */
+@media (min-width: 768px) {
+  .bites-ai-sheet .sop-chat-sheet {
+    position: fixed;
+    top: 8px;
+    right: 12px;
+    bottom: 12px;
+    z-index: 160;
+    width: min(400px, calc(100vw - 24px));
+    overflow: hidden;
+    border: 1px solid var(--sidebar-menu-border);
+    border-radius: var(--radius-2xl);
+    background: var(--sidebar-menu-bg);
+    box-shadow: var(--sidebar-menu-shadow);
+  }
+  :root[data-theme="dark"] .bites-ai-sheet .sop-chat-sheet { --main-bg: var(--sidebar-menu-bg); }
+}
+
+@media (max-width: 767px) {
+  /* The connection and the remove button on one row, database, table and column under them. */
+  .bites-column { grid-template-columns: repeat(3, minmax(0, 1fr)) auto; }
+  .bites-column > select { grid-column: 1 / 4; }
+  .bites-column > .icon-btn { grid-row: 1; grid-column: 4; }
+  .bites-part-kind { width: auto; }
+  .bites-field { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
+}

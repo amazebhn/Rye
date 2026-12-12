@@ -146,6 +146,28 @@ describe("/tasks/ routes", () => {
     expect(list.tasks.map((x) => x.title)).toEqual(["Still mine"]);
   }));
 
+  test("a task by its number, however long ago it closed; deleted, purged and unknown numbers are 404", tasks(async (t) => {
+    const r = routes(t);
+    expect((await r.get("/number/1")).status).toBe(404);
+    const { task: first } = await r.json<{ task: Task }>(r.post("/", { title: "Old work" }));
+    const { task: second } = await r.json<{ task: Task }>(r.post("/", { title: "Kept" }));
+    await r.patch(`/${first.id}`, { status: "done" });
+    // Closed long ago: out of the list, still reachable by number.
+    t.clock.now += 90 * 24 * HOUR;
+    expect((await r.list("?status=all")).tasks.map((x) => x.number)).toEqual([second.number]);
+    const byNumber = await r.get(`/number/${first.number}`);
+    expect(byNumber.status).toBe(200);
+    expect((await r.json<{ task: Task }>(byNumber)).task).toMatchObject({ id: first.id, number: first.number, title: "Old work", status: "done" });
+    expect((await r.get("/number/99")).status).toBe(404);
+    expect((await r.get("/number/0")).status).toBe(404);
+    // Deleted: gone by number too, and so after the purge.
+    await r.del(`/${second.id}`);
+    expect((await r.get(`/number/${second.number}`)).status).toBe(404);
+    t.clock.now += 8 * 24 * HOUR;
+    r.service.store()?.purge(t.clock.now);
+    expect((await r.get(`/number/${second.number}`)).status).toBe(404);
+  }));
+
   test("priority by PATCH and quick add; comments: add, page, edit, delete, local origin only", tasks(async (t) => {
     const r = routes(t);
     const task = await r.create({ line: "fix the login page !urgent friday" });
@@ -186,6 +208,48 @@ describe("/tasks/ routes", () => {
       expect((await r.call(method, path, body, { "Content-Type": "text/plain" })).status).toBe(415);
       expect((await r.call(method, path, body, { ...JSON_HEADERS, Origin: "https://evil.example" })).status).toBe(403);
     }
+  }));
+
+  test("search with comments=1 finds tasks by their comments, never by a deleted one, and says which comment", tasks(async (t) => {
+    const r = routes(t);
+    type Found = TaskListResponse & { commentMatches?: Array<{ taskId: number; commentId: number; author: string; line: string; at: number }> };
+    const list = (query: string) => r.json<Found>(r.get(`/${query}`));
+    const wire = await r.create({ title: "Pay the invoice" });
+    const fence = await r.create({ title: "Paint the fence" });
+    const plain = await r.create({ title: "Wire fee refund", notes: "ask the bank" });
+    t.clock.now += HOUR;
+    r.service.addComment(wire.id, "Checked with accounting.\nThe wire fee was charged twice", "agt_marvin");
+    t.clock.now += HOUR;
+    const newer = r.service.addComment(wire.id, "Wire went out on Friday");
+    const gone = r.service.addComment(fence.id, "Use the wire brush first");
+    r.service.removeComment(fence.id, gone.id);
+
+    // Without the flag comments don't count, and the answer has no commentMatches.
+    const off = await list("?q=wire");
+    expect(off.tasks.map((x) => x.id)).toEqual([plain.id]);
+    expect(off.commentMatches).toBeUndefined();
+
+    // With it, the task found by a comment is in the list (in the list's order); the one matching by itself needs none.
+    const on = await list("?q=wire&comments=1");
+    expect(on.tasks.map((x) => x.id).sort()).toEqual([wire.id, plain.id].sort());
+    // Both comments hold "wire": the newest wins the tie.
+    expect(on.commentMatches).toEqual([{ taskId: wire.id, commentId: newer.id, author: "user", line: "Wire went out on Friday", at: newer.at }]);
+
+    // Words split between the task and its comments; the comment holding most of what is missing is shown, at its line.
+    const split = await list("?q=invoice%20charged%20twice&comments=1");
+    expect(split.tasks.map((x) => x.id)).toEqual([wire.id]);
+    expect(split.commentMatches).toEqual([expect.objectContaining({ taskId: wire.id, author: "agt_marvin", line: "The wire fee was charged twice" })]);
+
+    // A word no comment and no task has finds nothing; LIKE's own characters are plain text.
+    expect((await list("?q=invoice%20nowhere&comments=1")).tasks).toEqual([]);
+    expect((await list("?q=50%25_off&comments=1")).tasks).toEqual([]);
+    // Non-ASCII words are compared without SQL's help.
+    r.service.addComment(fence.id, "Émile says the café paint is fine");
+    expect((await list("?q=émile&comments=1")).commentMatches).toEqual([expect.objectContaining({ taskId: fence.id, line: "Émile says the café paint is fine" })]);
+
+    // A deleted task isn't found by its comments either.
+    await r.del(`/${wire.id}`);
+    expect((await list("?q=friday&comments=1")).tasks).toEqual([]);
   }));
 
   test("events: changes and due reminders reach a listening tab, which then stops counting when it goes", tasks(async (t) => {

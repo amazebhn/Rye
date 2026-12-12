@@ -80,15 +80,27 @@ export interface TaskContextRef {
 }
 
 /**
+ * A value the user asked about from a bite's card ("Ask about this", components/chat/BiteMark.tsx): the server is sent
+ * the bite's id and the value, and tells the model what the bite is; no lookup goes with it. `name` is the chip's.
+ */
+export interface BiteContextRef {
+  type: "bite";
+  bite: number;
+  name: string;
+  value: string;
+}
+
+/**
  * What the user points a message at: an SOP or tool (the + menu's "Use an SOP" / "Use a tool"),
- * a task (typing "#" or "T-" in the composer, or the + menu's "Use a task"), or a quote (text selected in
- * a reply, a diff or a document; see utils/contextRefs.ts).
+ * a task (typing "#" or "T-" in the composer, or the + menu's "Use a task"), a quote (text selected in
+ * a reply, a diff or a document; see utils/contextRefs.ts), or a bite's value (its card's "Ask about this").
  */
 export type ContextRef =
   | { type: "sop"; id: number; title: string }
   | { type: "tool"; name: string; group?: string }
   | TaskContextRef
-  | QuoteContextRef;
+  | QuoteContextRef
+  | BiteContextRef;
 
 /** The reference for a task, as its chip and the server need it. */
 export const taskRef = (task: { id: number; number: number; title: string }): TaskContextRef => ({ type: "task", id: task.id, number: task.number, title: task.title });
@@ -113,6 +125,7 @@ export const refKey = (ref: ContextRef): string => {
   if (ref.type === "sop") return `sop:${ref.id}`;
   if (ref.type === "tool") return `tool:${ref.name}`;
   if (ref.type === "task") return `task:${ref.id}`;
+  if (ref.type === "bite") return `bite:${ref.bite}:${ref.value}`;
   const { source } = ref;
   const where = [source.kind, source.path ?? source.label, source.side ?? "", source.lines ? `${source.lines.start}-${source.lines.end}` : ""].join(":");
   return `quote:${where}:${hashText(ref.text)}`;
@@ -123,6 +136,7 @@ export const refForServer = (ref: ContextRef) => {
   if (ref.type === "sop") return { type: "sop", id: ref.id };
   if (ref.type === "tool") return { type: "tool", name: ref.name };
   if (ref.type === "task") return { type: "task", id: ref.id };
+  if (ref.type === "bite") return { type: "bite", bite: ref.bite, value: ref.value };
   return { type: "quote", text: capQuoteText(ref.text), source: ref.source };
 };
 
@@ -148,7 +162,15 @@ export function quoteSnippet(text: string, max = 48): string {
 
 /** The name of any ref, for a queued message's summary or a label. */
 export const refLabel = (ref: ContextRef): string =>
-  ref.type === "sop" ? ref.title : ref.type === "tool" ? ref.name : ref.type === "task" ? `T-${ref.number} ${ref.title}` : quoteTitle(ref);
+  ref.type === "sop"
+    ? ref.title
+    : ref.type === "tool"
+      ? ref.name
+      : ref.type === "task"
+        ? `T-${ref.number} ${ref.title}`
+        : ref.type === "bite"
+          ? `${ref.value} (${ref.name})`
+          : quoteTitle(ref);
 
 /** The refs of composer attachments that finished uploading. */
 export const readyRefs = (items: PendingAttachment[]): AttachmentRef[] =>
@@ -186,6 +208,7 @@ const STACK_NAMES: Record<StackGroup, [string, string]> = {
   tool: ["tool", "tools"],
   task: ["task", "tasks"],
   quote: ["quote", "quotes"],
+  bite: ["value", "values"],
 };
 export const stackLabel = (group: StackGroup, n: number) => `${n} ${STACK_NAMES[group][n === 1 ? 0 : 1]}`;
 

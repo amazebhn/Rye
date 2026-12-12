@@ -7,6 +7,8 @@ export type CreateOrInstallMode = CreateMode | "install" | "import";
 
 interface Props<M extends CreateOrInstallMode> {
   noun: string;
+  /** The write option's title: "Write Markdown" unless the thing isn't written as Markdown (a bite is a form). */
+  writeTitle?: string;
   writeDescription: string;
   aiDescription: string;
   /** Adds an "Install" option when set. */
@@ -74,6 +76,7 @@ function ImportThumb() {
 
 export default function CreateModePicker<M extends CreateOrInstallMode = CreateMode>({
   noun,
+  writeTitle = "Write Markdown",
   writeDescription,
   aiDescription,
   installDescription,
@@ -83,7 +86,7 @@ export default function CreateModePicker<M extends CreateOrInstallMode = CreateM
   onContinue,
 }: Props<M>) {
   const options = [
-    { mode: "write", title: "Write Markdown", description: writeDescription, thumb: <WriteThumb /> },
+    { mode: "write", title: writeTitle, description: writeDescription, thumb: <WriteThumb /> },
     { mode: "ai", title: "Generate with AI", description: aiDescription, thumb: <AiThumb /> },
     ...(installDescription
       ? [{ mode: "install", title: "Install from GitHub", description: installDescription, thumb: <InstallThumb /> }]

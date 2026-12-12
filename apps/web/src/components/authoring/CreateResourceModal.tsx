@@ -13,6 +13,8 @@ export interface CreateResourceModalProps {
   writeTitle: string;
   writeDescription: string;
   aiDescription: string;
+  /** The picker's write option title ("Write Markdown" by default). */
+  pickerWriteTitle?: string;
   pickerWriteDescription: string;
   pickerAiDescription: string;
   pickerInstallDescription?: string;
@@ -44,6 +46,7 @@ export default function CreateResourceModal({
   writeTitle,
   writeDescription,
   aiDescription,
+  pickerWriteTitle,
   pickerWriteDescription,
   pickerAiDescription,
   pickerInstallDescription,
@@ -116,6 +119,7 @@ export default function CreateResourceModal({
       {mode === "pick" && (
         <CreateModePicker
           noun={noun}
+          writeTitle={pickerWriteTitle}
           writeDescription={pickerWriteDescription}
           aiDescription={pickerAiDescription}
           installDescription={pickerInstallDescription}

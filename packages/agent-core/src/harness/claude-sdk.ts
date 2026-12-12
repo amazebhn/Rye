@@ -21,7 +21,7 @@
 
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { query as sdkQuery, type Query, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { query as sdkQuery, type EffortLevel, type Query, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import {
   createAssistantMessageEventStream,
   getCurrentSystemPrompt,
@@ -119,6 +119,8 @@ class ClaudeSession {
     queryFn: QueryFn,
     cwd: string | undefined,
     builtinTools: string[],
+    /** The reasoning effort the session runs at; undefined leaves it to Claude Code (the model's default). */
+    public effort: EffortLevel | undefined = undefined,
   ) {
     this.builtinSig = builtinTools.join(",");
     this.bridge = new RyeMcpBridge(tools, (call) => this.answerCall(call), MCP_SERVER);
@@ -128,6 +130,7 @@ class ClaudeSession {
         // "default" leaves the choice to the SDK.
         ...(modelId && modelId !== "default" ? { model: modelId } : {}),
         ...(systemPrompt ? { systemPrompt } : {}),
+        ...(effort ? { effort } : {}),
         // Rye's tools plus any enabled built-ins: no user/project settings, skills, hooks or MCP servers.
         tools: builtinTools,
         settingSources: [],
@@ -189,6 +192,23 @@ class ClaudeSession {
   /** Swap the tool list and wait for Claude Code to re-read it, so the next model turn sees it. */
   async syncTools(tools: Tool[]) {
     await this.bridge.syncTools(tools);
+  }
+
+  /**
+   * Moves the live session to another reasoning effort (undefined: back to the model's default) through the
+   * SDK's flag settings, which change it mid-session without touching the system prompt or the transcript.
+   * False when the SDK refused (or can't): the caller then starts a new session at that effort.
+   */
+  async setEffort(effort: EffortLevel | undefined): Promise<boolean> {
+    if (effort === this.effort) return true;
+    if (typeof this.query.applyFlagSettings !== "function") return false;
+    try {
+      await this.query.applyFlagSettings({ effortLevel: effort ?? null });
+      this.effort = effort;
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** Restart the idle countdown. */
@@ -331,6 +351,17 @@ function applyUsage(usage: Usage, u: AnthropicUsage | undefined, outputBase: num
 // Stream
 // ---------------------------------------------------------------------------
 
+const EFFORT_LEVELS: readonly string[] = ["low", "medium", "high", "xhigh", "max"];
+
+/**
+ * The reasoning effort a call asks for (`effort` in its options, put there by `effortRequest` in
+ * llm-provider.ts for a task run's turns); undefined for every other call, which leaves Claude Code's default.
+ */
+function effortOption(options: StreamOptions | undefined): EffortLevel | undefined {
+  const effort = (options as { effort?: unknown } | undefined)?.effort;
+  return typeof effort === "string" && EFFORT_LEVELS.includes(effort) ? (effort as EffortLevel) : undefined;
+}
+
 /** The live session this request continues, with its tool results delivered or user message queued. */
 async function continueSession(
   conversation: Message[],
@@ -338,6 +369,7 @@ async function continueSession(
   systemPrompt: string,
   tools: Tool[],
   builtinSig: string,
+  effort: EffortLevel | undefined,
 ): Promise<ClaudeSession | undefined> {
   let last = conversation.length - 1;
   while (last >= 0 && conversation[last].role !== "assistant") last--;
@@ -355,7 +387,8 @@ async function continueSession(
     const results = (firstUser === -1 ? tail : tail.slice(0, firstUser)) as ToolResultMessage[];
     const replies = firstUser === -1 ? [] : tail.slice(firstUser);
     const answered = new Set(results.map((r) => r.toolCallId));
-    if (replies.every((m) => m.role === "user") && [...session.pending.keys()].every((id) => answered.has(id))) {
+    // A different effort (a task's priority changed before Continue or an answer) is set before the model goes on.
+    if (replies.every((m) => m.role === "user") && [...session.pending.keys()].every((id) => answered.has(id)) && (await session.setEffort(effort))) {
       await session.syncTools(tools);
       const waiting = results.filter((r) => session.pending.has(r.toolCallId));
       waiting.forEach((r, i) => {
@@ -369,7 +402,7 @@ async function continueSession(
       });
       return session;
     }
-  } else if (usable && tail.length > 0 && tail.every((m) => m.role === "user") && session.systemPrompt === systemPrompt) {
+  } else if (usable && tail.length > 0 && tail.every((m) => m.role === "user") && session.systemPrompt === systemPrompt && (await session.setEffort(effort))) {
     // The model had finished its turn and the user replied.
     await session.syncTools(tools);
     session.input.push(sdkUserMessage(tail.flatMap((m) => userBlocks((m as UserMessage).content))));
@@ -411,7 +444,8 @@ async function run(
   const conversation = context.messages.filter((m) => m.role !== "system");
 
   const builtinTools = deps.builtinTools?.() ?? [];
-  let session = await continueSession(conversation, model.id, systemPrompt, tools, builtinTools.join(","));
+  const effort = effortOption(options);
+  let session = await continueSession(conversation, model.id, systemPrompt, tools, builtinTools.join(","), effort);
   if (!session) {
     // One live session per chat: a replaced one would only hold a stale transcript.
     if (options?.sessionId) {
@@ -424,7 +458,7 @@ async function run(
     } catch {
       cwd = undefined;
     }
-    session = new ClaudeSession(model.id, systemPrompt, tools, options?.sessionId, deps.query ?? sdkQuery, cwd, builtinTools);
+    session = new ClaudeSession(model.id, systemPrompt, tools, options?.sessionId, deps.query ?? sdkQuery, cwd, builtinTools, effort);
     sessions.add(session);
     session.input.push(sdkUserMessage(buildOpeningPrompt(conversation)));
   }

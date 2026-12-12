@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Check, CircleAlert, CirclePause, Hourglass, MessageSquare, Play, Square } from "lucide-react";
-import { ASSIGNEE_ME, isClosed, isLiveRun, type Task, type TaskRun, type TaskRunState } from "@rye/shared";
+import { ASSIGNEE_ME, effortLabel, isClosed, isLiveRun, type Task, type TaskRun, type TaskRunState } from "@rye/shared";
 import { formatCost } from "../code/codeFormat";
 import { openRunChat as openChat, runTask, stopTask, taskRuns, whenLabelFull } from "../../utils/tasksApi";
 import { dismissTaskToast, showTaskToast } from "./TaskToasts";
@@ -199,6 +199,8 @@ export function RunsField({ task, now, timeZone }: { task: Task; now: number; ti
                     {whenLabelFull(run.startedAt ?? run.queuedAt, false, now, timeZone)}
                     {took && ` · ${took}`}
                     {run.costUsd > 0 && ` · ${formatCost(run.costUsd)}`}
+                    {/* The effort its model was asked for, from the task's priority (absent: the model's default). */}
+                    {run.effort && ` · ${effortLabel(run.effort)} effort`}
                   </span>
                   <MessageSquare size={13} className="task-runs-chat" aria-hidden="true" />
                 </button>

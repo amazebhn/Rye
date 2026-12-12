@@ -62,7 +62,12 @@ export interface SelectionAction<M = unknown> {
   shortcut?: string;
   /** Leave the text selected after the action runs (by default the selection is cleared). */
   keepSelection?: boolean;
+  /** Offered only for a selection whose text passes this (e.g. "Make this a bite" only for one identifier). */
+  when?: (text: string) => boolean;
 }
+
+/** The actions offered for a selection's text. */
+const offeredFor = <M,>(actions: SelectionAction<M>[], text: string) => actions.filter((a) => !a.when || a.when(text));
 
 export interface SelectionActionsProps<M = unknown> {
   /**
@@ -246,9 +251,10 @@ export default function SelectionActions<M = unknown>({
     shownRef.current = next;
     setShown(next);
     if (!wasShown) {
-      const names = acts.map((a) => a.label).join(", ");
+      const offered = offeredFor(acts, text);
+      const names = offered.map((a) => a.label).join(", ");
       const key = propsRef.current.shortcut;
-      setAnnouncement(`Text selected. ${names}${key ? `: press ${shortcutLabel(key)} to reach ${acts.length === 1 ? "it" : "them"}` : ""}.`);
+      setAnnouncement(`Text selected. ${names}${key ? `: press ${shortcutLabel(key)} to reach ${offered.length === 1 ? "it" : "them"}` : ""}.`);
     }
   }, [containerRef, hide]);
 
@@ -302,7 +308,7 @@ export default function SelectionActions<M = unknown>({
         return;
       }
       const { shortcut: focusKey, actions: acts } = propsRef.current;
-      const direct = acts.find((a) => matchesCombo(e, a.shortcut));
+      const direct = offeredFor(acts, current.selection.text).find((a) => matchesCombo(e, a.shortcut));
       if (direct) {
         e.preventDefault();
         run(direct, current);
@@ -406,7 +412,7 @@ export default function SelectionActions<M = unknown>({
           onMouseDown={(e) => e.preventDefault()}
           onKeyDown={onBarKeyDown}
         >
-          {actions.map((action, i) => (
+          {offeredFor(actions, shown.selection.text).map((action, i) => (
             <button
               key={action.id}
               type="button"

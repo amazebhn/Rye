@@ -33,8 +33,8 @@ import NotesTree, { type NotesSort } from "./NotesTree";
 export interface NotesPageProps {
   /** The note open (its path in the vault), or null for the page itself. */
   path: string | null;
-  /** A line to bring into view (a search hit); a new `token` asks again. */
-  focus?: { line: number; token: number } | null;
+  /** A line to bring into view (a search hit), with the find bar open on `find` there; a new `token` asks again. */
+  focus?: { line: number; token: number; find?: string } | null;
   onNavigate: (path: string | null, mode?: "push" | "replace") => void;
 }
 
@@ -141,7 +141,7 @@ export default function NotesPage({ path, focus = null, onNavigate }: NotesPageP
     navigateRef.current = onNavigate;
   });
   /** A line or heading to show once the note it belongs to is in the editor. */
-  const jumpRef = useRef<{ path: string; line?: number; heading?: string } | null>(null);
+  const jumpRef = useRef<{ path: string; line?: number; heading?: string; find?: string } | null>(null);
   /** A note just created here: its name is offered for editing as soon as it opens. */
   const nameOnOpenRef = useRef<string | null>(null);
   const treeJson = useRef("");
@@ -296,7 +296,7 @@ export default function NotesPage({ path, focus = null, onNavigate }: NotesPageP
 
   // A line asked for from outside (a search hit).
   useEffect(() => {
-    if (focus && path) jumpRef.current = { path, line: focus.line };
+    if (focus && path) jumpRef.current = { path, line: focus.line, find: focus.find };
   }, [focus, path]);
 
   const ready = note.status === "ready" ? note : null;
@@ -308,8 +308,9 @@ export default function NotesPage({ path, focus = null, onNavigate }: NotesPageP
     const wanted = jump.heading?.toLowerCase();
     const line = jump.line ?? ready.file.outline.find((heading) => heading.text.toLowerCase() === wanted)?.line;
     if (line === undefined) return;
-    // After the editor has mounted and drawn.
-    const frame = window.requestAnimationFrame(() => editorRef.current?.goToLine(line));
+    // After the editor has mounted and drawn. A search hit opens the find bar on its query, at the match on that line.
+    const find = jump.find;
+    const frame = window.requestAnimationFrame(() => (find ? editorRef.current?.findAt(find, line) : editorRef.current?.goToLine(line)));
     return () => window.cancelAnimationFrame(frame);
     // `focus` is here so a second hit in the note already open is followed too.
     // eslint-disable-next-line react-hooks/exhaustive-deps

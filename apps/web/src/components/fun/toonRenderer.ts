@@ -1,4 +1,4 @@
-import { Frame, lookAt, multiply, perspective, project, VERTEX_FLOATS, type Animal, type Pose } from "./toon";
+import { Frame, lookAt, multiply, perspective, project, VERTEX_FLOATS, type Animal, type Pose, type Vec3 } from "./toon";
 
 /**
  * Draws a companion (Companion.tsx) with raw WebGL1: soft flat colour with one step of shade underneath, and a dark
@@ -10,20 +10,38 @@ import { Frame, lookAt, multiply, perspective, project, VERTEX_FLOATS, type Anim
  * (`pixelSize`), with the outline one drawn pixel wide. Chunky, not the dithered PS1 look tried first.
  */
 
-/** The picture on screen, in CSS pixels. */
+/**
+ * The picture on screen, in CSS pixels: the view below (`BASE_H` tall) plus `HEADROOM` added above it, so a seasonal
+ * hat on a raised head stays inside the canvas. Both a multiple of 6, so the canvas is a whole number of drawn pixels
+ * at either pixel size (`pixelSize`).
+ */
 export const CSS_W = 150;
-export const CSS_H = 120;
+const BASE_H = 120;
+const HEADROOM = 24;
+export const CSS_H = BASE_H + HEADROOM;
 /** How big one drawn pixel should look, in CSS pixels (never under two of the screen's own, or it wouldn't show). */
 const PIXEL_CSS = 1.5;
 /** The outline's width, in drawn pixels. */
 const OUTLINE = 1.05;
 
-/** From nearly side-on and only a little above, so every foot stands close to the one line it walks along. */
-const VIEW_PROJ = multiply(perspective((26 * Math.PI) / 180, CSS_W / CSS_H, 0.1, 20), lookAt([0, 0.76, 3.6], [0, 0.43, 0]));
+/**
+ * From nearly side-on and only a little above, so every foot stands close to the one line it walks along. The view is
+ * the one drawn in `BASE_H` (26° tall), with the canvas taller by `HEADROOM` at the top: the same scale and the same
+ * picture, only more room above it (its y is scaled to the taller canvas and shifted down by the room added).
+ */
+const PROJ = perspective((26 * Math.PI) / 180, CSS_W / BASE_H, 0.1, 20);
+PROJ[5] *= BASE_H / CSS_H;
+PROJ[9] = HEADROOM / CSS_H;
+const VIEW_PROJ = multiply(PROJ, lookAt([0, 0.76, 3.6], [0, 0.43, 0]));
 
 /** Where a ground point is in the picture, CSS pixels. */
 function onScreen(x: number, z: number): [number, number] {
   const [px, py, , w] = project(VIEW_PROJ, [x, 0, z]);
+  return [((px / w + 1) / 2) * CSS_W, ((1 - py / w) / 2) * CSS_H];
+}
+/** Where a point of the model's world is in the picture, CSS pixels (for the development tools' measurements). */
+export function screenPoint(p: Vec3): [number, number] {
+  const [px, py, , w] = project(VIEW_PROJ, p);
   return [((px / w + 1) / 2) * CSS_W, ((1 - py / w) / 2) * CSS_H];
 }
 /** The ground under its middle (CSS px from the picture's top), and how many CSS pixels a unit of the model covers. */

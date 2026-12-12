@@ -104,23 +104,24 @@
 /* The chat list's own inset (.sidebar-list), so note rows line up with chat rows. */
 .sidebar-notes-list { display: flex; flex-direction: column; gap: 1px; padding: .2rem .25rem; }
 
-/* Chat search dialog: a wide panel near the top of the window with the field, results and key hints. */
+/* Chat search dialog: a wide panel in the middle of the window with the field, results and key hints. */
 .chat-search-overlay {
   position: fixed;
   inset: 0;
   z-index: 650;
   display: flex;
   justify-content: center;
-  align-items: flex-start;
-  padding: 11vh 24px 24px;
+  align-items: center;
+  padding: 24px;
   background: var(--scrim);
   font-family: var(--font-ui);
   animation: chat-search-fade 0.12s ease-out;
 }
+/* One fixed height, so neither switching type nor results arriving moves the footer (the field and tabs are at the top). */
 .chat-search-dialog {
   width: 680px;
   max-width: 100%;
-  max-height: min(640px, 78vh);
+  height: min(600px, 78vh);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -136,6 +137,94 @@
   .chat-search-overlay,
   .chat-search-dialog { animation: none; }
 }
+
+/* The dialog's two faces: the search, and (Tab) just a floating chat input. The search keeps the fixed box, centred;
+   composing, the box gives up its frame (no surface, shadow or height) and only the input shows, the chat's docked
+   composer at its own size, centred on the window's optical middle (its middle about 40% down; it grows downward as
+   text is added), with one quiet line of keys under it. The overlay is fixed, so nothing behind it moves. A switch
+   glides the dialog from one place to the other (ChatSearch's `glide`, none under reduced motion) and each face
+   fades in as it shows. */
+.chat-search-overlay.is-composing {
+  align-items: flex-start;
+  padding-top: max(24px, calc(40vh - 50px));
+}
+.chat-search-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.chat-search-view[hidden] { display: none; }
+.chat-search-dialog.is-composing {
+  height: auto;
+  overflow: visible;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.chat-search-compose { display: flex; flex-direction: column; align-items: stretch; }
+/* The docked composer without the dock: no rule, inset or page background round it, and a floating shadow. */
+.chat-search-compose .input-bar-wrap { padding: 0; border-top: 0; background: transparent; }
+.chat-search-compose .input-bar { max-width: none; }
+.chat-search-compose .input-box { box-shadow: var(--shadow-modal); }
+.chat-search-compose .input-box:focus-within { box-shadow: var(--focus-ring-soft), var(--shadow-modal); }
+/* Its middle is above the window's, so there is always more room under it than over it: its menus open downward,
+   no taller than that room (the box's foot is at 60vh + 50px less its own ~100px from the window's foot). */
+.chat-search-compose .attach-menu-pop,
+.chat-search-compose .mention-popover {
+  top: calc(100% + 6px);
+  bottom: auto;
+  transform-origin: top left;
+}
+.chat-search-compose .mention-popover {
+  max-height: min(380px, calc(60vh - 72px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+/* The + menu hangs from its button, which sits 9px above the box's foot: clear the box. */
+.chat-search-compose .attach-menu-pop { top: calc(100% + 15px); }
+/* One quiet line of keys, on a small pill so it reads on the backdrop in both themes. */
+.chat-search-compose-hints {
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 10px;
+  padding: 3px 4px 3px 12px;
+  border-radius: 999px;
+  background: var(--main-bg);
+  box-shadow: var(--shadow-xs);
+  color: var(--main-fg-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.chat-search-compose-hints > span { display: inline-flex; align-items: center; gap: 4px; }
+.chat-search-compose-hints kbd { height: 18px; min-width: 18px; font-size: 11px; }
+.chat-search-touch-only { display: none; }
+.chat-search-view.is-swapped,
+.chat-search-compose.is-swapped { animation: chat-search-swap 0.14s ease-out; }
+@keyframes chat-search-swap { from { opacity: 0; transform: translateY(4px); } }
+@media (prefers-reduced-motion: reduce) {
+  .chat-search-view.is-swapped,
+  .chat-search-compose.is-swapped { animation: none; }
+}
+/* "Back to search": the line's last item, a text button (Shift+Tab and Esc do the same). */
+.chat-search-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px 0 4px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--main-fg-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.chat-search-back:hover { background: var(--main-surface); color: var(--main-fg); }
+.chat-search-back:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
 
 .chat-search-field {
   flex-shrink: 0;
@@ -172,6 +261,42 @@
   color: var(--main-fg-muted);
   font: inherit;
   font-size: 12px;
+}
+
+/* The type tabs (All, Chats, Notes, Tasks, Agents): quiet words in a row under the field, no track or frame (the user
+   found the segmented control too heavy here; Claude's search reads this way). The chosen one is the foreground
+   colour on a small pill of the surface the active result row uses; the rest are muted. A pill rather than an
+   underline: an underline needs a rule to sit on, which brings back the frame, and a 2px line under a word is a
+   faint mark on a dark theme. Every tab keeps its box whichever is chosen (same weight, same padding), so nothing
+   moves. The words start where the section labels' do (the list's 8px + their 10px). On a narrow screen the row
+   scrolls sideways inside itself, never the page. */
+.chat-search-tabs {
+  flex-shrink: 0;
+  display: flex;
+  padding: 8px 9px 2px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+.chat-search-tabs::-webkit-scrollbar { display: none; }
+.chat-search-tablist { display: flex; flex-shrink: 0; gap: 2px; }
+.chat-search-tab {
+  height: 26px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--main-fg-muted);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.chat-search-tab:hover { color: var(--main-fg); }
+.chat-search-tab.is-active {
+  background: var(--main-surface-alt);
+  color: var(--main-fg);
 }
 
 /* Shown in the field while a search is running. */
@@ -370,6 +495,33 @@
   color: var(--main-fg-faint);
   font-size: 12px;
 }
+/* "4 more tasks" under All: switches to that type. Under the rows' text, like the line it replaces. */
+.chat-search-more-link {
+  display: block;
+  margin: 2px 0 0;
+  padding: 2px 10px 2px 33px;
+  border: 0;
+  background: none;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.chat-search-more-link:hover { color: var(--main-fg); text-decoration: underline; }
+
+/* A task found through its comments: who wrote it and the matching line, under the title. */
+.chat-search-list [data-kind="chat"].chat-search-task.has-comment { flex-wrap: wrap; row-gap: 2px; }
+.chat-search-task-comment {
+  flex-basis: 100%;
+  min-width: 0;
+  padding-left: 23px;
+  overflow: hidden;
+  color: var(--main-fg-muted);
+  font-size: 13px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-search-task-comment .chat-search-role { margin-right: 4px; }
 
 .chat-search-footer {
   flex-shrink: 0;
@@ -387,7 +539,15 @@
   align-items: center;
   gap: 4px;
 }
-.chat-search-count { margin-left: auto; }
+.chat-search-footer span.chat-search-count {
+  display: block;
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-search-footer > span:not(.chat-search-count) { flex-shrink: 0; }
 
 /* Labels start at the same x as the rows' text (16px in). */
 .sidebar-section-label {
@@ -1248,8 +1408,20 @@
   .sidebar-toggle-btn:focus-visible { outline: 2px solid var(--main-accent); outline-offset: -2px; }
 
   /* Search dialog: near the top, full width with a small margin. */
-  .chat-search-overlay { padding: max(8px, env(safe-area-inset-top)) 8px 8px; }
-  .chat-search-dialog { max-height: calc(100dvh - 16px); }
+  /* On a phone both faces stay at the top: the keyboard takes the lower part of the screen (and iOS doesn't shrink
+     the layout for it), so anything centred would sit behind it. The input's menus open downward into the room
+     between it and the keyboard, capped to what is left there with the keyboard up. */
+  .chat-search-overlay,
+  .chat-search-overlay.is-composing { align-items: flex-start; padding: max(8px, env(safe-area-inset-top)) 8px 8px; }
+  .chat-search-dialog { height: min(600px, calc(100dvh - 16px)); }
+  .chat-search-compose .mention-popover { max-height: min(300px, calc(100dvh - 200px)); }
+  /* No keys to hint at on a phone. */
+  .chat-search-footer,
+  .chat-search-keys-only,
+  .chat-search-compose-hints > .chat-search-keys-only { display: none; }
+  .chat-search-touch-only { display: inline; }
+  .chat-search-compose-hints { padding: 3px; }
+  .chat-search-back { height: 32px; padding: 0 12px 0 8px; font-size: 13px; }
 }
 
 /* A touch screen of any width has no hover to reveal the chat and folder ⋯ buttons. */

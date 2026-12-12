@@ -9,7 +9,7 @@ import React, {
 } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { mergePiiStats, piiMaskedLine, type PendingPrompt, type PiiTurnStats } from "@rye/shared";
+import { effortLabel, mergePiiStats, piiMaskedLine, type PendingPrompt, type PiiTurnStats } from "@rye/shared";
 import type { MessageMeta, RenderMessage } from "../../utils/types";
 import { isDenial, permissionOutcome } from "../../utils/approval";
 import { formatModelName } from "../../utils/modelNames";
@@ -36,6 +36,11 @@ import { remarkTaskRefs, TASK_REF_ATTR } from "../tasks/TaskRefPill";
 import type { AttachmentRef, ContextRef, QuoteSource } from "../../utils/attachments";
 import MessageEditor from "./MessageEditor";
 import { LINK_KIND_ATTR, LINK_TARGET_ATTR, RefPill, RefText, remarkContextLinks, ReplyTaskRef } from "./RefPill";
+import { BiteMark, useRemarkBites } from "./BiteMark";
+import { ScanText } from "lucide-react";
+import { looksLikeIdentifier } from "@rye/shared";
+import { openBiteEditor } from "../../utils/bitesApi";
+import { BITE_ATTR, BITE_VALUE_ATTR } from "../../utils/biteView";
 import { addContextToChat, quoteRef } from "../../utils/contextRefs";
 import { useAgents } from "../../contexts/AgentContext";
 import {
@@ -56,6 +61,7 @@ import {
 import { openAppPath, settingsPath } from "../../utils/routes";
 import { openQuickChat } from "../../utils/quickChat";
 import { clockOptions } from "../../utils/clock";
+import { clearFind, paintFind, type FindTarget } from "./findHighlight";
 
 // Distance from the bottom that still counts as "at the latest message".
 const NEAR_BOTTOM_PX = 80;
@@ -308,6 +314,11 @@ function MessageInfo({
       formatModelName(meta.model) + (provider ? ` · ${provider}` : ""),
     ]);
   }
+  // A task run's reasoning effort, from the task's priority; absent everywhere else (the model's default).
+  if (meta.effort) {
+    const effort = effortLabel(meta.effort);
+    rows.push(["Effort", effort.charAt(0).toUpperCase() + effort.slice(1)]);
+  }
   if (meta.finishedAt)
     rows.push([
       "Response time",
@@ -441,6 +452,16 @@ const isContinue = (m?: RenderMessage) =>
 
 // Turns that render inside the reply they extend rather than as a user bubble.
 const isInline = (m?: RenderMessage) => Boolean(m?.kind) || isContinue(m);
+
+/**
+ * The text "Find in chat" searches in a message, as Markdown (findableText makes it read as drawn): a user's message
+ * as sent, a reply's answer (without a legacy pause notice or a stored error). Null for what isn't searched: answers
+ * to a question, approvals and Continue, drawn inside the reply. Tool output isn't searched either.
+ */
+export function messageFindText(msg: RenderMessage): string | null {
+  if (msg.role === "user") return isInline(msg) ? null : msg.content;
+  return runFailure(msg)?.answer ?? pauseInfo(msg).content;
+}
 
 function replyMarkdown(msgs: RenderMessage[]): string {
   return msgs
@@ -772,6 +793,8 @@ const QUOTE_ACTIONS: SelectionAction<QuoteSource>[] = [
     icon: Zap,
     onSelect: (sel) => openQuickChat({ quote: quoteRef(sel.text, sel.meta) }),
   },
+  // Only for one identifier-like value ("ORD-AB123456"): Settings → Bites, its shape filled in from it.
+  { id: "make-bite", label: "Make this a bite", icon: ScanText, when: looksLikeIdentifier, onSelect: (sel) => openBiteEditor({ kind: "new", value: sel.text.trim() }) },
 ];
 
 interface Props {
@@ -783,6 +806,12 @@ interface Props {
   quoteLabel?: string;
   /** A message to scroll to and briefly highlight (a search result); `token` changes on every request. */
   focusMessage?: { index: number; token: number };
+  /**
+   * Find in chat (components/chat/ChatFind.tsx): every occurrence of `query` in what is drawn is painted, the current
+   * one stronger; a new `token` brings the current one into view, drawing the messages round it first when it is
+   * outside the window.
+   */
+  find?: ChatFindView;
   sessionId: string;
   loading: boolean;
   isViewingInflight: boolean;
@@ -800,8 +829,18 @@ interface Props {
   assistantName?: string;
 }
 
+export interface ChatFindView {
+  query: string;
+  current: FindTarget | null;
+  token: number;
+}
+
 interface MessageProps {
   assistantName?: string;
+  /** The number of user messages in the chat; when it grows, an edit box left open closes. */
+  sentCount: number;
+  /** The chat shown, left out of "/chat" and "[[" in an edit box. */
+  chatId?: string;
   // A user message, or an assistant reply: segments alternating with the prompt answers between them.
   msgs: RenderMessage[];
   sessionId: string;
@@ -829,6 +868,7 @@ export default function MessageList({
   enableQuoteActions = false,
   quoteLabel,
   focusMessage,
+  find,
   sessionId,
   loading,
   isViewingInflight,
@@ -1071,6 +1111,82 @@ export default function MessageList({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chatId, focusIndex, focusToken, hasMessages, from, to]);
 
+  // Find in chat: paint every match in what is drawn, again whenever what is drawn changes (a reply streaming, the
+  // window growing, late Markdown), at most every 120ms. The DOM is only read, never changed.
+  const findQuery = find?.query ?? "";
+  const findCurrent = find?.current ?? null;
+  const findCurrentRef = useRef(findCurrent);
+  findCurrentRef.current = findCurrent;
+  const paintRef = useRef<() => Range | null>(() => null);
+  paintRef.current = () => {
+    const content = contentRef.current;
+    return content && findQuery ? paintFind(content, findQuery, findCurrentRef.current) : null;
+  };
+  useEffect(() => {
+    const content = contentRef.current;
+    if (!content || !findQuery) {
+      clearFind();
+      return;
+    }
+    paintRef.current();
+    let timer: number | undefined;
+    const observer = new MutationObserver(() => {
+      if (timer !== undefined) return;
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        paintRef.current();
+      }, 120);
+    });
+    observer.observe(content, { childList: true, subtree: true, characterData: true });
+    return () => {
+      observer.disconnect();
+      window.clearTimeout(timer);
+      clearFind();
+    };
+  }, [findQuery]);
+  // A new current match (typing, next, previous): paint it stronger at once.
+  useEffect(() => {
+    if (findQuery) paintRef.current();
+  }, [findQuery, findCurrent?.index, findCurrent?.occurrence]);
+
+  // ...and bring it into view: drawing the messages round it first when it is outside the window (as a jump from
+  // search does), then scrolling only when it isn't already in view, to the middle.
+  const findToken = find?.token;
+  const handledFindRef = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    const el = scrollRef.current;
+    const target = findCurrentRef.current;
+    if (!el || !target || findToken === undefined || handledFindRef.current === findToken) return;
+    if (target.index >= messages.length) return;
+    if (target.index < from || (to !== null && target.index >= to)) {
+      const end = target.index + WINDOW_MESSAGES;
+      setShownFrom({ chatId, from: Math.max(0, target.index - 6), to: end >= messages.length ? null : end, sized: true });
+      return;
+    }
+    const reveal = () => {
+      const range = paintRef.current();
+      const row = range ? null : Array.from(el.querySelectorAll<HTMLElement>("[data-message-start]")).find(
+        (r) => Number(r.dataset.messageStart) <= target.index && target.index <= Number(r.dataset.messageEnd),
+      );
+      const rect = range?.getBoundingClientRect() ?? row?.getBoundingClientRect();
+      if (!rect) return false;
+      const box = el.getBoundingClientRect();
+      // Clear of the find bar at the top and the jump button at the foot.
+      if (rect.top < box.top + 56 || rect.bottom > box.bottom - 48) {
+        followRef.current = false;
+        el.scrollTop += rect.top - box.top - el.clientHeight / 2 + rect.height / 2;
+        lastScrollTopRef.current = el.scrollTop;
+      }
+      return true;
+    };
+    if (reveal()) handledFindRef.current = findToken;
+    // Tables and charts above it finish laying out a moment later.
+    const settle = window.setTimeout(reveal, 300);
+    return () => window.clearTimeout(settle);
+    // `hasMessages`: an opened chat's messages arrive a moment after it is shown. `from`/`to`: after a window move.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatId, findToken, hasMessages, from, to]);
+
   let lastUser: RenderMessage | undefined;
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i].role === "user") {
@@ -1167,6 +1283,8 @@ export default function MessageList({
   }
 
   const msgProps = {
+    // How many messages the user has sent: a new one (from the chat's own composer) closes an open edit box.
+    sentCount: messages.reduce((n, m) => (m.role === "user" ? n + 1 : n), 0),
     promptMessageIndex,
     sessionId,
     onNewChat,
@@ -1199,6 +1317,7 @@ export default function MessageList({
             ) : (
               <Message
                 key={start}
+                chatId={chatId}
                 msgs={messages.slice(start, end + 1)}
                 index={start}
                 isLast={end === lastIndex}
@@ -1272,6 +1391,10 @@ const ANSWER_COMPONENTS: Components = {
     if ((linkKind === "note" || linkKind === "chat") && typeof linkTarget === "string") {
       return <RefPill kind={linkKind} target={linkTarget} label={typeof children === "string" ? children : String(linkTarget)} />;
     }
+    // A bite's value (remarkBites): underlined, with its card.
+    const biteId = (props as Record<string, unknown>)[BITE_ATTR];
+    const biteValue = (props as Record<string, unknown>)[BITE_VALUE_ATTR];
+    if (typeof biteId === "string" && typeof biteValue === "string") return <BiteMark bite={Number(biteId)} value={biteValue}>{children}</BiteMark>;
     return <span {...props}>{children}</span>;
   },
 };
@@ -1290,10 +1413,13 @@ interface AssistantSegmentProps {
   resumed: boolean;
   onContinue: () => void;
   onRetry?: () => void;
+  /** The message's index in the chat, for find in chat (`data-find-index`). */
+  findIndex: number;
 }
 
 // One assistant run's activity timeline and markdown.
 function AssistantSegment({
+  findIndex,
   msg,
   sessionId,
   onNewChat,
@@ -1322,6 +1448,7 @@ function AssistantSegment({
   const narrating = streaming && (msg.toolCalls ?? []).some((tc) => !ASKING_TOOLS.has(tc.name));
   // The step's first words wait off screen in case a call follows them (LEAD_IN_HOLD_CHARS); the typing dots show.
   const held = streaming && isHeldLeadIn(msg);
+  const bitesPlugin = useRemarkBites("replies");
   return (
     <>
       <ActivityTimeline
@@ -1338,11 +1465,11 @@ function AssistantSegment({
         onNewChat={onNewChat}
         awaiting={Boolean(pendingPrompt && onPromptAnswer)}
       />
-      <div className="md-body md-reply">
+      <div className="md-body md-reply" data-find-index={findIndex}>
         {(!failure || answer) && (
           <ChartSessionContext.Provider value={sessionId}>
           <ReactMarkdown
-            remarkPlugins={[remarkGfm, remarkTableTitles, remarkAgentMentions, remarkTaskRefs, remarkContextLinks]}
+            remarkPlugins={[remarkGfm, remarkTableTitles, remarkAgentMentions, remarkTaskRefs, remarkContextLinks, bitesPlugin]}
             components={ANSWER_COMPONENTS}
           >
             {narrating || held ? "" : answer + (streaming && !showTyping ? "▋" : "")}
@@ -1413,6 +1540,8 @@ export function Message({
   setContinuing,
   afterReply,
   assistantName,
+  sentCount,
+  chatId,
 }: MessageProps) {
   const msg = msgs[0];
   const lastMsg = msgs[msgs.length - 1];
@@ -1430,6 +1559,13 @@ export function Message({
     (isHeldLeadIn(lastMsg) || (!lastMsg.content.trim() && (lastMsg.toolCalls ?? []).every((tc) => tc.result !== undefined)));
   const [editing, setEditing] = useState(false);
   const editButtonRef = useRef<HTMLButtonElement>(null);
+  // Sending a new message from the chat's composer instead of the edit means the edit is dropped (the user asked:
+  // the box doesn't need to stay open). Focus stays where it is, in the composer. A reply arriving doesn't count.
+  const sentAtEdit = useRef(sentCount);
+  useEffect(() => {
+    if (editing && sentCount > sentAtEdit.current) setEditing(false);
+    sentAtEdit.current = sentCount;
+  }, [sentCount, editing]);
 
   function startEdit() {
     setEditing(true);
@@ -1513,6 +1649,7 @@ export function Message({
                 resumed={isContinue(msgs[k + 1])}
                 onContinue={continueRun}
                 onRetry={isLastSegment ? onRetry : undefined}
+                findIndex={index + k}
               />
             );
           })}
@@ -1520,6 +1657,7 @@ export function Message({
         {isUserMessage &&
           (editing ? (
             <MessageEditor
+              chatId={chatId}
               text={msg.content}
               files={msg.attachments ?? []}
               refs={msg.references ?? []}
@@ -1530,7 +1668,7 @@ export function Message({
           ) : (
             <>
               {hasFiles && <AttachmentChips sent={msg.attachments} refs={msg.references} className="attachment-chips--message" />}
-              {msg.content.trim() && <div className="user-bubble"><UserMessageText text={msg.content} /></div>}
+              {msg.content.trim() && <div className="user-bubble" data-find-index={index}><UserMessageText text={msg.content} /></div>}
               {onEdit && canResubmit && (
                 <div className="message-actions">
                   <button

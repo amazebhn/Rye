@@ -24,7 +24,7 @@
 
 // In the order of Settings' side list (ALL_PAGES in SettingsPanel.tsx). "code" (Settings → Code) is listed only while
 // the server has code sessions (utils/codeApi.ts).
-export const SETTINGS_PAGES = ["general", "models", "search", "agents", "skills", "tools", "mcp", "privacy", "code", "usage", "integrations", "profile", "advanced"] as const;
+export const SETTINGS_PAGES = ["general", "models", "search", "agents", "skills", "tools", "mcp", "privacy", "bites", "code", "usage", "integrations", "profile", "advanced"] as const;
 export type SettingsPageKey = (typeof SETTINGS_PAGES)[number];
 
 export function settingsPath(page: SettingsPageKey = "general", item?: string): string {

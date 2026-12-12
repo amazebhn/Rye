@@ -57,6 +57,12 @@ export async function ollamaModelSeesImages(settings: Settings, model: string): 
   return info?.capabilities.includes("vision") ?? false;
 }
 
+/** Whether Ollama says `model` thinks (the "thinking" capability: gpt-oss, qwen3, deepseek-r1…), so it takes a reasoning effort. */
+export async function ollamaModelThinks(settings: Settings, model: string): Promise<boolean> {
+  const info = (await listOllamaModels(settings)).find((m) => sameModel(m.name, model));
+  return info?.capabilities.includes("thinking") ?? false;
+}
+
 /**
  * Ask Ollama to embed one word with `model`. Returns the vector size, or the
  * reason it can't: a model that fails to load would otherwise leave search

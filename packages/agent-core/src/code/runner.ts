@@ -94,6 +94,7 @@ import type {
 import { RYE_REF_PREFIX } from "./types.js";
 import { SLUG_RE, readWorkspace, workspacePaths } from "./workspace.js";
 import { branchSlug, fallbackTitle, nameWithin } from "./naming.js";
+import { codeLogGist, type CodeChatGist } from "./gist.js";
 
 // The approval labels (the same as `APPROVE_ONCE` / `DENY` in mcp/approval.ts, not imported so the
 // runner doesn't load the MCP client).
@@ -463,6 +464,35 @@ export class CodeRunner {
   /** The session behind a chat, if it is a code chat. */
   sessionForChat(chatId: string): CodeSessionRow | null {
     return this.deps.store.getByChat(chatId);
+  }
+
+  /**
+   * A code chat's gist for another chat that tags it (agent/references.ts `codeChatNote`): the session's facts, the
+   * files its edit calls touched and its last turn's final words, from the store and the event log only. Synchronous
+   * and cheap: no git, no engine; the change totals are the runner's last worked-out status, when it has one.
+   */
+  gistForChat(chatId: string): CodeChatGist | null {
+    const rec = this.deps.store.getByChat(chatId);
+    if (!rec) return null;
+    const ws = this.workspace(rec);
+    const stat = rec.status === "archived" ? undefined : this.statusCache.get(rec.id)?.branch?.stat;
+    let entries: CodeLogEntry[] = [];
+    try {
+      entries = readLog(this.eventsFile(rec));
+    } catch {
+      // no session folder to read (a root no longer configured): the facts alone
+    }
+    return {
+      id: rec.id,
+      engine: rec.engine,
+      repo: rec.repoName,
+      branch: rec.branch,
+      base: rec.baseRef,
+      state: rec.status === "archived" ? "archived" : rec.activity,
+      turns: rec.turns,
+      ...(stat ? { stat: { files: stat.files, additions: stat.additions, deletions: stat.deletions } } : {}),
+      ...codeLogGist(entries, ws?.repoDir ?? ""),
+    };
   }
 
   private workspace(rec: CodeSessionRow): Workspace | null {

@@ -22,7 +22,7 @@ import {
 import { getSettings } from "../config.js";
 import type { Settings } from "../config.js";
 import { invalidateCopilotToken } from "../copilot-auth.js";
-import { apiKeyFor, models, resolveModel, type ResolvedModel } from "../llm-provider.js";
+import { apiKeyFor, effortRequest, models, resolveModel, type ResolvedModel } from "../llm-provider.js";
 import { isHarnessToolEvent, type HarnessToolEvent } from "../harness/claude-sdk.js";
 import { describeContentFilter, installCopilotFilterCapture } from "../copilot-filter.js";
 import { resolveTaskModelId } from "../model-tiers.js";
@@ -33,6 +33,7 @@ import {
   SUBAGENTS_GROUP,
   LOAD_TOOLS_TOOL_NAME,
   SQL_GROUP,
+  BITE_AUTHORING_GROUP,
   forgetToolGroups,
   formatGroupList,
   getRememberedToolGroups,
@@ -78,7 +79,7 @@ import { readAgentSettings, subagentReminder } from "../agents/settings.js";
 import { readUserProfile, userPromptLine, userTimeZone } from "../profile/store.js";
 import { UsageStore } from "../usage/store.js";
 import { estimateCost } from "../usage/pricing.js";
-import { isMcpTool, isReadOnlyTool, parseToolName } from "../mcp/client.js";
+import { isMcpTool } from "../mcp/client.js";
 import {
   isApproved,
   isDenied,
@@ -87,9 +88,8 @@ import {
   clearPendingApproval,
   consumeApproval,
   APPROVE_ONCE,
-  APPROVE_ALWAYS,
-  APPROVE_READONLY,
   DENY,
+  mcpApprovalPrompt,
 } from "../mcp/approval.js";
 import { getActiveEnv, getEffectiveSettings } from "../config.js";
 import {
@@ -110,8 +110,9 @@ import {
 } from "../tools/code.js";
 import { getRunContext } from "../run-context.js";
 import { beginRunPii, iterateWithPiiScope, outboundToolNote, piiCut, piiForStorage, piiHistory, piiLogged, piiMasked, piiShown, setPiiToolGroups } from "../pii/service.js";
-import type { PiiTurnStats } from "@rye/shared";
+import type { PiiTurnStats, PromptPiiMark } from "@rye/shared";
 import { RUN_SKILL_SCRIPT_TOOL_NAME, formatApprovalQuestion, planScriptRun, type ScriptPlan } from "../skill/runner.js";
+import { GIT_BRANCHES_TOOL_NAME, planGitFetch } from "../tools/git.js";
 import {
   clearScriptApprovals,
   expireScriptApprovals,
@@ -119,6 +120,40 @@ import {
   resolvePendingScript,
   type ScriptApprovalToken,
 } from "../skill/script-approval.js";
+
+/** A tool call that runs only with the user's yes for this exact run: what to ask, and what the model is told meanwhile. */
+type OneRunPlan = { fingerprint: string; question: string; awaiting: string; denied: string; what: string } | { error: string };
+
+/** The one-run approval a call needs (skill scripts, git_branches_tool's fetch), or null when it needs none. */
+function oneRunApproval(name: string, args: Record<string, unknown>, skillStore: SkillStore | undefined): OneRunPlan | null {
+  if (name === RUN_SKILL_SCRIPT_TOOL_NAME) {
+    if (!skillStore) return { error: "Error: Skill store not initialised." };
+    let plan: ScriptPlan;
+    try {
+      plan = planScriptRun(skillStore, args);
+    } catch (err) {
+      return { error: `Error: ${err instanceof Error ? err.message : String(err)}` };
+    }
+    return {
+      fingerprint: plan.fingerprint,
+      question: formatApprovalQuestion(plan),
+      awaiting: `[Awaiting user approval to run ${plan.script} from skill ${plan.skill}]`,
+      denied: `The user denied running ${plan.script} from skill ${plan.skill} with these arguments. Do not retry it — find another approach or tell the user what you need.`,
+      what: `script approval for ${plan.skill}/${plan.script}`,
+    };
+  }
+  if (name === GIT_BRANCHES_TOOL_NAME && args.fetch === true) {
+    const plan = planGitFetch(args);
+    if ("error" in plan) return { error: `Error: ${plan.error}` };
+    return {
+      ...plan,
+      awaiting: "[Awaiting the user's approval to fetch]",
+      denied: "The user said no to fetching. Don't ask again: carry on with what is on disk (or ref=), and tell the user it may be out of date.",
+      what: "approval to git fetch",
+    };
+  }
+  return null;
+}
 
 const CANCELLED_TOOL_RESULT = "Cancelled: the user stopped the response before this tool finished.";
 const CANCELLED_NOTE =
@@ -544,9 +579,24 @@ export type AgentEvent =
   | { type: "subagent"; update: SubagentUpdate }
   // The chat's /goal changed: set, checked, met, stopped, or cleared (null).
   | { type: "goal"; goal: GoalState | null }
-  | { type: "usage"; input_tokens: number; output_tokens: number; context_pct: number; model: string; provider: string; cost_usd: number | null }
+  | { type: "usage"; input_tokens: number; output_tokens: number; context_pct: number; model: string; provider: string; cost_usd: number | null; effort?: string }
   | { type: "pause"; message: string; rounds: number }
-  | { type: "prompt"; prompt_id: string; prompt_type: "yesno" | "choice" | "text"; question: string; options?: string[]; multi_select?: boolean }
+  | {
+      type: "prompt";
+      prompt_id: string;
+      prompt_type: "yesno" | "choice" | "text";
+      question: string;
+      options?: string[];
+      multi_select?: boolean;
+      /** PII mode's mark for an approval (PendingPrompt `pii`) and the tool it is about. */
+      pii?: PromptPiiMark;
+      tool?: string;
+      /** A subagent's approval: the run goes on (it doesn't end on this prompt), answered at POST /chat/approvals/:id. */
+      live?: true;
+      subagent?: { id: string; task: string };
+    }
+  // A live prompt that no longer waits (answered, or withdrawn when its subagent's time ran out).
+  | { type: "prompt_closed"; prompt_id: string; reason: string }
   | { type: "iter_summary"; content: string }
   | { type: "sop_draft"; sop_id: number; title: string; proposed_content: string; original_content: string }
   | { type: "env_changed"; env_key: string; env_name: string }
@@ -870,7 +920,8 @@ async function* runAgentTurn(
 
   // Only core tools plus the selected groups are sent; the agent can load more with load_tools_tool.
   // Selection may call the decision model, so it runs alongside the SOP search.
-  const toolGroups = getToolGroups();
+  // Hidden groups (the bite authoring chat's) exist only for a low-context run, which gets exactly its own groups.
+  const toolGroups = getToolGroups({ hidden: agent?.skip_base_prompt === true });
   const optionalGroups = toolGroups.filter((g) => g.id !== CORE_GROUP);
   // A low-context agent (skip_base_prompt) gets only its own instructions and exactly the tool groups
   // chosen for it: no automatic core group, no group selection, no on-demand loading.
@@ -1050,6 +1101,9 @@ async function* runAgentTurn(
   const databases = listConnections(effectiveSettings).connections.filter((c) => c.name !== LEGACY_MYSQL_NAME || c.database);
   if (databases.length > 0 && (!leanAgent || enabledGroups.has(SQL_GROUP))) {
     systemPrompt += `\nDatabases in this environment (pass the name as \`connection\` to the SQL tools; write SQL in that engine's dialect):\n${describeConnections(databases)}`;
+  } else if (databases.length > 0 && enabledGroups.has(BITE_AUTHORING_GROUP)) {
+    // The bite author (bites/authoring.ts) writes lookups for these connections without running any.
+    systemPrompt += `\nDatabases in this environment (pass the name as \`connection\` in a bite's columns and lookups; write its SQL in that engine's dialect):\n${describeConnections(databases)}`;
   }
 
   // Inject saved memories first so the agent treats them as ground truth
@@ -1138,6 +1192,9 @@ async function* runAgentTurn(
 
   // Stop in the UI disconnects the client, which aborts this signal (see POST /chat/).
   const signal = getRunContext()?.signal;
+  // Reasoning effort for this turn's own model calls (a task run's, from its priority; run-context.ts), in the
+  // provider's terms. Nothing for any other run, and it never touches the prompt, so the cached prefix holds.
+  const effort = effortRequest(model, getRunContext()?.effort);
   const cancelled = () => signal?.aborted === true;
   // Stop waiting on work that can't itself be interrupted; its result is discarded.
   const untilCancelled = <T,>(work: Promise<T>): Promise<T> =>
@@ -1160,14 +1217,17 @@ async function* runAgentTurn(
     });
     tracked.catch(() => {});
     for (;;) {
-      for (const update of pool.take()) yield { type: "subagent", update };
+      yield* subagentEvents();
       if (settled) break;
       await untilCancelled(pool.next());
     }
     return await tracked;
   }
+  // Progress, and the subagents' questions to the user: live prompts that don't end the run (only the subagent
+  // asking waits), then their closing when answered or withdrawn.
   const subagentEvents = function* (): Generator<AgentEvent> {
     for (const update of pool.take()) yield { type: "subagent", update };
+    for (const ev of pool.takePrompts()) yield ev;
   };
   // The model's stream, interleaved with a tick whenever a background subagent reports, so its progress shows
   // the moment it happens even while the model is silent (working out its next step). Without active subagents
@@ -1234,10 +1294,7 @@ async function* runAgentTurn(
     yield { type: "iter_start" };
     const iterTools: IterTool[] = []; // collect tool calls for this iteration's summary
 
-    // Also set via env so pi-ai's getEnvApiKey fallback works for github-copilot
-    if (model.provider === "github-copilot") {
-      process.env.COPILOT_GITHUB_TOKEN = apiKey;
-    }
+    // The Copilot bearer goes only in the call's `apiKey`, never in process.env (see copilot-auth.ts).
     // A long-running process can hold a bearer that VS Code silently rotated,
     // which Copilot rejects with 401/403. On such an error — before any tokens
     // were streamed — drop the cache, re-exchange, and retry the iteration once.
@@ -1255,7 +1312,7 @@ async function* runAgentTurn(
     streamAttempt: while (true) {
       try {
         // The Claude harness keeps one live SDK session per chat, found by this id.
-        s = models.stream(model, requestContext, { apiKey, signal, ...(model.provider === "claude" ? { sessionId } : {}) });
+        s = models.stream(effort.model, requestContext, { apiKey, signal, ...(model.provider === "claude" ? { sessionId } : {}), ...effort.options });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         log("error", `stream() threw synchronously: ${msg}`);
@@ -1392,7 +1449,10 @@ async function* runAgentTurn(
     if (heldTextThisRound !== null) {
       const offered = new Set((context.tools ?? []).map((t) => t.name));
       const hasRealCalls = assistantMessage.content.some((b) => b.type === "toolCall");
-      const written = hasRealCalls ? null : parseWrittenToolCalls(heldTextThisRound, offered);
+      // PII mode: the held text was restored as text (values put back whatever the tool), so it is read from its
+      // masked form: each call's arguments are then tokens, restored by `executeTool` only for a tool that runs here,
+      // and a value can't break the JSON. A no-op outside PII mode.
+      const written = hasRealCalls ? null : parseWrittenToolCalls(piiMasked(heldTextThisRound), offered);
       if (written) {
         log("warn", `model wrote ${written.length} tool call(s) as text (${written.map((c) => c.name).join(", ")}); running them as calls`);
         assistantMessage = {
@@ -1430,6 +1490,7 @@ async function* runAgentTurn(
       provider: model.provider,
       // null when the model has no entry in the pricing table; local Ollama models default to free.
       cost_usd: estimateCost(model.id, inputTok, outputTok) ?? (model.provider === "ollama" ? 0 : null),
+      ...(effort.effort ? { effort: effort.effort } : {}),
     };
 
     context.messages.push(assistantMessage);
@@ -1686,7 +1747,6 @@ async function* runAgentTurn(
       // MCP tools are third-party and may have side effects, so the first use
       // in a session pauses for explicit user approval.
       if (isMcpTool(block.name) && !isApproved(sessionId, block.name)) {
-        const parsed = parseToolName(block.name);
 
         if (isDenied(sessionId, block.name)) {
           const notice = `The user denied access to ${block.name} in this session. Do not call it again — find another approach or tell the user what you need.`;
@@ -1716,42 +1776,23 @@ async function* runAgentTurn(
 
         log("info", `awaiting MCP approval for ${block.name} in session=${sessionId}`);
         yield { type: "tool_result", name: block.name, content: placeholderText };
-        yield {
-          type: "prompt",
-          prompt_id: crypto.randomUUID(),
-          prompt_type: "choice",
-          question:
-            `Allow the agent to run \`${parsed?.tool ?? block.name}\` from MCP server "${parsed?.server ?? "?"}"?` +
-            `\n\nArguments: ${JSON.stringify(block.arguments)}`,
-          options: isReadOnlyTool(block.name)
-            ? [APPROVE_ONCE, APPROVE_ALWAYS, APPROVE_READONLY, DENY]
-            : [APPROVE_ONCE, APPROVE_ALWAYS, DENY],
-        };
+        yield { type: "prompt", prompt_id: crypto.randomUUID(), prompt_type: "choice", ...mcpApprovalPrompt(sessionId, block.name, block.arguments) };
         yield { type: "done", session_id: sessionId };
         return;
       }
 
-      // Skill scripts run only with the user's approval of this exact run (skill, script, args, content),
-      // asked every time; a granted approval becomes a one-shot token passed to the tool below.
+      // Skill scripts (skill, script, args, content) and a git fetch (git_branches_tool fetch=true: the network, and
+      // writes to the repo's remote-tracking refs) run only with the user's approval of this exact run, asked every
+      // time; a granted approval becomes a one-shot token passed to the tool below.
       let scriptApproval: ScriptApprovalToken | undefined;
-      if (block.name === RUN_SKILL_SCRIPT_TOOL_NAME) {
-        let plan: ScriptPlan | undefined;
-        let notice: string | undefined;
-        if (!skillStore) {
-          notice = "Error: Skill store not initialised.";
-        } else {
-          try {
-            plan = planScriptRun(skillStore, block.arguments as Record<string, unknown>);
-          } catch (err) {
-            notice = `Error: ${err instanceof Error ? err.message : String(err)}`;
-          }
-        }
+      const oneRun = oneRunApproval(block.name, block.arguments as Record<string, unknown>, skillStore);
+      if (oneRun) {
+        const plan = "error" in oneRun ? undefined : oneRun;
+        let notice = "error" in oneRun ? oneRun.error : undefined;
         const gate = plan && notice === undefined ? gateScriptRun(sessionId, plan.fingerprint) : undefined;
-        if (plan && gate?.action === "denied") {
-          notice = `The user denied running ${plan.script} from skill ${plan.skill} with these arguments. Do not retry it — find another approach or tell the user what you need.`;
-        }
+        if (plan && gate?.action === "denied") notice = plan.denied;
         if (notice !== undefined || !plan || !gate) {
-          const text = notice ?? "Error: could not plan the script run.";
+          const text = notice ?? "Error: could not plan the run.";
           yield { type: "tool_result", name: block.name, content: text };
           context.messages.push({
             role: "toolResult",
@@ -1765,7 +1806,7 @@ async function* runAgentTurn(
         }
 
         if (gate.action === "ask") {
-          const placeholderText = `[Awaiting user approval to run ${plan.script} from skill ${plan.skill}]`;
+          const placeholderText = plan.awaiting;
           context.messages.push({
             role: "toolResult",
             toolCallId: block.id,
@@ -1775,13 +1816,13 @@ async function* runAgentTurn(
             timestamp: Date.now(),
           });
           persist();
-          log("info", `awaiting script approval for ${plan.skill}/${plan.script} in session=${sessionId}`);
+          log("info", `awaiting ${plan.what} in session=${sessionId}`);
           yield { type: "tool_result", name: block.name, content: placeholderText };
           yield {
             type: "prompt",
             prompt_id: crypto.randomUUID(),
             prompt_type: "choice",
-            question: formatApprovalQuestion(plan),
+            question: plan.question,
             options: [APPROVE_ONCE, DENY],
           };
           yield { type: "done", session_id: sessionId };
@@ -1925,7 +1966,8 @@ async function* runAgentTurn(
           return;
         }
         toolFailed = true;
-        resultText = `Tool execution error: ${err instanceof Error ? err.message : String(err)}`;
+        // A tool given tokens may fail on them (an API refusing "<EMAILPART_…>" as an address): say why here too.
+        resultText = `Tool execution error: ${err instanceof Error ? err.message : String(err)}${outboundToolNote(block.name, block.arguments)}`;
         log("error", `tool ${block.name} threw`, err);
       }
 

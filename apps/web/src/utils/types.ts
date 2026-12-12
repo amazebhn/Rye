@@ -96,6 +96,8 @@ export interface MessageMeta {
   pii?: PiiTurnStats;
   /** The tools were picked by keyword because the decision model couldn't be asked, and why (the `tool_pick` event). */
   toolPick?: string;
+  /** The reasoning effort the model was asked for: a task run's, from the task's priority (stored by the server). */
+  effort?: string;
 }
 
 export interface ArtifactVersion {
@@ -155,6 +157,11 @@ export interface ChatRecord {
   partial?: boolean;
   /** How many messages the server holds, from the titles-only list. */
   messageCount?: number;
+  /**
+   * Server-owned: the revision of the stored chat when this copy was read (agent-core chat/store.ts). What the tab
+   * saves against is kept apart, in App's `revisionsRef`; this field is never sent back.
+   */
+  revision?: number;
 }
 
 /**
@@ -163,10 +170,14 @@ export interface ChatRecord {
  * session, a background run), always: its messages are written by the server (the run is detached
  * from any tab), never by a client.
  */
-export function chatSaveBody(chat: ChatRecord): Omit<ChatRecord, "partial" | "messageCount" | "messages"> & { messages?: RenderMessage[] } {
-  const { partial, messageCount: _count, messages, ...details } = chat;
+export function chatSaveBody(
+  chat: ChatRecord,
+  /** The revision of the messages this tab holds (0 for a chat it made): a save over a newer chat is refused (409 `stale`). */
+  baseRevision = 0,
+): Omit<ChatRecord, "partial" | "messageCount" | "messages" | "revision"> & { messages?: RenderMessage[]; baseRevision?: number } {
+  const { partial, messageCount: _count, messages, revision: _revision, ...details } = chat;
   // Any chat of another kind: a code session's, and a background run's (a task given to an agent).
-  return partial || (chat.kind !== undefined && chat.kind !== "chat") ? details : { ...details, messages };
+  return partial || (chat.kind !== undefined && chat.kind !== "chat") ? details : { ...details, messages, baseRevision };
 }
 
 export interface AgentAvatar {

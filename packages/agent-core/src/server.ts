@@ -36,7 +36,8 @@ import { readAgentSettings, chattinessPolicy } from "./agents/settings.js";
 import { pickAutoRoutedAgent, pickFollowUpAgent, pickTaggedAgent, previousWorker, type RecentTurn } from "./agents/router.js";
 import { chatRequestKind, isVoiceRequest, runTurns, type TurnOutcome } from "./agents/turns.js";
 import { QuickRewindSchema, rewindPlan, StoredRewindSchema } from "./chat/rewind.js";
-import { ChatStore } from "./chat/store.js";
+import { ChatStore, isStaleSave } from "./chat/store.js";
+import { openTurnSave as openTurnSaveFor, type TurnSaveOpen } from "./chat/save-turn.js";
 import { ChatFolderStore } from "./chat/folders.js";
 import { chatFolderRoutes } from "./chat/folder-routes.js";
 import { UsageStore } from "./usage/store.js";
@@ -70,20 +71,22 @@ import {
 } from "./mcp/config.js";
 import { extractSopFromChat } from "./sop/extractor.js";
 import { extractSkillFromChat } from "./skill/extractor.js";
-import { runAgent, clearSession, generateChatTitle, generateEditSuggestions, rewindSession } from "./agent/loop.js";
+import { runAgent, clearSession, generateChatTitle, generateEditSuggestions, getSession, rewindSession } from "./agent/loop.js";
 import { turnMessage } from "./agent/continue.js";
 import { editSuggestionKey, getCachedEditSuggestions, setCachedEditSuggestions } from "./edit-suggestions/cache.js";
-import { resolveTaskModelId, resolveTierModelId } from "./model-tiers.js";
+import { autoTierModelId, resolveTaskModelId, resolveTierModelId } from "./model-tiers.js";
 import { getPendingDraft, clearPendingDraft, setAgentStore, setAttachmentStore, setChatStore } from "./tools/index.js";
 import { AttachmentStore, isAttachmentId, type Attachment } from "./chat/attachments.js";
 import { attachmentRoutes } from "./chat/attachment-routes.js";
 import { ollamaImageDescriber } from "./chat/describe-image.js";
-import { parseContextRefs, REFERENCES_ERROR, setReferenceSources } from "./agent/references.js";
+import { compactionSummary, parseContextRefs, REFERENCES_ERROR, setReferenceSources } from "./agent/references.js";
+import { chatLines } from "./tools/chats.js";
+import { restoredFromSession } from "./chat/carry-pii.js";
 import { CORE_GROUP, getToolGroups, LOAD_TOOLS_TOOL_NAME } from "./tools/groups.js";
 import { groupTitle, toolTitle } from "./tools/titles.js";
 import { toolGroupReport } from "./tools/availability.js";
 import { discoverRepos } from "./tools/code-search.js";
-import { enableKnowledgeMap } from "./relations/attach.js";
+import { enableKnowledgeMap, knowledgeMap } from "./relations/attach.js";
 import { beginRunPii, enablePii, piiService, withPiiForSession } from "./pii/service.js";
 import { piiRoutes } from "./pii/routes.js";
 import { PiiMigration } from "./pii/migrate.js";
@@ -94,7 +97,7 @@ import { setModelTransportForTests } from "./pii/guard.js";
 import { FAKE_PII_MODEL_ENV, echoModel } from "./pii/fake-model.js";
 import { defaultToolPolicy, toolPolicyOf } from "@rye/shared";
 import { goalStore } from "./agent/goal.js";
-import { DATA_DIR, getSettings, settingsForEnv, settings, CONFIG_FILE, getEffectiveSettings, getActiveEnv, getGlobalActiveEnv, setActiveEnv, setRuntimeModel, MODEL_TIERS, MODEL_SETTINGS_FILE, ModelOverridesSchema, readModelOverrides, writeModelOverrides } from "./config.js";
+import { autoTierProvider, DATA_DIR, getSettings, settingsForEnv, settings, CONFIG_FILE, getEffectiveSettings, getActiveEnv, getGlobalActiveEnv, setActiveEnv, setRuntimeModel, MODEL_TIERS, MODEL_SETTINGS_FILE, ModelOverridesSchema, readModelOverrides, writeModelOverrides } from "./config.js";
 import type { LlmProvider, ModelOverrides } from "./config.js";
 import { CLEF_MODELS, clefTarget, ollamaDecisionModelsOrEmpty, resolveDecisionModelId, warmOllamaDecisionModel } from "./decision/index.js";
 import { listOllamaModels, probeEmbeddingModel, sameModel } from "./embeddings/models.js";
@@ -106,18 +109,25 @@ import { fetchOllamaModels } from "./llm-provider.js";
 import { CLAUDE_MODEL_ALIASES, claudeHarnessInfo } from "./harness/claude-sdk.js";
 import { ChatKindRegistry, codeChatKind, kindChatTurn, runChatKind } from "./chat/kinds.js";
 import { BackgroundRuns, mayDeleteChat } from "./chat/background.js";
-import { agentTurns } from "./chat/agent-turns.js";
+import { agentTurns, promptSse } from "./chat/agent-turns.js";
+import { answerSubagentPrompt } from "./agent/subagent-pool.js";
 import { FAKE_TASK_MODEL_ENV, fakeTaskAgent } from "./tasks/fake-agent.js";
 import { refuseForeignWrite } from "./code/routes.js";
-import { lastReplyText, type RunMessage } from "@rye/shared";
+import { lastReplyText, type RunEvent, type RunMessage } from "@rye/shared";
 import { codeRoutes } from "./code/routes.js";
-import { createCodeService } from "./code/service.js";
+import { CODE_DB_FILE, createCodeService } from "./code/service.js";
+import type { CodeChatGist } from "./code/gist.js";
 import { setCodeToolService } from "./tools/code.js";
 import { notesRoutes } from "./notes/routes.js";
 import { NotesService, notesLocation } from "./notes/service.js";
 import { tasksRoutes } from "./tasks/routes.js";
 import { createTasksService } from "./tasks/service.js";
 import { setTaskToolService } from "./tools/tasks.js";
+import { bitesRoutes } from "./bites/routes.js";
+import { BitesService } from "./bites/service.js";
+import { authoringAgentFor } from "./bites/authoring.js";
+import { setBiteToolService } from "./tools/bites.js";
+import { benchFixtureDriver } from "./db/fixture-driver.js";
 
 // ---------------------------------------------------------------------------
 // App bootstrap
@@ -286,6 +296,8 @@ app.get("/health", (c) => {
     model_source: modelSource,
     config_file: CONFIG_FILE,
     pid: process.pid,
+    // Where the web app is: the CLI links chats and messages there (`/c/<id>?m=<n>`).
+    web_url: cfg.web_url.replace(/\/+$/, ""),
   });
 });
 
@@ -296,20 +308,61 @@ app.get("/health", (c) => {
 const TurnIdSchema = z.string().min(1).max(128).optional();
 const ChatEnvSchema = z.string().min(1).max(128).optional();
 /** Cut the chat record and agent session before the user message at `index`. Returns an error message on bad input. */
-function rewindChat(raw: unknown, sessionId: string): string | null {
+function rewindChat(raw: unknown, sessionId: string): { error: string; stale?: true } | { chatId: string; revision: number } {
   const parsed = StoredRewindSchema.safeParse(raw);
-  if (!parsed.success) return "Invalid rewind: expected { chat_id: string, index: integer >= 0 }";
-  const { chat_id, index } = parsed.data;
+  if (!parsed.success) return { error: "Invalid rewind: expected { chat_id: string, index: integer >= 0 }" };
+  const { chat_id, index, base_revision } = parsed.data;
 
   const chat = chatStore.get(chat_id);
-  if (!chat || chat.sessionId !== sessionId) return "Chat not found for this session";
+  if (!chat || chat.sessionId !== sessionId) return { error: "Chat not found for this session" };
+  // An edit made in a copy older than the chat (a CLI turn since) would cut messages the user never saw.
+  if (base_revision !== undefined && !chatStore.sendIsCurrent(chat_id, base_revision)) return { error: "This chat changed since this copy was loaded.", stale: true };
   const plan = rewindPlan(chat.messages, index);
-  if ("error" in plan) return plan.error;
+  if ("error" in plan) return { error: plan.error };
   const outcome = rewindSession(sessionId, plan.kept, plan.exact);
   console.log(`[${new Date().toISOString()}] [chat] rewind chat=${chat_id} index=${index} session=${outcome}`);
 
-  chatStore.upsert({ ...chat, messages: chat.messages.slice(0, index), pendingPrompt: undefined, updatedAt: Date.now() });
-  return null;
+  // The tab that asked goes on saving the chat: it is told the new revision (`chat_revision`, below).
+  return { chatId: chat_id, revision: chatStore.cutMessages(chat_id, index) ?? 0 };
+}
+
+/** How long a message waits for a run in its session that is just ending (Stop, then a queued message). */
+const BUSY_WAIT_MS = 5_000;
+/** Chats a saved turn (`save: true`) is working in now: busy in every tab, like a background run's. */
+const savingChats = new Set<string>();
+
+/** Opens the server-side save of a `save: true` turn (chat/save-turn.ts), or why it can't be. */
+function openTurnSave(
+  body: { chat_id?: unknown; continue?: boolean; turn_id?: string; model?: string; env?: string; agent_id?: string },
+  sessionId: string,
+  message: string,
+): TurnSaveOpen {
+  if (body.chat_id !== undefined && typeof body.chat_id !== "string") return { error: "chat_id must be a string", code: "invalid", status: 400 };
+  return openTurnSaveFor(
+    {
+      chats: chatStore,
+      changed: (chatId, working) => {
+        if (working) savingChats.add(chatId);
+        else savingChats.delete(chatId);
+        tasksService.chatChanged(chatId, backgroundRuns.running());
+      },
+      title: (user, reply, session) => withPiiForSession(session, () => generateChatTitle(user, reply)),
+      setTitle: (chatId, title) => void chatStore.setTitle(chatId, title),
+      now: Date.now,
+      newId: () => crypto.randomUUID(),
+    },
+    {
+      ...(typeof body.chat_id === "string" ? { chatId: body.chat_id } : {}),
+      sessionId,
+      // Continue is shown as the word the button and the CLI both send (the model is told more, turnMessage).
+      shown: body.continue ? "Continue" : message,
+      ...(body.turn_id ? { turnId: body.turn_id } : {}),
+      ...(body.continue ? { continue: true } : {}),
+      ...(body.model ? { model: body.model } : {}),
+      ...(body.env ? { env: body.env } : {}),
+      ...(body.agent_id ? { agentId: body.agent_id } : {}),
+    },
+  );
 }
 
 /** The quick chat isn't stored: it sends its messages, and only the agent session is cut. */
@@ -348,6 +401,10 @@ app.post("/chat/", async (c) => {
     // PII mode as the chat's switch stood when the message was sent, for a chat that has no session yet
     // (a new chat's first message). Later requests leave it out: the server remembers (pii/service.ts).
     pii?: unknown;
+    // The CLI: write this turn into the chat list (a new chat without `chat_id`), docs/design/cli.md §3.
+    save?: unknown;
+    // The web app: the revision of the copy the message was sent from (refused when the server wrote a turn since).
+    base_revision?: unknown;
   }>();
   // Only a chat_id naming a stored chat of another kind answers here; every other request goes on below, unchanged.
   const kindTurn = await kindChatTurn(c, chatStore, chatKinds, body, (id) => (isAttachmentId(id) ? attachmentStore.get(id) : null));
@@ -355,7 +412,10 @@ app.post("/chat/", async (c) => {
   const refs = parseContextRefs(body.references);
   if (refs === null) return c.json({ error: REFERENCES_ERROR }, 400);
 
-  const sessionId = body.session_id ?? crypto.randomUUID();
+  // A saved turn into a chat continues the chat's own session, and an agent's own chat stays that agent's.
+  const savedInto = body.save === true && typeof body.chat_id === "string" ? chatStore.get(body.chat_id) : null;
+  if (savedInto?.agentId && !body.agent_id) body.agent_id = savedInto.agentId;
+  const sessionId = body.session_id ?? (savedInto?.sessionId || crypto.randomUUID());
   let attached: Attachment[] = [];
   if (body.attachments !== undefined) {
     if (!Array.isArray(body.attachments) || body.attachments.length > 10 || !body.attachments.every(isAttachmentId)) {
@@ -378,6 +438,8 @@ app.post("/chat/", async (c) => {
   // Voice mode: each turn's context (follow-up agents' too) asks for a reply that reads well aloud.
   const voice = isVoiceRequest(body);
   const isAuthoring = requestKind.authoring;
+  // The bite authoring chat runs narrow: a low-context run with only the bite tools, no SQL (bites/authoring.ts).
+  const authoringAgent = isAuthoring ? authoringAgentFor(body.system_prompt_suffix) : null;
   const allAgents = agentStore.list();
   const collabSettings = readAgentSettings();
   // Agents may tag each other to hand over, wherever replies from other agents are allowed.
@@ -425,11 +487,35 @@ app.post("/chat/", async (c) => {
     sopDraftMode: false,
     pendingDraftEvents: [],
     signal: abort.signal,
+    sessionId,
   };
-  if (body.rewind !== undefined) {
-    const error = requestKind.quick ? rewindQuickChat(body.rewind, sessionId) : rewindChat(body.rewind, sessionId);
-    if (error) return c.json({ error }, 400);
+  // One turn at a time in a session (docs/design/cli.md §3.2): a message sent from the terminal while the browser's
+  // reply streams (or the other way round) is refused rather than interleaved. A run that is just ending (Stop,
+  // then a queued message sent at once) is waited for a moment first.
+  for (const giveUp = Date.now() + BUSY_WAIT_MS; isSessionRunning(sessionId) && Date.now() < giveUp; ) await Bun.sleep(50);
+  if (isSessionRunning(sessionId)) return c.json({ code: "busy", error: "A reply is still being written in this chat. Wait for it, or stop it, then send again." }, 409);
+  // A tab sending from a copy that hasn't seen a turn the server wrote (from the terminal): its reply would be saved
+  // without that turn, so it reloads the chat first (the web app puts the message back in the composer).
+  if (typeof body.base_revision === "number" && existingChat && existingChat.kind === undefined && !chatStore.sendIsCurrent(existingChat.id, body.base_revision)) {
+    return c.json({ code: "stale", error: "This chat changed elsewhere since it was loaded.", chat: chatStore.get(existingChat.id) }, 409);
   }
+  // `save: true` (the CLI): the server writes this turn into the chat list itself (chat/save-turn.ts).
+  const saving = body.save === true ? openTurnSave({ ...body, env: env.data, model: body.model ?? turnModel }, sessionId, message) : null;
+  if (saving && "error" in saving) return c.json({ code: saving.code, error: saving.error }, saving.status);
+  let rewound: { chatId: string; revision: number } | null = null;
+  if (body.rewind !== undefined) {
+    if (saving) return c.json({ error: "A saved turn can't rewind; edit the message in the web app." }, 400);
+    if (requestKind.quick) {
+      const error = rewindQuickChat(body.rewind, sessionId);
+      if (error) return c.json({ error }, 400);
+    } else {
+      const result = rewindChat(body.rewind, sessionId);
+      if ("error" in result) return result.stale ? c.json({ code: "stale", error: result.error }, 409) : c.json({ error: result.error }, 400);
+      rewound = result;
+    }
+  }
+  // Marked now, before the stream starts, so a second request arriving meanwhile is refused above.
+  const releaseSession = markSessionRunning(sessionId);
 
   c.header("Content-Type", "text/event-stream");
   c.header("Cache-Control", "no-cache");
@@ -437,13 +523,36 @@ app.post("/chat/", async (c) => {
 
   return honoStream(c, (stream) => runWithContext(runCtx, async () => {
     // The whole request counts as a run in this session (routing and every agent's turn, not only each runAgent),
-    // so PII mode's "protect existing chats" (pii/migrate.ts) leaves the chat alone until it is over.
-    const releaseSession = markSessionRunning(sessionId);
+    // so PII mode's "protect existing chats" (pii/migrate.ts) leaves the chat alone until it is over. Marked above.
     // Stop in the UI closes this connection; cancel the run rather than keep working unseen.
     stream.onAbort(() => abort.abort());
-    const send = async (event: Record<string, unknown>) => {
+    // A saved turn (`save: true`): every event is also folded into the stored chat (chat/save-turn.ts), which is
+    // still written when the connection closes (Stop) and the writes below fail.
+    const write = async (event: Record<string, unknown>) => {
       await stream.write(`data: ${JSON.stringify(event)}\n\n`);
     };
+    const send = async (event: Record<string, unknown>) => {
+      if (saving) saving.apply(event as RunEvent);
+      // A saved turn's session event names its chat, so the CLI knows the chat it made (and its address), and it and
+      // each hand-off say where the reply now being written sits (`message_index`, for the CLI's links).
+      const out = !saving
+        ? event
+        : event.type === "session"
+          ? { ...event, chat_id: saving.chatId, message_index: saving.replyIndex }
+          : event.type === "agent_turn_start"
+            ? { ...event, message_index: saving.replyIndex }
+            : event;
+      await write(out).catch((err) => {
+        if (!saving) throw err;
+      });
+    };
+    // An edit or retry cut the stored chat: the tab that asked takes the new revision before it saves again.
+    if (rewound) await write({ type: "chat_revision", chat_id: rewound.chatId, revision: rewound.revision });
+    if (saving && !saving.start()) {
+      await write({ type: "error", error: "That chat was deleted." });
+      releaseSession();
+      return;
+    }
     // Long tool calls or model loads emit nothing; an SSE comment keeps the server idle timeout and proxies from dropping the stream.
     const heartbeat = setInterval(() => {
       void stream.write(": ping\n\n").catch(() => {});
@@ -473,7 +582,7 @@ app.post("/chat/", async (c) => {
         turnModel,
         currentTurnId,
         knowledgeStore,
-        agent,
+        agent ?? authoringAgent,
         handOffs ? allAgents : undefined,
         { store: attachmentStore, items: turnAttachments },
         turnRefs,
@@ -515,8 +624,12 @@ app.post("/chat/", async (c) => {
             await send({ type: "pause", content: ev.message, rounds: ev.rounds });
             break;
           case "prompt":
-            stoppedEarly = true;
-            await send({ type: "prompt", prompt_id: ev.prompt_id, prompt_type: ev.prompt_type, question: ev.question, options: ev.options, multi_select: ev.multi_select });
+            // A subagent's question is live: the run goes on while it waits.
+            if (!ev.live) stoppedEarly = true;
+            await send(promptSse(ev));
+            break;
+          case "prompt_closed":
+            await send({ type: "prompt_closed", prompt_id: ev.prompt_id, content: ev.reason });
             break;
           case "iter_summary":
             await send({ type: "iter_summary", content: ev.content });
@@ -666,9 +779,10 @@ app.post("/chat/", async (c) => {
         sendDone: (sessionId) => send({ type: "done", session_id: sessionId }),
       });
     } catch (err) {
-      await send({ type: "error", error: err instanceof Error ? err.message : String(err) });
+      await send({ type: "error", error: err instanceof Error ? err.message : String(err) }).catch(() => {});
     } finally {
       clearInterval(heartbeat);
+      saving?.finish();
       releaseSession();
     }
   }));
@@ -719,7 +833,10 @@ app.put("/chat/history/:id", async (c) => {
   const body = await c.req.json<Record<string, unknown>>();
   const saved = chatStore.upsert({ ...body, id });
   if (!saved) return c.json({ error: "Invalid chat record" }, 400);
-  return c.json({ status: "saved", id });
+  // Messages saved over a chat that changed since the copy they came from (a CLI turn, another tab): nothing was
+  // written; the stored chat comes back for the tab to take (docs/design/cli.md §3.2).
+  if (isStaleSave(saved)) return c.json({ code: "stale", error: "This chat changed since this copy was loaded.", chat: saved.chat }, 409);
+  return c.json({ status: "saved", id, revision: saved.revision ?? 0 });
 });
 
 app.delete("/chat/history/:id", (c) => {
@@ -1074,8 +1191,21 @@ app.post("/chat/runs/:id/stop", (c) => {
   if (refused) return refused;
   return c.json({ stopped: backgroundRuns.stop(c.req.param("id")) });
 });
+// A subagent's live question (its MCP approval): answered here while the run goes on. 404 when it no longer waits
+// (answered, withdrawn when the subagent's time ran out, or its run is over).
+app.post("/chat/approvals/:promptId", async (c) => {
+  const refused = refuseForeignWrite(c);
+  if (refused) return refused;
+  const body = (await c.req.json().catch(() => null)) as { answer?: unknown; session_id?: unknown } | null;
+  const answer = typeof body?.answer === "string" ? body.answer.trim() : "";
+  if (!answer) return c.json({ error: "answer is required" }, 400);
+  const sessionId = typeof body?.session_id === "string" ? body.session_id : undefined;
+  const result = answerSubagentPrompt(c.req.param("promptId"), sessionId, answer);
+  return result === "ok" ? c.json({ ok: true }) : c.json({ code: "not_waiting", error: "That question is no longer waiting for an answer." }, 404);
+});
 const tasksService = createTasksService(DATA_DIR, {
   nativeNotifications: settings.tasks.native_notifications,
+  alsoRunning: () => [...savingChats],
   agents: () => agentStore.list(),
   background: backgroundRuns,
   agentModel: (id) => agentStore.get(id)?.model || undefined,
@@ -1091,19 +1221,54 @@ const tasksService = createTasksService(DATA_DIR, {
   },
 });
 app.route("/tasks/", tasksRoutes(() => tasksService));
+// Bites: identifiers Rye underlines in the chat, with a read-only lookup for the card (docs/design/bites.md).
+// bites.db is created by the first bite saved. A lookup never calls a model and writes nothing; the benchmark's
+// fixture serves every connection when, and only when, it is asked for (as for the SQL tools).
+const bitesService = new BitesService({
+  dbPath: joinPath(DATA_DIR, "bites.db"),
+  driver: (conn) => benchFixtureDriver() ?? driverFor(conn.type),
+  // The column picker and the authoring chat read the knowledge map's catalog as it is: never opened (and so never
+  // created) when relations.db doesn't exist yet, and never built from here.
+  catalog: () => (fileExists(joinPath(DATA_DIR, "relations.db")) ? knowledgeMap() : null),
+});
+app.route("/bites/", bitesRoutes(() => bitesService));
+// The bite authoring chat's tools (bites/authoring.ts) save through the same service and checks as the routes.
+setBiteToolService(bitesService);
 // Notes and chats the user names in a message (the composer's pills, [[note:…|…]] and [[chat:…|…]]) are read in for
 // the model here (agent/references.ts). Reading a note never creates the vault: a missing one just can't be read.
+// A bite the user asks about ("Ask about this" on its card) is read by id: its name, description and columns, never a lookup.
 setReferenceSources({
+  bite: (id) => bitesService.get(id),
   note: (path) => {
     const file = (notesService ??= new NotesService({ ...notesLocation(DATA_DIR, settings.notes.dir), watch: true })).read(path);
     return { path: file.path, title: file.title, content: file.content };
   },
+  // A tagged chat's gist (agent/references.ts chatNote): its messages from chats.db (as the user reads them) and the
+  // summary its session's last compaction wrote (stored with that chat's tokens in PII mode: their values put back,
+  // for this chat's guard to mask again).
   chat: (id) => {
     const chat = chatStore.get(id);
     if (!chat) return null;
-    const messages = (chat.messages ?? []) as RunMessage[];
-    const lastQuestion = [...messages].reverse().find((m) => m.role === "user" && !m.kind)?.content ?? "";
-    return { id: chat.id, title: chat.title || "Untitled chat", lastQuestion, lastAnswer: lastReplyText(messages), messages: messages.length };
+    // A code chat: its session's gist from code.db and its event log (agent/references.ts codeChatNote). A code chat
+    // means code.db exists, so this never creates it; nothing is run.
+    let code: CodeChatGist | null = null;
+    if (chat.kind === "code" && fileExists(CODE_DB_FILE)) {
+      try {
+        code = codeService.runner().gistForChat(chat.id);
+      } catch {
+        code = null;
+      }
+    }
+    const summary = !code && chat.sessionId ? compactionSummary(getSession(chat.sessionId)) : undefined;
+    return {
+      ...(code ? { code } : {}),
+      id: chat.id,
+      title: chat.title || "Untitled chat",
+      sessionId: chat.sessionId,
+      updatedAt: chat.updatedAt,
+      lines: chatLines(chat.messages ?? [], (agentId) => agentStore.get(agentId)?.name),
+      ...(summary ? { summary: restoredFromSession(chat.sessionId, summary) } : {}),
+    };
   },
 });
 // The agent's task tools work on the same list, and link a task made in a chat back to that chat.
@@ -1761,7 +1926,7 @@ app.get("/models", async (c) => {
     providers: cfg.llm_provider,
     current,
     models,
-    auto: cfg.harness === "pi" && cfg.llm_provider[0] === "copilot" && !cfg.copilot.model,
+    auto: autoTierProvider(cfg) === "copilot" && !cfg.copilot.model,
     ...(error ? { error, stale: cachedAt !== undefined, cached_at: cachedAt } : {}),
   });
 });
@@ -1847,7 +2012,10 @@ async function modelSettingsPayload() {
         {
           configured: cfg.models[tier],
           effective: await resolveTierModelId(cfg, tier),
-          source: overrides[tier] !== undefined ? "settings" : cfg.models[tier] ? "config" : "auto",
+          // What Auto gives with the providers set up now (the page names it on the Auto choice).
+          auto: await autoTierModelId(cfg, tier),
+          // A blank tier is Auto wherever it was left blank (a saved "" is Settings' Auto).
+          source: !cfg.models[tier].trim() ? "auto" : overrides[tier] ? "settings" : "config",
         },
       ])
     )

@@ -26,9 +26,13 @@
  * The run's chat is linked on the task (a `chat` link carrying the run's id) and titled from it.
  * Status changes a run makes are logged in the task's activity under the agent's name, like any
  * other change it makes.
+ *
+ * **Effort.** Each turn asks its model for the reasoning effort the task's priority maps to, read as the
+ * turn starts (`effortForPriority`: low → medium, medium → high, high and urgent → xhigh, none → the
+ * provider's default), and the run records the latest (`TaskRun.effort`).
  */
 
-import { ASSIGNEE_ME, ASSIGNEE_RYE, formatTaskRef, isClosed, isLiveRun, type Task, type TaskLink, type TaskRun, type TaskRunNotice, type TaskRunState } from "@rye/shared";
+import { ASSIGNEE_ME, ASSIGNEE_RYE, effortForPriority, formatTaskRef, isClosed, isLiveRun, type ModelEffort, type Task, type TaskLink, type TaskRun, type TaskRunNotice, type TaskRunState } from "@rye/shared";
 import type { BackgroundRunInfo, BackgroundRuns } from "../chat/background.js";
 import type { TaskStore } from "./store.js";
 
@@ -121,6 +125,21 @@ export class TaskRuns {
 
   constructor(private readonly host: TaskRunsHost, private readonly options: TaskRunsOptions) {
     options.background.onChange((info) => this.onBackground(info));
+    options.background.effortFrom((chatId) => this.turnEffort(chatId));
+  }
+
+  /**
+   * The reasoning effort a run's next turn asks its model for: the task's priority as it is now
+   * (`effortForPriority`), so raising it counts from the next turn (after Continue, or an answer). Recorded
+   * on the run. Null for a chat that isn't a task's run, and for a task with no priority.
+   */
+  private turnEffort(chatId: string): ModelEffort | null {
+    const store = this.host.store();
+    const run = store?.runForChat(chatId);
+    if (!store || !run) return null;
+    const effort = effortForPriority(store.get(run.taskId)?.priority);
+    if (effort !== run.effort) store.updateRun(run.id, { effort });
+    return effort;
   }
 
   private store(): TaskStore {

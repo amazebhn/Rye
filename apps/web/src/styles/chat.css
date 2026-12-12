@@ -113,6 +113,17 @@
   width: 220px;
 }
 
+.chat-header-dropdown-key {
+  margin-left: auto;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--main-fg-faint);
+}
+/* A phone has no ⌘F to point at. */
+@media (max-width: 767px) {
+  .chat-header-dropdown-key { display: none; }
+}
+
 .chat-header-dropdown-id {
   margin-left: auto;
   font-family: var(--font-mono, ui-monospace, monospace);
@@ -755,55 +766,153 @@
   color: var(--main-fg);
 }
 
-.user-bubble--queued {
-  background: transparent;
-  border: 1px dashed var(--main-border);
+/* Queued messages (QueuedTray): one 30px strip tucked against the input box's top edge, inset from its rounded
+   corners, on the surface colour, like a tab pulled out from behind the box. It reads as part of the composer, not
+   as a sent message. It never grows: two or more open as a numbered list above it (.queued-pop), so the input box
+   below never moves (the conversation gives up the strip's height once). */
+.queued-tray {
+  position: relative;
+  container-type: inline-size;
+  margin: 0 16px -8px; /* -8px: the .input-bar gap, so the strip meets the box */
+  font-family: var(--font-ui);
+}
+.queued-tray-row {
+  height: 30px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 4px 0 11px;
+  border: 1px solid var(--main-border);
+  border-bottom: 0;
+  border-radius: 10px 10px 0 0;
+  background: var(--main-surface);
+  font-size: 12.5px;
+  line-height: 1;
   color: var(--main-fg-muted);
+}
+.queued-tray-icon { flex-shrink: 0; color: var(--main-fg-faint); }
+.queued-tray-count { flex-shrink: 0; font-weight: 500; color: var(--main-fg); font-variant-numeric: tabular-nums; }
+.queued-tray-text {
+  flex: 1;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.queued-tray-next,
+.queued-tray-extra { color: var(--main-fg-faint); }
+.queued-tray-when { flex-shrink: 0; color: var(--main-fg-faint); }
+.queued-tray-when-short { display: none; }
+.queued-tray-actions { flex-shrink: 0; display: inline-flex; gap: 2px; }
+.queued-tray-btn,
+.queued-tray-toggle {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--main-fg-muted);
+  cursor: pointer;
+}
+.queued-tray-btn:hover,
+.queued-tray-toggle:hover,
+.queued-tray-toggle[aria-expanded="true"] { background: var(--main-surface-alt); color: var(--main-fg); }
+.queued-tray-btn:focus-visible,
+.queued-tray-toggle:focus-visible { outline: 2px solid var(--main-accent); outline-offset: -2px; }
+.queued-tray-toggle svg { transition: transform 0.12s; }
+.queued-tray-toggle svg.is-open { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) { .queued-tray-toggle svg { transition: none; } }
+@container (max-width: 640px) {
+  .queued-tray-when-stop { display: none; }
+}
+/* Narrow (a phone, Quick chat's card): the short "After this reply"; the full sentence stays for screen readers. */
+@container (max-width: 480px) {
+  .queued-tray-when-long {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+  .queued-tray-when-short { display: inline; }
+  .queued-tray-next { display: none; }
+}
+/* Touch: room for a finger on Edit, Remove and the list's chevron. */
+@media (max-width: 767px) {
+  .queued-tray-row { height: 34px; }
+  .queued-tray-btn,
+  .queued-tray-toggle { width: 30px; height: 30px; }
+}
+@container (max-width: 280px) {
+  .queued-tray-when { display: none; }
+}
+
+/* The whole queue, numbered in the order it sends, over the conversation (the + menu's surface). */
+.queued-pop {
+  position: absolute;
+  z-index: 20;
+  bottom: calc(100% + 6px);
+  left: -16px;
+  right: -16px;
+  max-height: min(50vh, 360px);
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: 5px;
+  border: 1px solid var(--sidebar-menu-border);
+  border-radius: var(--radius-2xl);
+  background: var(--sidebar-menu-bg);
+  box-shadow: var(--sidebar-menu-shadow);
+  color: var(--sidebar-menu-fg);
+  transform-origin: bottom center;
+  animation: attach-menu-in 0.12s ease-out;
+}
+@media (prefers-reduced-motion: reduce) { .queued-pop { animation: none; } }
+.queued-pop-head,
+.queued-pop-foot { padding: 6px 8px; font-size: 12px; line-height: 1.4; color: var(--main-fg-muted); }
+.queued-pop-foot { margin-top: 4px; border-top: 1px solid var(--sidebar-menu-border); }
+.queued-pop-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
+.queued-pop-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 5px 4px 5px 8px;
+  border-radius: var(--radius-md);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.queued-pop-item:hover,
+.queued-pop-item:focus-within { background: var(--sidebar-menu-hover); }
+.queued-pop-num {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--sidebar-menu-border);
+  border-radius: 50%;
+  font-size: 11px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--main-fg-muted);
+}
+.queued-pop-text {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
   overflow: hidden;
-}
-
-.queued-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 6px;
-  max-height: 30vh;
-  overflow-y: auto;
-}
-
-.queued-item {
-  max-width: 80%;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.queued-item .icon-btn.message-action {
-  flex-shrink: 0;
-  padding: .4rem;
-  color: var(--main-fg-muted);
-}
-
-.queued-item:hover .message-action,
-.queued-item:focus-within .message-action {
-  opacity: 1;
-}
-
-.queued-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-  margin-right: 4px;
-  font-size: 12px;
-  color: var(--main-fg-faint);
 }
 
 /* Tool-permission answer, shown instead of a user bubble */
@@ -2853,6 +2962,49 @@ button.timeline-step-head:hover,
 .prompt-widget--approval .prompt-kicker svg {
   color: var(--main-warning);
 }
+
+/* PII mode's mark on a tool approval: a quiet tag at the kicker's end (what the tool is sent), not a banner. */
+.prompt-kicker .prompt-pii {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding: 1px 7px 1px 5px;
+  border: 1px solid var(--main-border);
+  border-radius: 999px;
+  color: var(--main-fg-muted);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+  white-space: nowrap;
+  cursor: default;
+}
+.prompt-widget .prompt-kicker .prompt-pii svg { color: var(--main-fg-muted); }
+.prompt-widget .prompt-kicker .prompt-pii--real svg { color: var(--main-success); }
+
+/* A subagent's question: which subagent asks, on one line. */
+.prompt-subagent {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin: -2px 0 8px;
+  color: var(--main-fg-muted);
+  font-size: 12.5px;
+}
+.prompt-subagent svg { flex-shrink: 0; }
+.prompt-subagent-label { flex-shrink: 0; font-weight: 600; color: var(--main-fg); }
+.prompt-subagent-task { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.prompt-pii-link {
+  margin: 8px 0 0;
+  color: var(--main-fg-muted);
+  font-size: 12px;
+}
+.prompt-pii-link a { color: var(--main-accent); }
+
+/* Chats' live notes (a subagent's question); code sessions style their own in code.css. */
 
 .prompt-question {
   margin-bottom: 12px;

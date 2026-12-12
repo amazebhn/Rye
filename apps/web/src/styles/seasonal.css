@@ -1,0 +1,133 @@
+/* Seasonal decorations (components/seasonal/): pixel art hanging under the chat header's rule. One absolutely placed
+   layer that takes no pointer and isn't laid out, so nothing in the header or under it moves; drawn pixels at the
+   companion's scale (--seasonal-px, a whole number of device pixels), crisp. Colours are the --seasonal-* tokens.
+
+   Nothing moves: lights only brighten and dim a little, bats now and then stretch (a swap of sprites). Only opacity and
+   visibility change (and New Year's confetti falls once a day), and the browser stops it while the tab is hidden.
+   Reduced motion stops all of it (end). */
+
+/* The header holds the layer only while one is up, so a header without a decoration is exactly as before. */
+.chat-header:has(> .seasonal) { position: relative; }
+
+.seasonal {
+  position: absolute;
+  /* Just under the rule (the header's 1px bottom border, outside its padding box). */
+  top: calc(100% + 1px);
+  left: 0;
+  right: 0;
+  /* Over the top of the message list, under every menu, panel and dialog (their layers start at 140). */
+  z-index: 1;
+  pointer-events: none;
+  overflow: hidden;
+  line-height: 0;
+}
+.seasonal svg { display: block; overflow: visible; }
+
+/* ── Christmas: garland, holly, lights, baubles ───────────────────────────── */
+
+.seasonal-garland-strip { position: absolute; top: 0; left: 0; }
+.seasonal-garland { fill: var(--seasonal-garland); }
+.seasonal-garland-tip { fill: var(--seasonal-garland-tip); }
+.seasonal-tinsel { fill: var(--seasonal-bulb-gold); }
+
+.seasonal-holly { position: absolute; top: 0; }
+.seasonal-holly-leaf { fill: var(--seasonal-holly); }
+/* The leaves' lit upper edge. */
+.seasonal-holly-vein { fill: color-mix(in srgb, var(--seasonal-holly) 55%, var(--seasonal-shine)); }
+.seasonal-holly-berry { fill: var(--seasonal-holly-berry); }
+.seasonal-holly-shade { fill: color-mix(in srgb, var(--seasonal-holly-berry) 70%, var(--seasonal-garland)); }
+/* A dark outline round the sprig, so it reads clearly over the garland: deeper than the fir on either theme. */
+.seasonal-holly-line { fill: color-mix(in srgb, var(--seasonal-garland) 55%, var(--main-fg)); }
+:root[data-theme="dark"] .seasonal-holly-line { fill: color-mix(in srgb, var(--seasonal-garland) 45%, var(--main-bg)); }
+
+.seasonal-cap { fill: var(--seasonal-cap); }
+.seasonal-fill { fill: currentColor; }
+/* The glass's far side, a step darker: it reads as round. */
+.seasonal-shade { fill: color-mix(in srgb, currentColor 72%, var(--seasonal-garland)); }
+.seasonal-shine { fill: var(--seasonal-shine); opacity: 0.9; }
+/* Lights, baubles and confetti share the string's colours. */
+.seasonal .is-red { color: var(--seasonal-bulb-red); }
+.seasonal .is-green { color: var(--seasonal-bulb-green); }
+.seasonal .is-gold { color: var(--seasonal-bulb-gold); }
+.seasonal .is-blue { color: var(--seasonal-bulb-blue); }
+.seasonal .is-orange { color: var(--seasonal-bulb-orange); }
+
+/* A light: its halo, cap and glass, the cap and glass HALO (2) drawn pixels in from the halo's edge. */
+.seasonal-light { position: absolute; }
+.seasonal-light > svg { position: absolute; top: 0; left: 0; }
+.seasonal-light > .seasonal-light-cap,
+.seasonal-light > .seasonal-light-glass { left: calc(2 * var(--seasonal-px)); }
+/* The halo: solid enough on a white page that it reads as coloured light, not a pastel smudge. */
+.seasonal-glow-near { fill: currentColor; opacity: 0.55; }
+.seasonal-glow-far { fill: currentColor; opacity: 0.22; }
+:root[data-theme="dark"] .seasonal-glow-near { opacity: 0.6; }
+:root[data-theme="dark"] .seasonal-glow-far { opacity: 0.28; }
+
+/* The twinkle: each light eases a little dimmer and back, on its own slow beat (--twinkle, set per light). Only
+   opacity changes; nothing moves. */
+.seasonal-light > .seasonal-glow,
+.seasonal-light > .seasonal-light-glass {
+  animation-duration: var(--twinkle);
+  animation-delay: var(--twinkle-delay);
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  animation-direction: alternate;
+}
+.seasonal-light > .seasonal-glow { animation-name: seasonal-halo; }
+.seasonal-light > .seasonal-light-glass { animation-name: seasonal-glass; }
+@keyframes seasonal-halo { from { opacity: 1; } to { opacity: 0.45; } }
+@keyframes seasonal-glass { from { opacity: 1; } to { opacity: 0.82; } }
+
+/* Baubles near the ends, each on a thread from the garland. */
+.seasonal-bauble { position: absolute; }
+.seasonal-thread { position: absolute; top: 0; background: var(--seasonal-cap); }
+.seasonal-bauble-body { position: absolute; left: 0; }
+
+/* ── Halloween bats ───────────────────────────────────────────────────────── */
+
+.seasonal-bat { position: absolute; top: 0; }
+.seasonal-bat-fill { fill: var(--seasonal-bat); }
+.seasonal-bat-eye { fill: var(--seasonal-bat-eye); }
+.seasonal-bat > svg,
+.seasonal-bat-folded,
+.seasonal-bat-folded > svg { position: absolute; top: 0; left: 0; }
+/* Wrapped, sitting in the middle of the open frame's width; stretched for a moment once a cycle (set inline). */
+.seasonal-bat-folded,
+.seasonal-bat-open {
+  animation-duration: inherit;
+  animation-delay: inherit;
+  animation-iteration-count: infinite;
+  animation-timing-function: steps(1, end);
+}
+.seasonal-bat-folded { left: calc(2 * var(--seasonal-px)); animation-name: seasonal-bat-folded; }
+.seasonal-bat-open { visibility: hidden; animation-name: seasonal-bat-open; }
+@keyframes seasonal-bat-folded {
+  0%, 94% { visibility: visible; }
+  94.01%, 100% { visibility: hidden; }
+}
+@keyframes seasonal-bat-open {
+  0%, 94% { visibility: hidden; }
+  94.01%, 100% { visibility: visible; }
+}
+/* ── New Year confetti ────────────────────────────────────────────────────── */
+
+.seasonal-confetti-bit {
+  position: absolute;
+  top: 0;
+  background: currentColor;
+  opacity: 0;
+  animation-name: seasonal-confetti;
+  animation-timing-function: cubic-bezier(0.25, 0.6, 0.4, 1);
+  animation-fill-mode: both;
+}
+@keyframes seasonal-confetti {
+  0% { opacity: 0; transform: translate(0, 0); }
+  8% { opacity: 1; }
+  75% { opacity: 1; }
+  100% { opacity: 0; transform: translate(var(--drift), var(--fall)); }
+}
+
+/* Still under reduced motion: every light lit, the bats wrapped (and no confetti, which is never started then). */
+@media (prefers-reduced-motion: reduce) {
+  .seasonal * { animation: none !important; }
+}

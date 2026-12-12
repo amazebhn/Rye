@@ -5,15 +5,16 @@
  * run through the Claude Agent SDK whichever providers are listed.
  */
 
-import { createModels, createProvider, type ProviderAuth } from "@earendil-works/pi-ai";
+import { clampThinkingLevel, createModels, createProvider, type Api, type Model, type ProviderAuth, type ThinkingLevel, type ThinkingLevelMap } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
+import type { ModelEffort } from "@rye/shared";
 import { join } from "node:path";
 import { DATA_DIR, getSettings, type LlmProvider, type Settings } from "./config.js";
 import { getCopilotBearerToken } from "./copilot-auth.js";
-import { copilotApiFor } from "./copilot-models.js";
+import { copilotApiFor, copilotReasoningEfforts } from "./copilot-models.js";
 import { CLAUDE_SDK_API, CLAUDE_WEB_TOOLS, claudeAgentSdkApi } from "./harness/claude-sdk.js";
-import { ollamaModelSeesImages } from "./embeddings/models.js";
+import { ollamaModelSeesImages, ollamaModelThinks } from "./embeddings/models.js";
 import { guardModels } from "./pii/guard.js";
 
 const OLLAMA_CACHE_MS = 60_000;
@@ -73,6 +74,10 @@ export interface ResolvedModel {
   baseUrl: string;
   headers?: Record<string, string>;
   reasoning: boolean;
+  /** pi's levels → the provider's; null marks a level the model doesn't take. Set only on a call with an effort (`effortRequest`). */
+  thinkingLevelMap?: ThinkingLevelMap;
+  /** Ollama: the model has the "thinking" capability, so a call with an effort sends one (`effortRequest`). */
+  thinks?: boolean;
   input: ("text" | "image")[];
   cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
   contextWindow: number;
@@ -196,6 +201,8 @@ export async function resolveModel(settings: Settings, id: string): Promise<Reso
     name: `Ollama / ${id}`,
     // Ollama says which of its models can see (the "vision" capability); the rest get text only.
     input: (await ollamaModelSeesImages(settings, id)) ? ["text", "image"] : ["text"],
+    // Not marked as reasoning: a call without an effort sends exactly what it always did.
+    ...((await ollamaModelThinks(settings, id)) ? { thinks: true } : {}),
     provider: "ollama",
     baseUrl: `${settings.ollama.base_url}/v1`,
     contextWindow: settings.ollama.context_window,
@@ -205,11 +212,76 @@ export async function resolveModel(settings: Settings, id: string): Promise<Reso
   };
 }
 
-/** API key for a resolved model: a Copilot bearer, or a placeholder for Ollama and the Claude harness. */
+/** A model call with a reasoning effort, as the provider takes it (`effortRequest`). */
+export interface EffortRequest {
+  /** The model to send: the one given, or (Copilot) a copy marked as reasoning with the levels it takes. */
+  model: ResolvedModel;
+  /** Spread into the call's options: `effort` for the Claude harness, `reasoningEffort` for pi's OpenAI APIs; empty for none. */
+  options: { effort?: ModelEffort; reasoningEffort?: ThinkingLevel };
+  /** The effort actually asked for, after fitting it to the model; null when none is sent. */
+  effort: ThinkingLevel | null;
+}
+
+/** The efforts Ollama's OpenAI endpoint takes as `reasoning_effort` (gpt-oss's levels; other thinking models think at any). */
+const OLLAMA_EFFORTS = ["low", "medium", "high"] as const;
+
+const COPILOT_LOWER_LEVELS =["minimal", "low", "medium", "high"] as const;
+const COPILOT_UPPER_LEVELS = ["xhigh", "max"] as const;
+
+/**
+ * pi's level map for a Copilot model from the levels its catalog entry lists: a lower level it doesn't list
+ * is null (unsupported), and xhigh and max are offered only when listed (pi treats them as unsupported unless mapped).
+ */
+export function copilotThinkingLevelMap(levels: readonly string[]): ThinkingLevelMap {
+  const map: Record<string, string | null> = {};
+  for (const level of COPILOT_LOWER_LEVELS) if (!levels.includes(level)) map[level] = null;
+  for (const level of COPILOT_UPPER_LEVELS) if (levels.includes(level)) map[level] = level;
+  return map as ThinkingLevelMap;
+}
+
+/**
+ * How a model call carries a reasoning effort, per provider (only the agent loop's own turns ask, and only
+ * for a task run: run-context.ts `effort`). Nothing changes for a call without one, and the prompt never does.
+ *
+ * - **Claude harness:** the Agent SDK's `effort`, as asked; the SDK fits it to the model itself (a level the
+ *   model lacks runs at the nearest it has; a model without effort gets none). harness/claude-sdk.ts gives
+ *   it to a new session and changes it on a continued one.
+ * - **Copilot:** only for a model whose catalog entry lists reasoning efforts (`copilotReasoningEfforts`).
+ *   The call's model is a copy marked as reasoning with those levels, the effort is clamped to the nearest one
+ *   listed (xhigh → high when xhigh isn't), and pi sends it as `reasoning_effort` on /chat/completions and
+ *   `reasoning.effort` on /responses. A model listing none gets nothing.
+ * - **Ollama:** only a model Ollama reports as thinking (`thinks`), as a copy marked as reasoning with Ollama's
+ *   levels (low, medium, high; xhigh → high), sent as `reasoning_effort` on its OpenAI endpoint. Others get nothing.
+ * - **Anything else:** only a model marked as reasoning, clamped the same way.
+ */
+export function effortRequest(
+  model: ResolvedModel,
+  effort: ModelEffort | null | undefined,
+  copilotLevels: readonly string[] | undefined = model.provider === "github-copilot" && effort ? copilotReasoningEfforts(model.id) : undefined,
+): EffortRequest {
+  const none: EffortRequest = { model, options: {}, effort: null };
+  if (!effort) return none;
+  if (model.provider === "claude") return { model, options: { effort }, effort };
+  let sent = model;
+  if (model.provider === "github-copilot") {
+    if (!copilotLevels || copilotLevels.length === 0) return none;
+    sent = { ...model, reasoning: true, thinkingLevelMap: copilotThinkingLevelMap(copilotLevels) };
+  } else if (model.provider === "ollama") {
+    if (!model.thinks) return none;
+    sent = { ...model, reasoning: true, thinkingLevelMap: copilotThinkingLevelMap(OLLAMA_EFFORTS) };
+  }
+  if (!sent.reasoning) return none;
+  const level = clampThinkingLevel(sent as unknown as Model<Api>, effort);
+  if (level === "off") return none;
+  return { model: sent, options: { reasoningEffort: level }, effort: level };
+}
+
+/**
+ * API key for a resolved model: a Copilot bearer, or a placeholder for Ollama and the Claude harness. Every
+ * model call passes it as `apiKey`, which pi-ai's Models API uses as is. The bearer is cached in copilot-auth.ts
+ * and never written to `process.env` (`COPILOT_GITHUB_TOKEN` there is the user's own token, for code sessions).
+ */
 export async function apiKeyFor(model: Pick<ResolvedModel, "provider">, forceRefresh = false): Promise<string> {
   if (model.provider !== "github-copilot") return model.provider;
-  const key = await getCopilotBearerToken(forceRefresh);
-  // pi-ai's getEnvApiKey fallback for github-copilot reads this.
-  process.env.COPILOT_GITHUB_TOKEN = key;
-  return key;
+  return getCopilotBearerToken(forceRefresh);
 }

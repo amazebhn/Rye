@@ -39,7 +39,7 @@
  * a script), which is also why no test starts a model.
  */
 
-import { applyRunEvent, closeReply, lastReplyText, startReply, type PendingPrompt, type RunEvent, type RunMessage } from "@rye/shared";
+import { applyRunEvent, closeReply, lastReplyText, startReply, type ModelEffort, type PendingPrompt, type RunEvent, type RunMessage } from "@rye/shared";
 import type { ChatHistoryRecord, ChatStore } from "./store.js";
 
 export type BackgroundState = "queued" | "running" | "waiting" | "paused" | "ended" | "failed" | "stopped";
@@ -74,6 +74,8 @@ export interface TurnInput {
   continue?: boolean;
   /** The run's first turn. */
   first: boolean;
+  /** Reasoning effort for this turn's model calls (`effortFrom`, read as the turn starts); absent: the provider's default. */
+  effort?: ModelEffort;
   /** Aborted by `stop`: the turn should wind down. */
   signal: AbortSignal;
 }
@@ -150,10 +152,29 @@ export class BackgroundRuns {
   private readonly listeners = new Set<(info: BackgroundRunInfo) => void>();
   private readonly now: () => number;
   private readonly newId: () => string;
+  private effortSource: ((chatId: string) => ModelEffort | null) | null = null;
 
   constructor(private readonly deps: BackgroundRunsDeps) {
     this.now = deps.now ?? Date.now;
     this.newId = deps.newId ?? (() => crypto.randomUUID());
+  }
+
+  /**
+   * Where each turn's reasoning effort comes from, asked as the turn starts (so a change made since the last
+   * turn counts from the next one): the owner of the runs (a task's runs read it from the task's priority).
+   * Without one, or for a chat it answers null for, no effort is set.
+   */
+  effortFrom(source: (chatId: string) => ModelEffort | null): void {
+    this.effortSource = source;
+  }
+
+  private turnEffort(chatId: string): ModelEffort | null {
+    try {
+      return this.effortSource?.(chatId) ?? null;
+    } catch (err) {
+      console.error(`[${new Date().toISOString()}] [runs] couldn't read the effort for chat ${chatId}:`, err);
+      return null;
+    }
   }
 
   /** Told whenever a run changes state or writes a step. */
@@ -395,6 +416,8 @@ export class BackgroundRuns {
     };
     let alive = write({ pendingPrompt: null });
     let written = this.now();
+    // Read before the run is said to be working, so whoever records it has it by then.
+    const effort = this.turnEffort(chatId);
     entry.info = { ...entry.info, state: "running", turns: entry.info.turns + 1, prompt: undefined, error: undefined };
     this.changed(entry);
     this.emit(entry, { type: "session", session_id: sessionId });
@@ -413,17 +436,22 @@ export class BackgroundRuns {
         ...(entry.model ? { model: entry.model } : {}),
         ...(turn.continue ? { continue: true } : {}),
         first: turn.first,
+        ...(effort ? { effort } : {}),
         signal: controller.signal,
       })) {
         // The run names its session itself (above); the turn's own echo of it adds nothing.
         if (event.type === "session") continue;
-        if (event.type === "prompt" && typeof event.question === "string" && typeof event.prompt_type === "string") {
+        // A subagent's question (`live`) doesn't end the turn and isn't the chat's question: a tab following the
+        // run shows it and answers it at POST /chat/approvals/:id, and it is withdrawn if nobody does.
+        if (event.type === "prompt" && event.live !== true && typeof event.question === "string" && typeof event.prompt_type === "string") {
           prompt = {
             id: typeof event.prompt_id === "string" ? event.prompt_id : this.newId(),
             type: event.prompt_type as PendingPrompt["type"],
             question: event.question,
             ...(Array.isArray(event.options) ? { options: event.options.map(String) } : {}),
             ...(event.multi_select === true ? { multiSelect: true } : {}),
+            ...(event.prompt_pii === "tokens" || event.prompt_pii === "real" ? { pii: event.prompt_pii } : {}),
+            ...(typeof event.prompt_tool === "string" ? { tool: event.prompt_tool } : {}),
           };
         } else if (event.type === "pause") paused = true;
         else if (event.type === "error") failed = typeof event.error === "string" ? event.error : "Unknown error";

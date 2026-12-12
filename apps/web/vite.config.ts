@@ -57,6 +57,8 @@ export default defineConfig(({ mode }) => {
         "/profile": { target: agentUrl, changeOrigin: true },
         // PII mode: its settings and each chat's switch. No page address starts with /pii.
         "/pii": { target: agentUrl, changeOrigin: true },
+        // Bites: definitions and the card's lookups. No page address starts with /bites (the page is /settings/bites).
+        "/bites": { target: agentUrl, changeOrigin: true },
         // Notes: the page and the API share /notes (pageLoad above). /notes/events stays open while the
         // Notes page is, hence no proxy timeout.
         "/notes": { target: agentUrl, changeOrigin: true, bypass: pageLoad },

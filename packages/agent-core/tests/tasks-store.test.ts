@@ -181,7 +181,7 @@ describe("tasks: the store", () => {
     raw.exec("UPDATE meta SET value = '2' WHERE key = 'schema_version'");
     raw.close();
     const store = new TaskStore(t.dbPath);
-    expect(store.schemaVersion()).toBe(3);
+    expect(store.schemaVersion()).toBe(SCHEMA_VERSION);
     expect(store.list()).toMatchObject([{ title: "Old", priority: "none", comments: 0, commentsAt: 0 }]);
     store.close();
   }));
@@ -613,6 +613,21 @@ describe("tasks: the activity log", () => {
       { at: start + 6 * MINUTE, actor: "user", action: "restored", changes: {} },
     ]);
     expect(() => service.activity(999)).toThrow("There is no such task.");
+  }));
+
+  test("reordering isn't activity: a reorder logs nothing, a move to another column logs only its status", tasks((t) => {
+    const service = t.service();
+    const task = service.create({ title: "Card" });
+    const updatedAt = task.updatedAt;
+    t.clock.now += MINUTE;
+    const moved = service.update(task.id, { position: 5 });
+    expect(moved.position).toBe(5);
+    expect(moved.updatedAt).toBeGreaterThan(updatedAt);
+    service.update(task.id, { position: 2, status: "doing" });
+    expect(service.activity(task.id).map((a) => [a.action, Object.keys(a.changes)])).toEqual([
+      ["created", []],
+      ["updated", ["status"]],
+    ]);
   }));
 
   test("a reminder going out is logged as Rye's doing", tasks((t) => {

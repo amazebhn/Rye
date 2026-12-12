@@ -12,6 +12,14 @@ import { parseToolName } from "../mcp/client.js";
 export const CORE_GROUP = "core";
 export const SUBAGENTS_GROUP = "subagents";
 export const SQL_GROUP = "sql";
+export const BITE_AUTHORING_GROUP = "bite_authoring";
+/**
+ * Groups only a dedicated chat loads, by giving a low-context run exactly that group (the bite authoring chat,
+ * bites/authoring.ts). `getToolGroups()` leaves them out unless asked, so they are never in the group list every
+ * prompt carries (load_tools_tool's description, "More tools"), never picked by keyword or the decision model, and
+ * never loadable from another chat. That keeps every other chat's prompt exactly as it was.
+ */
+export const HIDDEN_GROUPS: ReadonlySet<string> = new Set([BITE_AUTHORING_GROUP]);
 
 /**
  * Groups that come along with another: an investigation (SQL, code, AWS) gets the investigation log's tools,
@@ -91,7 +99,7 @@ const STATIC_GROUPS: Array<{ id: string; description: string; tools: string[] }>
     ],
   },
   { id: "jira", description: "Jira tickets", tools: ["jira_ticket_tool"] },
-  { id: "git", description: "git log and blame", tools: ["git_log_tool", "git_blame_tool"] },
+  { id: "git", description: "git log, blame and branches", tools: ["git_log_tool", "git_blame_tool", "git_branches_tool"] },
   {
     id: "code_search",
     description: "repo/code/symbol/file search, stack trace and log line to source",
@@ -117,6 +125,8 @@ const STATIC_GROUPS: Array<{ id: string; description: string; tools: string[] }>
     description: "the user's tasks, todos and reminders: list, read, add, change, complete",
     tools: ["list_tasks_tool", "read_task_tool", "create_task_tool", "update_task_tool", "complete_task_tool"],
   },
+  // Hidden (HIDDEN_GROUPS): only the bite authoring chat has it (bites/authoring.ts).
+  { id: BITE_AUTHORING_GROUP, description: "define bites: identifiers Rye underlines", tools: ["read_bite_tool", "save_bite_tool", "bite_catalog_tool"] },
   {
     id: "artifacts",
     description: "save downloadable files for the user: handoff docs, reports, Markdown, CSV exports, Word, JSON",
@@ -168,15 +178,19 @@ export function buildToolGroups(allTools: Tool[], customToolNames: Set<string> =
   return nonEmpty;
 }
 
-/** Groups for the live tool registry (built-ins, installed custom tools, connected MCP servers). */
-export function getToolGroups(): ToolGroup[] {
-  return buildToolGroups(getTools(), new Set(getCustomToolDefs().map((t) => t.name)));
+/**
+ * Groups for the live tool registry (built-ins, installed custom tools, connected MCP servers). Hidden groups
+ * (`HIDDEN_GROUPS`) only with `hidden: true`, which only a low-context run asks for.
+ */
+export function getToolGroups(opts: { hidden?: boolean } = {}): ToolGroup[] {
+  const groups = buildToolGroups(getTools(), new Set(getCustomToolDefs().map((t) => t.name)));
+  return opts.hidden ? groups : groups.filter((g) => !HIDDEN_GROUPS.has(g.id));
 }
 
-/** "mysql (MySQL queries, …), aws (…)" — every group except core. */
+/** "mysql (MySQL queries, …), aws (…)" — every group except core and the hidden ones. */
 export function formatGroupList(groups: ToolGroup[]): string {
   return groups
-    .filter((g) => g.id !== CORE_GROUP)
+    .filter((g) => g.id !== CORE_GROUP && !HIDDEN_GROUPS.has(g.id))
     .map((g) => `${g.id} (${g.description})`)
     .join(", ");
 }

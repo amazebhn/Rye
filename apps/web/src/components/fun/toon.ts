@@ -122,6 +122,20 @@ export function transformPoint(m: Mat4, p: Vec3): Vec3 {
   ];
 }
 
+/**
+ * How much a direction in `m`'s own space (an eye's outward normal) faces the camera, which looks from +z: 1 straight
+ * at it, 0 side-on, below 0 turned away. An eye turned well away is left out: it sits proud of the head, so seen from
+ * behind it poked out past the head's outline as a black sliver on the far side.
+ */
+export function towardCamera(m: Mat4, dir: Vec3): number {
+  const x = m[0] * dir[0] + m[4] * dir[1] + m[8] * dir[2];
+  const y = m[1] * dir[0] + m[5] * dir[1] + m[9] * dir[2];
+  const z = m[2] * dir[0] + m[6] * dir[1] + m[10] * dir[2];
+  return z / (Math.hypot(x, y, z) || 1);
+}
+/** An eye facing further from the camera than this (`towardCamera`) isn't drawn. */
+export const EYE_HIDDEN_BELOW = -0.25;
+
 /** Clip-space position (x, y, z, w) of a point. */
 export function project(m: Mat4, p: Vec3): [number, number, number, number] {
   return [
@@ -417,7 +431,69 @@ export interface Pose {
   prop: number;
   /** Seconds, for breathing while it stands about. */
   time: number;
+  // The small things it does now and then (Companion.tsx's acts). Each is 0 when it isn't doing it.
+  /** A yawn, 0–1: head up, eyes shut (the duck opens its bill; the capybara has no mouth). */
+  yawn: number;
+  /** A stretch, 0–1: the capybara bows (front down, front feet forward, head up); the duck stretches its wings and neck. */
+  stretch: number;
+  /** The head tipped to one side, radians (a curious tilt). */
+  tilt: number;
+  /** A shake, radians of roll, swinging quickly either way. */
+  shake: number;
+  /** Off the ground, in the model's units: a little hop. */
+  hop: number;
+  /** The duck preening: head turned back to its wing, nibbling, 0–1. */
+  preen: number;
+  /** The duck flapping its wings once, 0–1. */
+  flap: number;
+  /** A seasonal hat on its head (hats.ts), or none. */
+  hat?: HatKind | null;
+  /** How the hat's soft top is swinging (hatSway.ts), or none: still. */
+  hatSway?: HatSway | null;
+  /**
+   * Written by the model as it draws a hat (the one thing a build writes): the hat's foot in the model's world, with
+   * its size, so the sway can follow how the head moves. Null when no hat was drawn.
+   */
+  hatBase?: Mat4 | null;
+  /**
+   * Development builds only: where the hat's top was drawn in the model's world, bent and as built, so the development
+   * tools can measure how far the sway moves it on screen (`__ryeCompanion.state().top`).
+   */
+  hatTop?: [Vec3, Vec3] | null;
 }
+
+/**
+ * The hat's top swinging behind the head: `back` bends it toward the tail and `side` toward the animal's left (+z),
+ * both radians at the top; `up` is how far the top lags along the hat (a fraction of its height: + stretched, - squashed);
+ * `droop` (0–1) lets a soft top sag, asleep.
+ */
+export interface HatSway {
+  back: number;
+  side: number;
+  up: number;
+  droop: number;
+}
+
+/**
+ * How a hat's top moves on one animal (hatSway.ts): the spring's swings a second and how damped it is (1: it settles
+ * without swinging back), how much of each step's bob comes back as a bounce, and how much of the damping is against
+ * the air rather than the head (`drag`, 0–1), which makes the top trail behind while the head moves and ease back after,
+ * as cloth does; and over how long (seconds) the bend eases toward what the spring says, which smooths out anything
+ * quicker than that.
+ */
+export interface HatFeel {
+  swings: number;
+  damping: number;
+  bounce: number;
+  drag: number;
+  ease: number;
+}
+
+/** The seasonal hats (hats.ts): Christmas, Halloween, New Year. */
+export type HatKind = "santa" | "witch" | "party";
+
+/** The small things a companion does now and then while it rests (see `Pose`). */
+export type ActKind = "yawn" | "stretch" | "tilt" | "shake" | "hop" | "preen" | "flap";
 
 /**
  * Something small that comes up out of the edge for it to walk over and eat, as pixel art: one or two frames (it
@@ -452,7 +528,10 @@ export interface Animal {
    * user: "they shouldn't just rotate, they need to step to turn"), so a bigger turn takes more steps.
    */
   turn: number;
-  /** How quickly its head follows where it looks (higher is snappier), and how far it turns to look. */
+  /**
+   * How quickly its head follows where it looks: the head is a spring that eases in and out (critically damped, this
+   * many radians a second), so a new look never snaps; and how far it turns to look.
+   */
   headSpeed: number;
   headRange: number;
   /**
@@ -470,4 +549,8 @@ export interface Animal {
   height: number;
   /** A word floated beside it when petting starts, if any. */
   call?: string;
+  /** The small things it does now and then, and how likely each is against the others. */
+  acts: Partial<Record<ActKind, number>>;
+  /** How a seasonal hat's top moves on it, if not the default spring (hatSway.ts). */
+  hatFeel?: HatFeel;
 }

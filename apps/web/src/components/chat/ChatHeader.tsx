@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Copy, FileOutput, Layers, MoreVertical, Shield } from "lucide-react";
+import { Check, Copy, FileOutput, Layers, MoreVertical, Search, Shield } from "lucide-react";
 import SidebarButton from "../shell/SidebarButton";
 import EnvStatus from "../shell/EnvStatus";
 import AgentAvatar from "../agents/AgentAvatar";
 import AgentHoverCard from "../agents/AgentHoverCard";
+import SeasonalDecoration from "../seasonal/SeasonalDecoration";
 import type { AgentRecord } from "../../utils/types";
 
 /**
@@ -21,9 +22,12 @@ export interface ChatHeaderPii {
 const PII_SWITCH_TITLE =
   "Hides personal data from hosted models: values are replaced by tokens before anything leaves this machine, and you still see the real ones. Turned on in a chat that has history, that history is sent again once, masked.";
 
-function ChatActionsMenu({ sessionId, onHandoff, pii }: {
+const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+
+function ChatActionsMenu({ sessionId, onHandoff, onFind, pii }: {
   sessionId: string | undefined;
   onHandoff?: () => void;
+  onFind?: () => void;
   pii?: ChatHeaderPii;
 }) {
   const [open, setOpen] = useState(false);
@@ -91,6 +95,14 @@ function ChatActionsMenu({ sessionId, onHandoff, pii }: {
       </button>
       {open && (
         <div className="sidebar-dropdown chat-header-dropdown" role="menu">
+          {/* The chat's find bar (ChatFind), for a phone, which has no ⌘F; its key is shown for everyone else. */}
+          {onFind && (
+            <button type="button" className="sidebar-dropdown-item" role="menuitem" onClick={run(onFind)}>
+              <Search size={17} />
+              <span>Find in chat</span>
+              <kbd className="chat-header-dropdown-key">{IS_MAC ? "⌘F" : "Ctrl+F"}</kbd>
+            </button>
+          )}
           {sessionId && (
             <button
               type="button"
@@ -147,6 +159,8 @@ interface Props {
   artifactsOpen: boolean;
   onToggleArtifacts: () => void;
   onHandoff?: () => void; // absent until the chat has a session
+  /** Opens the chat's find bar; absent when there is nothing to search (no messages, a chat of another kind). */
+  onFind?: () => void;
   /** Something small beside the title: the task a background run's chat belongs to. */
   titleExtra?: React.ReactNode;
   /** PII mode for this chat; absent when the server has none. A chat with no session yet (a new chat) has it too. */
@@ -165,6 +179,7 @@ export default function ChatHeader({
   artifactsOpen,
   onToggleArtifacts,
   onHandoff,
+  onFind,
   pii,
   env,
 }: Props) {
@@ -209,12 +224,14 @@ export default function ChatHeader({
       >
         <Layers size={16} aria-hidden="true" />
       </button>
-      {(displaySessionId || pii) && <ChatActionsMenu sessionId={displaySessionId} onHandoff={onHandoff} pii={pii} />}
+      {(displaySessionId || pii || onFind) && <ChatActionsMenu sessionId={displaySessionId} onHandoff={onHandoff} onFind={onFind} pii={pii} />}
       {contextPct !== undefined && (
         <span className="chat-header-session" style={{ color: ctxColor, marginLeft: 4 }} title="Context window usage">
           ctx {contextPct}%
         </span>
       )}
+      {/* Today's seasonal decoration under the rule, if any (Settings → Advanced): out of the layout, takes no pointer. */}
+      <SeasonalDecoration />
     </header>
   );
 }

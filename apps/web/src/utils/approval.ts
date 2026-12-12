@@ -5,6 +5,8 @@ const OUTCOMES = new Map<string, string>([
   ["Allow once", "Allowed once"],
   ["Allow this tool for this session", "Allowed for this session"],
   ["Allow read-only tools from this server for this session", "Allowed read-only tools for this session"],
+  ["Allow with real values (this chat)", "Allowed with real values in this chat"],
+  ["Allow with tokens", "Allowed with tokens"],
   ["Deny", "Denied"],
   ["Add MCP server", "Approved adding MCP server"],
   ["Cancel", "Cancelled adding MCP server"],

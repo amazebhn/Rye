@@ -23,13 +23,16 @@ import {
   solveLeg,
   transformPoint,
   translate,
+  towardCamera,
   turnedFoot,
+  EYE_HIDDEN_BELOW,
   type Animal,
   type Frame,
   type Pose,
   type Treat,
   type Vec3,
 } from "./toon";
+import { emitHat } from "./hats";
 
 /** The animal's own colours (a capybara is this brown on any theme), from the reference. */
 const FUR = hex("#cf9065");
@@ -89,8 +92,9 @@ const HEAD = loft(
 // Eyes: big and round on the flat sides of the head.
 // Turned a good way forward, so both still show when it looks straight at you.
 const EYE_AT: Vec3 = [0.2, 0.08, 0.198];
-const EYE_L = place(disc(0.058, 0.062, 0.03, EYE), chain(translate(EYE_AT[0], EYE_AT[1], EYE_AT[2]), rotateY(-Math.PI / 2 + 0.42)));
-const EYE_R = place(disc(0.058, 0.062, 0.03, EYE), chain(translate(EYE_AT[0], EYE_AT[1], -EYE_AT[2]), rotateY(Math.PI / 2 - 0.42)));
+const EYE_TURN = 0.42;
+const EYE_L = place(disc(0.058, 0.062, 0.03, EYE), chain(translate(EYE_AT[0], EYE_AT[1], EYE_AT[2]), rotateY(-Math.PI / 2 + EYE_TURN)));
+const EYE_R = place(disc(0.058, 0.062, 0.03, EYE), chain(translate(EYE_AT[0], EYE_AT[1], -EYE_AT[2]), rotateY(Math.PI / 2 - EYE_TURN)));
 // The nose: a darker cap over the top of the snout's blunt end (a shell just outside the head there, its lower half
 // inside it, so it shows from the side as well as from the front), and two nostrils.
 const NOSE_PATCH = loft(
@@ -104,6 +108,11 @@ const NOSE_PATCH = loft(
   null,
 );
 const NOSTRILS = [0.045, -0.045].map((z) => place(disc(0.016, 0.016, 0.012, NOSTRIL, 6), chain(translate(0.548, 0.04, z), rotateZ(0.3))));
+// No mouth: it is low poly and stylised (the user: "no need for mouth"). A yawn is its head going up and its eyes
+// screwed shut.
+
+/** Where a seasonal hat's foot sits on the head: on top, a little in front of the ears. */
+const HAT_AT: [number, number, number] = [0.12, 0.25, 0];
 
 // Ears: small rounded flaps at the back of the head, darker than the fur.
 const EAR = place(
@@ -246,12 +255,13 @@ function build(pose: Pose, frame: Frame): void {
   // How much of its stepping shows in the body and in how high the feet lift: all of it at a walk, a little more in
   // a hurry, and a good part when it is only stepping round on the spot.
   const walk = Math.min(1.25, Math.max(pose.walk, 0.7 * Math.min(1, Math.abs(pose.turn) / TURN)));
-  const root = chain(rotateY(pose.yaw), translate(-MIDDLE, 0, 0));
+  // A hop lifts all of it, feet too.
+  const root = chain(translate(0, pose.hop, 0), rotateY(pose.yaw), translate(-MIDDLE, 0, 0));
   // Walking, the whole body works, each motion big enough to move a drawn pixel (smaller ones don't show at this
   // size, and the walk looked rigid without them): two bobs a cycle (one per pair of steps), a roll from side to
-  // side, the hips swinging, and the shoulders and rump rising in turn.
+  // side, the hips swinging, and the shoulders and rump rising in turn. A shake rolls it quickly either way.
   const bob = (0.5 - 0.5 * Math.cos(phase * 2)) * 0.024 * walk;
-  const roll = Math.sin(phase) * 0.05 * walk;
+  const roll = Math.sin(phase) * 0.05 * walk + pose.shake;
   const swing = Math.cos(phase) * 0.045 * walk;
   const seesaw = Math.sin(phase * 2 + 0.9) * 0.022 * walk;
   // Standing about: slow breathing, deeper asleep. The barrel swells up from the belly, enough that its back rises
@@ -265,7 +275,8 @@ function build(pose: Pose, frame: Frame): void {
     rotateZ(HAUNCH * pose.haunch),
     translate(-LEGS[1].x, -HIP_Y, 0),
     translate(LEGS[0].x, HIP_Y, 0),
-    rotateZ(-0.1 * pose.eat),
+    // Eating, and more so stretching (a bow: front down, rump up), the front end dips about the hips.
+    rotateZ(-0.1 * pose.eat - 0.26 * pose.stretch),
     translate(-LEGS[0].x, BODY_Y - HIP_Y, 0),
     rotateX(roll),
     rotateY(swing),
@@ -277,32 +288,40 @@ function build(pose: Pose, frame: Frame): void {
   frame.emit(BODY, chain(root, body), 0);
 
   // The head nods a beat behind the body, stays level while the body rolls, and sinks to the ground asleep.
-  const nod = Math.sin(phase * 2 - 0.5) * 0.06 * walk + pose.headPitch - 0.16 * pose.doze;
+  // Yawning and stretching, the head goes up.
+  const nod = Math.sin(phase * 2 - 0.5) * 0.06 * walk + pose.headPitch - 0.16 * pose.doze + 0.42 * pose.yawn + 0.3 * pose.stretch;
   const head = chain(
     root,
     body,
     translate(NECK[0], NECK[1] + 0.05 * sit - 0.09 * pose.doze, NECK[2]),
     rotateY(pose.headYaw - swing),
-    rotateX(-roll * 0.6),
+    // The head stays level while the body rolls, but shakes with it, and tips to one side to look curious.
+    rotateX(-(roll - pose.shake) * 0.6 + pose.shake * 0.5 + pose.tilt),
     // Sitting up, it holds its head level.
     rotateZ(-0.08 - seesaw + nod - HAUNCH * 0.85 * pose.haunch),
   );
   // Pressed flat where it meets the ground: asleep, its chin rests there; eating, its snout does.
   frame.emit(HEAD, head, 0);
-  // A shut eye stays a line one drawn pixel thick.
-  const lid = Math.max(0.26, pose.eyes);
+  // A shut eye stays a line one drawn pixel thick. Yawning or stretching, it screws its eyes shut.
+  const lid = Math.max(0.26, pose.eyes * (1 - 0.85 * Math.max(pose.yawn, pose.stretch)));
   for (const [eye, side] of [[EYE_L, 1], [EYE_R, -1]] as const) {
+    // Not the far eye when its back is to you (it showed past the head as a sliver).
+    if (towardCamera(head, [Math.sin(EYE_TURN), 0, Math.cos(EYE_TURN) * side]) < EYE_HIDDEN_BELOW) continue;
     frame.emit(eye, chain(head, translate(EYE_AT[0], EYE_AT[1], EYE_AT[2] * side), scale(1, lid, 1), translate(-EYE_AT[0], -EYE_AT[1], -EYE_AT[2] * side)));
   }
   frame.emit(NOSE_PATCH, head, 0);
   for (const n of NOSTRILS) frame.emit(n, head, 0.01);
-  // Ears: one twitches now and then; both bounce with its steps and droop asleep.
-  const flop = Math.sin(phase * 2 - 1.2) * 0.14 * walk - 0.35 * pose.doze;
+  // Ears: one twitches now and then; both bounce with its steps, flap in a shake and droop asleep.
+  const flop = Math.sin(phase * 2 - 1.2) * 0.14 * walk - 0.35 * pose.doze + 2.2 * Math.abs(pose.shake);
   for (const side of [1, -1]) {
     const twitch = side === 1 ? pose.twitch * 0.5 : pose.twitch * 0.15;
     frame.emit(EAR, chain(head, translate(-0.01, 0.2, 0.15 * side), rotateX((-0.45 - twitch + flop) * side)));
   }
-  if (pose.prop > 0.01) {
+  // A seasonal hat (hats.ts) sits between and just in front of its ears, tipped back a little. With a hat on there is
+  // no yuzu (Companion.tsx never brings it out then): one thing on its head at a time.
+  pose.hatBase = null;
+  if (pose.hat) emitHat(frame, pose, head, HAT_AT, 0.2, 1.2, 2);
+  else if (pose.prop > 0.01) {
     const top = chain(head, translate(0.13, 0.27, 0), scale(pose.prop, pose.prop, pose.prop), translate(0, 0.085, 0));
     frame.emit(YUZU_MESH, top);
     frame.emit(YUZU_STEM, top);
@@ -318,7 +337,9 @@ function build(pose: Pose, frame: Frame): void {
     const stride = Math.min(1.15, pose.walk);
     // Sitting up, the hind feet come forward beside the belly.
     const under = leg.x < 0 ? pose.haunch : 0;
-    const ahead: Vec3 = [leg.x + REACH * step.x * stride + leg.tuck * sit + 0.15 * under, ANKLE + LIFT * step.lift * walk, leg.z * (1 + 0.12 * sit + 0.2 * under)];
+    // Stretching, the front feet reach out ahead.
+    const reachOut = leg.x > 0 ? 0.16 * pose.stretch : 0;
+    const ahead: Vec3 = [leg.x + REACH * step.x * stride + leg.tuck * sit + 0.15 * under + reachOut, ANKLE + LIFT * step.lift * walk, leg.z * (1 + 0.12 * sit + 0.2 * under)];
     // Turning, the feet step round: a planted one stays put while the body comes round over it.
     const { foot, yaw } = turnedFoot(ahead, MIDDLE, step.x, pose.turn, DUTY);
     // A lifted foot points its toes down a little.
@@ -349,7 +370,7 @@ export const capybara: Animal = {
   frontYaw: 1.0,
   awayYaw: 1.0,
   turn: TURN,
-  headSpeed: 5,
+  headSpeed: 6,
   headRange: 0.6,
   settleChance: 0.25,
   sitChance: 0.28,
@@ -358,4 +379,6 @@ export const capybara: Animal = {
   twitchFor: 0.25,
   halfWidth: 0.7,
   height: 0.9,
+  // Its ear flick is the twitch, above.
+  acts: { yawn: 1, stretch: 1, tilt: 1.2, shake: 0.5, hop: 0.3 },
 };

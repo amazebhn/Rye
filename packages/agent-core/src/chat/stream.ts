@@ -1,5 +1,6 @@
 import type { AgentEvent } from "../agent/loop.js";
 import { toolTitle } from "../tools/titles.js";
+import { promptSse } from "./agent-turns.js";
 
 export type SseSender = (event: Record<string, unknown>) => Promise<void>;
 
@@ -70,15 +71,12 @@ export async function forwardAgentTurn(
         await send({ type: "pause", content: ev.message, rounds: ev.rounds });
         break;
       case "prompt":
-        stoppedEarly = true;
-        await send({
-          type: "prompt",
-          prompt_id: ev.prompt_id,
-          prompt_type: ev.prompt_type,
-          question: ev.question,
-          options: ev.options,
-          multi_select: ev.multi_select,
-        });
+        // A subagent's question is live: the run goes on while it waits.
+        if (!ev.live) stoppedEarly = true;
+        await send(promptSse(ev));
+        break;
+      case "prompt_closed":
+        await send({ type: "prompt_closed", prompt_id: ev.prompt_id, content: ev.reason });
         break;
       case "iter_summary":
         await send({ type: "iter_summary", content: ev.content });

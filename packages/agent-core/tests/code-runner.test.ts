@@ -239,6 +239,15 @@ describe("CodeRunner", () => {
     expect(o.input.text.startsWith("Add a new module")).toBe(true);
     expect(o.input.text).toContain("<rye_context>");
     expect(existsSync(join(o.workspace.binDir, "git"))).toBe(true);
+
+    // The gist another chat gets when it tags this one (agent/references.ts codeChatNote): read from the store and the
+    // log, with the change totals the runner already worked out; nothing is run for it.
+    const gist = h.runner.gistForChat(chatId)!;
+    expect(gist).toMatchObject({ id: session.id, repo: "demo", branch: session.branch, base: session.base, state: "ready", turns: 1, open: false });
+    expect(gist.stat?.files).toBe(1);
+    expect(gist.files.map((f) => f.path)).toHaveLength(1);
+    expect(gist.files[0].path.startsWith("/")).toBe(false);
+    expect(h.runner.gistForChat("no-such-chat")).toBeNull();
   }, TIMEOUT);
 
   test("a run continues after its subscriber disconnects, and ?after resumes strictly after a seq", async () => {

@@ -1,11 +1,13 @@
 /**
  * The `/tasks/` routes (docs/design/tasks.md §7, phase 1). Mounted at `/tasks/` in server.ts.
  *
- *   GET    /tasks/?status=&label=&q=&assignee=
+ *   GET    /tasks/?status=&label=&q=&assignee=&comments=1
  *                                      open tasks and the last 30 days' done ones, with the labels in use
- *                                      (assignee: me | agents | none | an id)
+ *                                      (assignee: me | agents | none | an id; comments=1 with q: comments
+ *                                      count too, and `commentMatches` says which comment found a task)
  *   POST   /tasks/                     create: fields, a quick-add `line` to read, or both
  *   GET    /tasks/:id                  one task
+ *   GET    /tasks/number/:n            one task by its number ("T-12"), however long ago it closed
  *   PATCH  /tasks/:id                  change fields
  *   DELETE /tasks/:id                  delete (kept for a week, then gone)
  *   POST   /tasks/:id/restore          undo a delete
@@ -81,7 +83,7 @@ export function tasksRoutes(service: () => TasksService): Hono {
   r.get("/", read((c, tasks) => {
     const status = c.req.query("status");
     if (status !== undefined && status !== "open" && status !== "done" && status !== "all") throw new TaskError('status is "open", "done" or "all".');
-    return tasks.list({ status, label: c.req.query("label"), q: c.req.query("q"), assignee: c.req.query("assignee") });
+    return tasks.list({ status, label: c.req.query("label"), q: c.req.query("q"), assignee: c.req.query("assignee"), comments: c.req.query("comments") === "1" });
   }));
 
   r.post("/", write((_c, tasks, body) => ({ task: tasks.create(body) })));
@@ -141,6 +143,13 @@ export function tasksRoutes(service: () => TasksService): Hono {
   });
 
   r.get("/:id{[0-9]+}", read((c, tasks) => ({ task: tasks.get(taskId(c)) })));
+  // A task by its number ("T-12"), however long ago it closed: the CLI's way in (`rye task show T-12`). A number
+  // never issued, a deleted task's or a purged one's is 404.
+  r.get("/number/:n{[0-9]+}", read((c, tasks) => {
+    const n = Number(c.req.param("n"));
+    if (!Number.isSafeInteger(n) || n <= 0) throw new TaskError("There is no such task.", 404, "not_found");
+    return { task: tasks.getByNumber(n) };
+  }));
   r.get("/:id{[0-9]+}/activity", read((c, tasks) => ({ activity: tasks.activity(taskId(c)) })));
   r.patch("/:id{[0-9]+}", write((c, tasks, body) => ({ task: tasks.update(taskId(c), body) })));
   r.delete("/:id{[0-9]+}", write((c, tasks) => {

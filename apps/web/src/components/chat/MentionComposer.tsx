@@ -9,7 +9,7 @@ import {
 import type { AgentRecord } from "../../utils/types";
 import { refKey, type ContextRef, type TaskContextRef } from "../../utils/attachments";
 import { useTasksWhen } from "../../utils/tasksApi";
-import { suggestLinkTargets, useLinkTargets, type LinkTarget } from "../../utils/contextLinks";
+import { suggestLinkTargets, suggestLinkTargetsOf, useLinkTargets, type LinkTarget } from "../../utils/contextLinks";
 import { RefHoverCard, refIconSvg, useRefCard, type RefKind } from "./RefPill";
 import { filterRefOptions, readRecentRefs, recordRecentRef, useRefOptions, type RefOption } from "../../utils/refOptions";
 import { matchSlashCommands, typedSlash, type SlashAction, type SlashCommand, type TypedSlash } from "../../utils/slashCommands";
@@ -238,15 +238,17 @@ interface ActiveQuery {
 
 /** Each command's icon in the "/" menu (the + menu's, the sidebar's and Quick chat's, where they have one). */
 const SLASH_ICONS: Record<string, LucideIcon> = {
-  goal: Target, sop: BookOpen, task: Kanban, tool: Wrench, agent: AtSign, file: Paperclip,
-  voice: AudioLines, quick: Zap, new: SquarePen, search: Search,
+  goal: Target, sop: BookOpen, task: Kanban, chat: MessageSquare, note: NotebookPen, tool: Wrench, agent: AtSign, file: Paperclip,
+  voice: AudioLines, quick: Zap, new: SquarePen,
 };
 
-/** A "/sop" or "/tool" list's words. */
+/** A list command's words. */
 const LIST_WORDS = {
   sop: { loading: "Loading SOPs…", none: "No SOPs yet. Create one from the SOPs page.", noMatch: "No SOP matches" },
   tool: { loading: "Loading tools…", none: "No tools available.", noMatch: "No tool matches" },
   task: { loading: "Loading tasks…", none: "No open tasks. Add one on the Tasks page.", noMatch: "No task matches" },
+  chat: { loading: "Loading chats…", none: "No other chats yet.", noMatch: "No chat matches" },
+  note: { loading: "Loading notes…", none: "No notes yet. Write one on the Notes page.", noMatch: "No note matches" },
   agent: { loading: "Loading agents…", none: "No agents yet. Create one from the Agents page.", noMatch: "No agent matches" },
 };
 
@@ -440,12 +442,15 @@ interface Props {
     onRef: (ref: ContextRef) => void;
     onAction: (action: SlashAction) => void;
   };
+  /** The chat this composer writes into: left out of "[[" and "/chat", since its own history is already there. */
+  currentChatId?: string | null;
 }
 
-/** One row of the "/" menu's list stage: something to pick after "/sop", "/tool", "/task" or "/agent". */
+/** One row of the "/" menu's list stage: something to pick after "/sop", "/tool", "/task", "/chat", "/note" or "/agent". */
 type SlashPick =
   | { type: "ref"; option: RefOption }
   | { type: "task"; task: Task }
+  | { type: "link"; target: LinkTarget }
   | { type: "agent"; agent: AgentRecord };
 
 export default function MentionComposer({
@@ -460,6 +465,7 @@ export default function MentionComposer({
   onPasteFiles,
   onTaskRef,
   slash,
+  currentChatId,
 }: Props) {
   const { agents, agentBySlug } = useAgents();
   const editorRef = useRef<HTMLDivElement>(null);
@@ -490,9 +496,9 @@ export default function MentionComposer({
   const hasTaskText = Boolean(onTaskRef) && /\bT-\d/.test(value);
   const taskList = useTasksWhen(typingTask || listing === "task" || hasTaskText);
   const taskByNumber = useMemo(() => new Map(taskList.tasks.map((t) => [t.number, t] as const)), [taskList.tasks]);
-  // Notes and other chats, asked for the first time "[[" is typed.
+  // Notes and other chats, asked for the first time "[[", "/chat" or "/note" is typed.
   const typingLink = Boolean(onTaskRef) && activeQuery?.kind === "link";
-  const linkTargets = useLinkTargets(typingLink);
+  const linkTargets = useLinkTargets(typingLink || listing === "chat" || listing === "note");
   /**
    * The "#", "T-" or "/" the user turned down, by where it starts: Escape, or (a task) a space typed when nothing
    * matched. It stays plain text however the words after it go on, until the caret leaves it. (`dismissed` alone
@@ -504,7 +510,7 @@ export default function MentionComposer({
     ? suggestTasks(taskList.tasks, activeQuery.query, Date.now(), taskList.timeZone)
     : [];
   const linkMatches: LinkTarget[] = typingLink && !dismissed && !declined && activeQuery && linkTargets.loaded
-    ? suggestLinkTargets(linkTargets, activeQuery.query)
+    ? suggestLinkTargets(linkTargets, activeQuery.query, 8, currentChatId ?? undefined)
     : [];
   const nothingAfterSpace = typingTask && !declined && taskList.loaded && taskMatches.length === 0 && Boolean(activeQuery && /\s/.test(activeQuery.query));
   useEffect(() => {
@@ -524,6 +530,9 @@ export default function MentionComposer({
     if (!slashOpen || !typed || typed.stage !== "list") return null;
     const q = typed.query;
     if (listing === "task") return taskList.loaded ? suggestTasks(taskList.tasks, q, Date.now(), taskList.timeZone).map((task) => ({ type: "task", task })) : null;
+    if (listing === "chat" || listing === "note") {
+      return linkTargets.loaded ? suggestLinkTargetsOf(linkTargets, listing, q, 8, currentChatId ?? undefined).map((target) => ({ type: "link", target })) : null;
+    }
     if (listing === "agent") {
       if (!agents) return null;
       const lq = q.trim().toLowerCase();
@@ -531,14 +540,22 @@ export default function MentionComposer({
     }
     if (!refList.options) return null;
     return filterRefOptions(refList.options, q, recentRefs, refKey).slice(0, 8).map((option) => ({ type: "ref", option }));
-  }, [slashOpen, typed, listing, taskList, agents, refList.options, recentRefs]);
+  }, [slashOpen, typed, listing, taskList, linkTargets, agents, refList.options, recentRefs, currentChatId]);
 
   /** How many suggestions can be chosen right now (only one list shows at a time). */
   const suggested = matches.length || taskMatches.length || linkMatches.length || commandMatches.length || (slashPicks?.length ?? 0);
 
-  // Focus when requested (e.g. after streaming completes)
+  // Focus when requested (e.g. after streaming completes), but never take it from somewhere else the user is:
+  // Quick chat's composer, another field, a dialog. A reply finishing in the main chat used to pull the caret
+  // out of Quick chat mid-sentence. Only when focus is nowhere (the page) or already in this composer's box.
   useEffect(() => {
-    if (autoFocusTrigger) editorRef.current?.focus();
+    if (!autoFocusTrigger) return;
+    const el = editorRef.current;
+    if (!el) return;
+    const active = document.activeElement;
+    const box = el.closest(".input-box") ?? el;
+    if (active && active !== document.body && !box.contains(active)) return;
+    el.focus();
   }, [autoFocusTrigger]);
 
   /**
@@ -732,6 +749,12 @@ export default function MentionComposer({
     (query: ActiveQuery, pick: SlashPick) => {
       if (pick.type === "agent") return replaceWithPillRef.current(query.textNode, query.atOffset, query.endOffset, pick.agent);
       if (pick.type === "task") return replaceWithPillRef.current(query.textNode, query.atOffset, query.endOffset, taskPillSpec(pick.task));
+      if (pick.type === "link") {
+        // The same pill "[[" makes, written back as `[[chat:…|…]]` / `[[note:…|…]]`.
+        const spec = linkPillSpec(pick.target);
+        if (spec) replaceWithPillRef.current(query.textNode, query.atOffset, query.endOffset, spec);
+        return;
+      }
       replaceTyped(query, "");
       if (pick.option.ref.type === "sop" || pick.option.ref.type === "tool") recordRecentRef(pick.option.ref.type, refKey(pick.option.ref));
       slash?.onRef(pick.option.ref);
@@ -1118,6 +1141,17 @@ export default function MentionComposer({
                       <span className="task-number">{formatTaskRef(task)}</span>
                       <span className="mention-task-title">{task.title}</span>
                       <span className="mention-task-status">{TASK_STATUS_LABELS[task.status]}</span>
+                    </button>
+                  );
+                }
+                if (pick.type === "link") {
+                  const t = pick.target;
+                  const Icon = t.kind === "note" ? NotebookPen : MessageSquare;
+                  return (
+                    <button key={`${t.kind}:${t.target}`} {...common} className={`mention-popover-item mention-link${active ? " is-active" : ""}`}>
+                      <Icon size={14} className="mention-link-icon" aria-hidden="true" />
+                      <span className="mention-link-label">{t.label}</span>
+                      <span className="mention-link-detail">{t.detail}</span>
                     </button>
                   );
                 }

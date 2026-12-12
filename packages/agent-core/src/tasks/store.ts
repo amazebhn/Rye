@@ -24,18 +24,22 @@
  * holds each task's thread. A comment is written by the user or an agent and is not an activity entry
  * (the thread is its own record); its task's readers carry how many it has (`comments`) and when they
  * last changed (`commentsAt`), so a page can tell when to read the thread again.
+ *
+ * **A run's effort** (schema 4): `task_runs.effort`, the reasoning effort its latest turn asked the model
+ * for (from the task's priority, `effortForPriority`); null when none was asked for.
  */
 
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { TASK_PRIORITIES, TASK_RUN_STATES, TASK_STATUSES, type Task, type TaskActivity, type TaskComment, type TaskLink, type TaskPriority, type TaskRun, type TaskRunState, type TaskStatus } from "@rye/shared";
+import { MODEL_EFFORTS, TASK_PRIORITIES, TASK_RUN_STATES, TASK_STATUSES, type ModelEffort, type Task, type TaskActivity, type TaskComment, type TaskLink, type TaskPriority, type TaskRun, type TaskRunState, type TaskStatus } from "@rye/shared";
 
 /**
  * Bump when a migration step is added below.
  * 2: task numbers. 3: `priority`, and `task_comments` (a thread on each task, soft-deleted like tasks).
+ * 4: `task_runs.effort`.
  */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 /** How long a deleted task can still be restored. */
 export const DELETED_KEEP_MS = 7 * 24 * 3_600_000;
@@ -194,6 +198,8 @@ const RUN_COLUMNS: Array<[name: string, decl: string]> = [
   // Phase 4 (schedules): the run started after its time (the computer was asleep), or was skipped.
   ["late", "INTEGER NOT NULL DEFAULT 0"],
   ["missed", "INTEGER NOT NULL DEFAULT 0"],
+  // Schema 4: the reasoning effort the latest turn asked for (null: none, the model's default).
+  ["effort", "TEXT"],
 ];
 
 interface RunDbRow {
@@ -207,6 +213,7 @@ interface RunDbRow {
   ended_at: number | null;
   outcome: string;
   cost_usd: number;
+  effort: string | null;
 }
 
 const toRun = (r: RunDbRow): TaskRun => ({
@@ -220,6 +227,7 @@ const toRun = (r: RunDbRow): TaskRun => ({
   endedAt: r.ended_at,
   outcome: r.outcome,
   costUsd: r.cost_usd,
+  effort: r.effort !== null && (MODEL_EFFORTS as readonly string[]).includes(r.effort) ? (r.effort as ModelEffort) : null,
 });
 
 const toActivity = (r: ActivityDbRow): TaskActivity => ({
@@ -281,6 +289,39 @@ export interface TaskListFilter {
   doneSince?: number;
   /** "me", "none" (nobody), "agents" (Rye or any custom agent), or one assignee's id. */
   assignee?: string;
+  /**
+   * With `q`: a task also matches when the words its own text lacks are all in its comments (deleted ones never
+   * count). Each such task gets a `TaskCommentMatch` (the setting "Search task comments", off by default).
+   */
+  comments?: boolean;
+}
+
+/** Why a task matched a search through its comments: the comment that holds most of the words, and its line. */
+export interface TaskCommentMatch {
+  taskId: number;
+  commentId: number;
+  /** "user", "rye" or an agent's id, as on the comment. */
+  author: string;
+  /** The comment's first line holding one of the words, cut to about `COMMENT_LINE_CHARS` round it. */
+  line: string;
+  at: number;
+}
+
+/** How many comments a search looks through at most (the newest), so a huge thread can't make it slow. */
+export const COMMENT_SEARCH_LIMIT = 5000;
+const COMMENT_LINE_CHARS = 160;
+
+/** The first line of `body` holding one of `words`, cut round the word when it is long. */
+function commentLine(body: string, words: string[]): string {
+  const lines = body.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const lower = lines.map((l) => l.toLowerCase());
+  const index = Math.max(0, lower.findIndex((l) => words.some((w) => l.includes(w))));
+  const line = lines[index] ?? "";
+  if (line.length <= COMMENT_LINE_CHARS) return line;
+  const at = Math.max(0, Math.min(...words.map((w) => lower[index].indexOf(w)).filter((i) => i >= 0)));
+  const start = Math.max(0, Math.min(at - 40, line.length - COMMENT_LINE_CHARS));
+  const end = Math.min(line.length, start + COMMENT_LINE_CHARS);
+  return `${start > 0 ? "…" : ""}${line.slice(start, end).trim()}${end < line.length ? "…" : ""}`;
 }
 
 export class TaskStore {
@@ -448,8 +489,8 @@ export class TaskStore {
     return this.run(Number(lastInsertRowid))!;
   }
 
-  updateRun(id: number, patch: Partial<Pick<TaskRun, "state" | "startedAt" | "endedAt" | "outcome" | "costUsd">>): TaskRun | null {
-    const columns: Record<string, string> = { state: "state", startedAt: "started_at", endedAt: "ended_at", outcome: "outcome", costUsd: "cost_usd" };
+  updateRun(id: number, patch: Partial<Pick<TaskRun, "state" | "startedAt" | "endedAt" | "outcome" | "costUsd" | "effort">>): TaskRun | null {
+    const columns: Record<string, string> = { state: "state", startedAt: "started_at", endedAt: "ended_at", outcome: "outcome", costUsd: "cost_usd", effort: "effort" };
     const sets: string[] = [];
     const values: Array<string | number | null> = [];
     for (const [field, value] of Object.entries(patch)) {
@@ -462,6 +503,11 @@ export class TaskStore {
   }
 
   list(filter: TaskListFilter = {}): Task[] {
+    return this.search(filter).tasks;
+  }
+
+  /** `list`, and with `comments` the tasks found through their comments, with the comment that did it. */
+  search(filter: TaskListFilter = {}): { tasks: Task[]; commentMatches: TaskCommentMatch[] } {
     const where = ["deleted_at IS NULL"];
     const args: Array<string | number> = [];
     if (filter.status === "open") where.push("status NOT IN ('done', 'cancelled')");
@@ -484,14 +530,65 @@ export class TaskStore {
     else if (who === "agents") tasks = tasks.filter((t) => t.assignee !== null && t.assignee !== "me");
     else if (who) tasks = tasks.filter((t) => t.assignee === who);
     const words = (filter.q ?? "").toLowerCase().split(/\s+/).filter(Boolean);
-    if (words.length > 0) {
-      tasks = tasks.filter((t) => {
-        // Its number too, so "T-12" finds it.
-        const text = `${t.title}\n${t.notes}\n${t.labels.map((l) => `#${l}`).join(" ")}\nt-${t.number}`.toLowerCase();
-        return words.every((w) => text.includes(w));
-      });
+    if (words.length === 0) return { tasks, commentMatches: [] };
+    // What each task lacks of the query in its own text; its number too, so "T-12" finds it.
+    const lacking = new Map<number, string[]>();
+    for (const t of tasks) {
+      const text = `${t.title}\n${t.notes}\n${t.labels.map((l) => `#${l}`).join(" ")}\nt-${t.number}`.toLowerCase();
+      lacking.set(t.id, words.filter((w) => !text.includes(w)));
     }
-    return tasks;
+    const byComment = filter.comments ? this.matchComments(lacking) : new Map<number, TaskCommentMatch>();
+    return {
+      tasks: tasks.filter((t) => lacking.get(t.id)!.length === 0 || byComment.has(t.id)),
+      commentMatches: [...byComment.values()],
+    };
+  }
+
+  /**
+   * For each task lacking some words in its own text, whether its comments (not deleted, the newest
+   * `COMMENT_SEARCH_LIMIT` of every task's that hold any of the words) hold all of them between them. The match
+   * shown is the comment holding most of them, the newest on a tie. Case is compared after lower-casing in JS;
+   * the SQL `LIKE` that narrows the rows first is used only for ASCII words, since SQLite folds no other case.
+   */
+  private matchComments(lacking: Map<number, string[]>): Map<number, TaskCommentMatch> {
+    const wanted = [...lacking.entries()].filter(([, missing]) => missing.length > 0);
+    const found = new Map<number, TaskCommentMatch>();
+    if (wanted.length === 0) return found;
+    const all = [...new Set(wanted.flatMap(([, missing]) => missing))];
+    const ascii = all.every((w) => /^[\x20-\x7e]+$/.test(w));
+    const like = (w: string) => `%${w.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    const rows = this.db
+      .query(
+        `SELECT c.* FROM task_comments c JOIN tasks t ON t.id = c.task_id
+         WHERE c.deleted_at IS NULL AND t.deleted_at IS NULL${ascii ? ` AND (${all.map(() => "c.body LIKE ? ESCAPE '\\'").join(" OR ")})` : ""}
+         ORDER BY c.id DESC LIMIT ${COMMENT_SEARCH_LIMIT}`,
+      )
+      .all(...(ascii ? all.map(like) : [])) as CommentDbRow[];
+    const byTask = new Map<number, CommentDbRow[]>();
+    for (const row of rows) {
+      if (!lacking.get(row.task_id)?.length) continue;
+      const list = byTask.get(row.task_id);
+      if (list) list.push(row);
+      else byTask.set(row.task_id, [row]);
+    }
+    for (const [taskId, comments] of byTask) {
+      const missing = lacking.get(taskId)!;
+      const bodies = comments.map((c) => c.body.toLowerCase());
+      if (!missing.every((w) => bodies.some((b) => b.includes(w)))) continue;
+      // Newest first already, so the first with the most words wins a tie.
+      let best = 0;
+      let bestCount = -1;
+      bodies.forEach((b, i) => {
+        const count = missing.filter((w) => b.includes(w)).length;
+        if (count > bestCount) {
+          best = i;
+          bestCount = count;
+        }
+      });
+      const c = comments[best];
+      found.set(taskId, { taskId, commentId: c.id, author: c.author, line: commentLine(c.body, missing), at: c.at });
+    }
+    return found;
   }
 
   /** Every label on a task that isn't deleted, most used first. */
@@ -568,7 +665,10 @@ export class TaskStore {
       this.db.query(`UPDATE tasks SET ${sets.join(", ")} WHERE id = ?`).run(...values);
       // Words that go with the change but aren't a field (an agent's outcome when it closes a task).
       for (const [key, text] of Object.entries(note)) changes[key] = { from: null, to: text };
-      this.log(id, now, actor, action, changes);
+      // Where a card sits in its column isn't activity (the user: reordering doesn't belong in the task's log). A move
+      // to another column logs its status alone; a reorder within one logs nothing.
+      delete changes.position;
+      if (Object.keys(changes).length > 0) this.log(id, now, actor, action, changes);
       return { task: this.get(id)!, changed: true };
     });
     return run();

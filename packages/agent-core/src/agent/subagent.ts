@@ -22,18 +22,47 @@ import {
 import { getSettings } from "../config.js";
 import { resolveTaskModelId } from "../model-tiers.js";
 import { apiKeyFor, models, resolveModel } from "../llm-provider.js";
-import { TOOLS, executeTool } from "../tools/index.js";
+import { executeTool, getTools } from "../tools/index.js";
 import { RUN_SKILL_SCRIPT_TOOL_NAME } from "../skill/runner.js";
 import { getRunContext, runWithContext } from "../run-context.js";
-import { piiShown } from "../pii/service.js";
+import { outboundToolNote, piiShown } from "../pii/service.js";
 import { toolTitle } from "../tools/titles.js";
 import type { SubagentUpdate } from "@rye/shared";
+import { isMcpTool } from "../mcp/client.js";
+import { applyApprovalAnswer, consumeApproval, isApproved, isDenied, mcpApprovalPrompt } from "../mcp/approval.js";
+import type { SubagentAsk } from "./subagent-pool.js";
+
+/**
+ * Whether a subagent may run an MCP tool: approved in this chat already (by the user, for the agent or another
+ * subagent), or the user approves it now through `ask` (a live prompt naming this subagent; only this subagent
+ * waits). Null when it may run, else the tool result saying why not. Without a way to ask (no pool behind the
+ * call), an unapproved tool is refused rather than run unasked.
+ */
+async function mcpGate(tool: string, args: unknown, sessionId: string | undefined, ask: SubagentAsk | undefined): Promise<string | null> {
+  if (!sessionId) return `error: ${tool} needs the user's approval, and this subagent has no chat to ask in. Say in your report that it is needed.`;
+  for (;;) {
+    if (isDenied(sessionId, tool)) return `The user denied ${tool} in this chat. Don't call it again; report what you found without it.`;
+    if (isApproved(sessionId, tool)) return null;
+    if (!ask) return `error: ${tool} needs the user's approval, which only the main conversation can ask for. Say in your report that it is needed.`;
+    const prompt = mcpApprovalPrompt(sessionId, tool, args, "A subagent wants to run");
+    const result = await ask({ ...prompt, stillNeeded: () => !isApproved(sessionId, tool) && !isDenied(sessionId, tool) });
+    if ("skipped" in result) continue; // an earlier answer (for this tool, from another subagent's question) decided it
+    if ("timedOut" in result) {
+      return `The user didn't answer the approval for ${tool} before this subagent's time ran out, so it wasn't run. Report what you found without it, and say that it needs the user's approval.`;
+    }
+    if ("stopped" in result) return "[subagent cancelled]";
+    applyApprovalAnswer(sessionId, tool, result.answer);
+  }
+}
 
 // Subagents bypass the approval flow, so they never get the script runner, and they don't start or collect
 // subagents of their own (only the main agent's run has a pool).
-// Built per call: tools/index.ts imports this module, so TOOLS isn't initialised at load time.
-const NOT_FOR_SUBAGENTS = new Set([RUN_SKILL_SCRIPT_TOOL_NAME, "spawn_subagents_tool", "subagent_results_tool"]);
-const subagentTools = () => TOOLS.filter((t) => !NOT_FOR_SUBAGENTS.has(t.name));
+// Built per call: tools/index.ts imports this module, so its tool list isn't initialised at load time.
+// The bite authoring tools belong to their own chat only (tools/bites.ts), so a subagent's tool list is unchanged.
+const NOT_FOR_SUBAGENTS = new Set([RUN_SKILL_SCRIPT_TOOL_NAME, "spawn_subagents_tool", "subagent_results_tool", "read_bite_tool", "save_bite_tool", "bite_catalog_tool"]);
+// MCP servers' tools (and custom tools) are offered too: an MCP tool a subagent calls is approved by the user in the
+// chat, live, the way the main agent's is (`mcpGate`). They used to be left out, and one a model named anyway ran unasked.
+const subagentTools = () => getTools().filter((t) => !NOT_FOR_SUBAGENTS.has(t.name));
 
 const MAX_SUBAGENT_ITERS = 6;
 const TOOL_TIMEOUT_MS = 120_000;
@@ -90,10 +119,11 @@ export async function runSubagent(
   agentIndex = 0,
   sessionId?: string,
   signal?: AbortSignal,
+  ask?: SubagentAsk,
 ): Promise<string> {
   // Inherit the parent run's env, but keep a subagent's switch_env_tool local to it; it stops on its own signal.
   const parent = getRunContext();
-  const run = () => _run(task, onProgress, agentIndex, sessionId);
+  const run = () => _run(task, onProgress, agentIndex, sessionId, ask);
   return parent || signal ? runWithContext({ ...(parent ?? { envKey: null, sopDraftMode: false, pendingDraftEvents: [] }), ...(signal ? { signal } : {}) }, run) : run();
 }
 
@@ -102,6 +132,7 @@ async function _run(
   onProgress?: (p: SubagentProgress) => void,
   agentIndex = 0,
   sessionId?: string,
+  ask?: SubagentAsk,
 ): Promise<string> {
   const cfg = getSettings();
   // Subagents keep a smaller output cap than the main loop.
@@ -152,18 +183,29 @@ async function _run(
         onProgress?.({ agentIndex, task, type: "tool_start", toolName: tc.name, toolArgs: piiShown(tc.arguments as Record<string, unknown>) });
         let output: string;
         let failed = false;
-        try {
-          const timer = new Promise<string>((_, reject) =>
-            setTimeout(() => reject(new Error("Tool timeout")), TOOL_TIMEOUT_MS)
-          );
-          output = await Promise.race([
-            executeTool(tc.name, tc.arguments as Record<string, unknown>, { sessionId }),
-            timer,
-          ]);
-        } catch (err) {
-          output = `error: ${err instanceof Error ? err.message : String(err)}`;
+        // MCP tools need the user's approval, as they do for the main agent: asked in the chat, live, naming this subagent.
+        const refused = isMcpTool(tc.name) ? await mcpGate(tc.name, tc.arguments, sessionId, ask) : null;
+        if (refused !== null) {
+          output = refused;
           failed = true;
+        } else {
+          try {
+            const timer = new Promise<string>((_, reject) =>
+              setTimeout(() => reject(new Error("Tool timeout")), TOOL_TIMEOUT_MS)
+            );
+            output = await Promise.race([
+              executeTool(tc.name, tc.arguments as Record<string, unknown>, { sessionId }),
+              timer,
+            ]);
+          } catch (err) {
+            output = `error: ${err instanceof Error ? err.message : String(err)}`;
+            failed = true;
+          } finally {
+            if (sessionId && isMcpTool(tc.name)) consumeApproval(sessionId, tc.name);
+          }
         }
+        // PII mode: a tool that reaches outside this machine was given tokens; say so with its result, as the loop does.
+        output += outboundToolNote(tc.name, tc.arguments);
         const shown = output.length > PROGRESS_OUTPUT_CHARS ? `${output.slice(0, PROGRESS_OUTPUT_CHARS)}\n…` : output;
         onProgress?.({ agentIndex, task, type: "tool_result", toolName: tc.name, content: shown, ...(failed ? { failed } : {}) });
         toolResults.push({

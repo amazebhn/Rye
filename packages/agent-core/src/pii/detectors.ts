@@ -12,6 +12,11 @@
  */
 
 import type { PiiCustomPattern, PiiDateMode, PiiTypeKey } from "@rye/shared";
+import { cardValid, emailValid, ibanValid, ipv4Valid, ipv6Valid, isWordChar, phoneValid, regexPatternProblem, ssnValid } from "@rye/shared";
+
+// The checks live in @rye/shared (checks.ts), so Bites (bites.ts) recognises in the browser exactly what PII mode
+// recognises here. Re-exported for the code and tests that import them from this module.
+export { cardValid, emailValid, ibanValid, ipv4Valid, ipv6Valid, isWordChar, luhnValid, phoneValid, ssnValid } from "@rye/shared";
 
 /** A stretch of text to replace with a token. */
 export interface Span {
@@ -39,55 +44,6 @@ export interface DetectConfig {
 
 const isDigit = (c: number) => c >= 48 && c <= 57;
 const isAsciiAlnum = (c: number) => isDigit(c) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
-const digitsOf = (s: string) => s.replace(/\D/g, "");
-
-/** Letters and digits of any script; what a value must not run into on either side. */
-export function isWordChar(text: string, index: number): boolean {
-  if (index < 0 || index >= text.length) return false;
-  const c = text.charCodeAt(index);
-  if (c < 128) return isAsciiAlnum(c);
-  return /[\p{L}\p{N}]/u.test(text[index]);
-}
-
-// ---------------------------------------------------------------------------
-// The checks
-// ---------------------------------------------------------------------------
-
-export function luhnValid(digits: string): boolean {
-  let sum = 0;
-  let double = false;
-  for (let i = digits.length - 1; i >= 0; i--) {
-    let d = digits.charCodeAt(i) - 48;
-    if (d < 0 || d > 9) return false;
-    if (double) {
-      d *= 2;
-      if (d > 9) d -= 9;
-    }
-    sum += d;
-    double = !double;
-  }
-  return digits.length > 0 && sum % 10 === 0;
-}
-
-/** Whether the digits start like a card of a real network, at a length that network uses. */
-function cardNetwork(digits: string): boolean {
-  const n = digits.length;
-  const p2 = Number(digits.slice(0, 2));
-  const p4 = Number(digits.slice(0, 4));
-  if (digits[0] === "4") return n === 13 || n === 16 || n === 19; // Visa
-  if ((p2 >= 51 && p2 <= 55) || (p4 >= 2221 && p4 <= 2720)) return n === 16; // Mastercard
-  if (p2 === 34 || p2 === 37) return n === 15; // American Express
-  if (p4 === 6011 || p2 === 65 || (Number(digits.slice(0, 3)) >= 644 && Number(digits.slice(0, 3)) <= 649)) return n >= 16 && n <= 19; // Discover
-  if (p4 >= 3528 && p4 <= 3589) return n >= 16 && n <= 19; // JCB
-  if (p2 === 36 || p2 === 38 || (Number(digits.slice(0, 3)) >= 300 && Number(digits.slice(0, 3)) <= 305)) return n >= 14 && n <= 19; // Diners
-  if (p2 === 62) return n >= 16 && n <= 19; // UnionPay
-  return false;
-}
-
-export function cardValid(text: string): boolean {
-  const digits = digitsOf(text);
-  return digits.length >= 13 && digits.length <= 19 && !/^(\d)\1+$/.test(digits) && cardNetwork(digits) && luhnValid(digits);
-}
 
 /**
  * The card number in a run of digit groups. The run is usually the card itself; when other numbers
@@ -113,91 +69,6 @@ function cardsWithin(run: string): Array<{ start: number; value: string }> {
     i = found;
   }
   return out;
-}
-
-/** ISO 13616: move the first four characters to the end, letters become 10–35, and the number mod 97 is 1. */
-export function ibanValid(text: string): boolean {
-  const iban = text.replace(/\s+/g, "").toUpperCase();
-  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(iban)) return false;
-  const moved = iban.slice(4) + iban.slice(0, 4);
-  let remainder = 0;
-  for (let i = 0; i < moved.length; i++) {
-    const c = moved.charCodeAt(i);
-    const value = c >= 65 ? c - 55 : c - 48;
-    remainder = (value > 9 ? remainder * 100 + value : remainder * 10 + value) % 97;
-  }
-  return remainder === 1;
-}
-
-/** Areas 000, 666 and 900–999, group 00 and serial 0000 are never issued. */
-export function ssnValid(text: string): boolean {
-  const m = /^(\d{3})[- ](\d{2})[- ](\d{4})$/.exec(text.trim());
-  if (!m) return false;
-  const area = Number(m[1]);
-  return area !== 0 && area !== 666 && area < 900 && m[2] !== "00" && m[3] !== "0000";
-}
-
-function ipv4Octets(text: string): number[] | null {
-  const parts = text.split(".");
-  if (parts.length !== 4) return null;
-  const out: number[] = [];
-  for (const p of parts) {
-    if (!/^\d{1,3}$/.test(p) || (p.length > 1 && p[0] === "0")) return null;
-    const n = Number(p);
-    if (n > 255) return null;
-    out.push(n);
-  }
-  return out;
-}
-
-/** A dotted quad, leaving out what names no one: loopback, 0.0.0.0, broadcast. */
-export function ipv4Valid(text: string): boolean {
-  const o = ipv4Octets(text);
-  if (!o) return false;
-  if (o[0] === 127 || o[0] === 0) return false;
-  return !o.every((n) => n === 255);
-}
-
-/** Eight groups, or fewer with one "::"; an IPv4 tail is allowed. "::" and "::1" name no one. */
-export function ipv6Valid(text: string): boolean {
-  if (!text.includes(":") || /[^0-9a-fA-F:.]/.test(text)) return false;
-  if (text === "::" || text === "::1") return false;
-  const halves = text.split("::");
-  if (halves.length > 2) return false;
-  const groups = (part: string): string[] | null => {
-    if (part === "") return [];
-    const gs = part.split(":");
-    return gs.some((g) => g === "") ? null : gs;
-  };
-  const head = groups(halves[0]);
-  const tail = halves.length === 2 ? groups(halves[1]) : [];
-  if (!head || !tail) return false;
-  const all = [...head, ...tail];
-  let count = 0;
-  for (let i = 0; i < all.length; i++) {
-    const g = all[i];
-    if (g.includes(".")) {
-      if (i !== all.length - 1 || !ipv4Octets(g)) return false;
-      count += 2;
-    } else {
-      if (!/^[0-9a-fA-F]{1,4}$/.test(g)) return false;
-      count += 1;
-    }
-  }
-  if (halves.length === 2) return count <= 7 && count >= 1;
-  return count === 8;
-}
-
-function emailValid(text: string): boolean {
-  const at = text.lastIndexOf("@");
-  if (at < 1 || at > 64) return false;
-  const local = text.slice(0, at);
-  const domain = text.slice(at + 1);
-  if (local.startsWith(".") || local.endsWith(".") || local.includes("..")) return false;
-  const labels = domain.split(".");
-  if (labels.length < 2) return false;
-  if (labels.some((l) => l.length === 0 || l.length > 63 || l.startsWith("-") || l.endsWith("-"))) return false;
-  return /^[A-Za-z]{2,}$/.test(labels[labels.length - 1]);
 }
 
 /**
@@ -236,19 +107,6 @@ export function emailPieces(email: string): EmailPiece[] {
   out.push({ kind: "literal", text: "@" });
   out.push({ kind: isPublicMailDomain(domain) ? "literal" : "domain", text: domain });
   return out;
-}
-
-/**
- * A phone number written so that it can only be one: a "+" and 8 to 15 digits, or a North American
- * number with separators ((202) 555-0143, 202-555-0143, 202.555.0143), whose area code and exchange
- * start with 2–9. Ten bare digits are not read as a phone: they are as often an id or a timestamp.
- */
-export function phoneValid(text: string): boolean {
-  const t = text.trim();
-  const digits = digitsOf(t);
-  if (t.startsWith("+")) return digits.length >= 8 && digits.length <= 15 && digits[0] !== "0";
-  const national = digits.length === 11 && digits[0] === "1" ? digits.slice(1) : digits;
-  return national.length === 10 && /[2-9]/.test(national[0]) && /[2-9]/.test(national[3]);
 }
 
 // ---------------------------------------------------------------------------
@@ -407,8 +265,6 @@ export function wholeValueKind(value: string): "email" | "phone" | "card" | "iba
   return null;
 }
 
-const CUSTOM_PATTERN_MAX = 500;
-
 /** A custom pattern's token type: its name's letters, upper case ("Customer id" → CUSTOMERID). */
 export function customTypeName(name: string): string {
   return name.replace(/[^A-Za-z]/g, "").toUpperCase().slice(0, 20);
@@ -419,16 +275,8 @@ export function customPatternProblem(p: PiiCustomPattern, reserved: ReadonlySet<
   const type = customTypeName(p.name ?? "");
   if (type.length < 2) return "Give it a name with at least two letters.";
   if (reserved.has(type)) return `"${type}" is the name of a built-in type. Choose another name.`;
-  if (typeof p.pattern !== "string" || !p.pattern.trim()) return "Write a pattern.";
-  if (p.pattern.length > CUSTOM_PATTERN_MAX) return `Keep the pattern under ${CUSTOM_PATTERN_MAX} characters.`;
-  let regex: RegExp;
-  try {
-    regex = new RegExp(p.pattern, p.ignoreCase ? "gi" : "g");
-  } catch (err) {
-    return `Not a valid regular expression: ${err instanceof Error ? err.message : String(err)}`;
-  }
-  if (regex.test("")) return "The pattern matches nothing at all (empty text), so it would match everywhere.";
-  return null;
+  // The regular expression itself is checked as a bite's is (@rye/shared checks.ts).
+  return regexPatternProblem(p.pattern, Boolean(p.ignoreCase));
 }
 
 /** The usable ones of a list of custom patterns, compiled. Broken ones are left out. */

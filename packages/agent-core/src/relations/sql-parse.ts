@@ -41,7 +41,7 @@ const unquote = (s: string) => s.trim().replace(/^["`[]|["`\]]$/g, "");
 const lower = (s: string) => unquote(s).toLowerCase();
 
 /** Comments removed and string literals emptied, so neither is mistaken for SQL. */
-function scrub(sql: string): string {
+export function scrub(sql: string): string {
   return sql
     .replace(/--[^\n]*/g, " ")
     .replace(/\/\*[\s\S]*?\*\//g, " ")
