@@ -4,11 +4,13 @@
  */
 
 import type { Settings } from "../config.js";
+import { helperSkipReason, keepAliveFor, noteHelperModel, ollamaResidency, trackOllamaCall } from "../ollama/residency.js";
 import { systemOneDecide } from "./clef.js";
 import type { Answers, DecideOptions, Questions } from "./types.js";
 
-// Keeps the model resident between messages; a cold load takes several seconds and would blow the decision timeout.
-const KEEP_ALIVE = "30m";
+// Kept loaded for `[ollama] helper_keep_alive` after each call (3 minutes by default; it used to be 30), and unloaded
+// sooner when memory is tight (ollama/residency.ts). A cold load takes seconds and blows the decision timeout, so a
+// message after a long pause may fall back to keywords while the failure's warm-up loads it again.
 const CONTEXT_WINDOW = 65_536;
 const LIST_CACHE_MS = 60_000;
 
@@ -56,25 +58,54 @@ export async function resolveOllamaDecisionModel(settings: Settings): Promise<st
   return first;
 }
 
+/** Thrown when memory is too tight to load the decision model; callers fall back as on any failure. */
+export class DecisionSkippedError extends Error {
+  constructor(readonly reason: string) {
+    super(reason);
+    this.name = "DecisionSkippedError";
+  }
+}
+
+/**
+ * Why the Ollama decision model shouldn't be asked right now (memory is tight and it isn't loaded: loading it would
+ * cost seconds and add to the pressure), or null. Only the server manages memory, so elsewhere always null.
+ */
+export async function ollamaDecisionSkipReason(settings: Settings): Promise<string | null> {
+  if (settings.decision.provider !== "ollama" || !ollamaResidency()) return null;
+  const model = await resolveOllamaDecisionModel(settings).catch(() => "");
+  if (!model) return null;
+  // Known as a helper from now on, even before it is first asked (a blank setting resolves to an installed model).
+  noteHelperModel(model, "decision");
+  return helperSkipReason(model, "decision");
+}
+
 export async function ollamaDecide(
   settings: Settings,
   state: unknown,
   questions: Questions,
   opts: DecideOptions = {},
+  /** The warm-up: it has already been allowed to load the model (`mayWarm`). */
+  load = false,
 ): Promise<Answers> {
   const model = await resolveOllamaDecisionModel(settings);
-  return systemOneDecide(
-    {
-      url: `${settings.ollama.base_url}/v1/systemone`,
-      headers: { "Content-Type": "application/json" },
-      model,
-      provider: "ollama",
-      contextWindow: CONTEXT_WINDOW,
-      extra: { keep_alive: KEEP_ALIVE },
-    },
-    state,
-    questions,
-    opts,
+  if (!load) {
+    const skip = ollamaResidency() ? await helperSkipReason(model, "decision") : null;
+    if (skip) throw new DecisionSkippedError(skip);
+  }
+  return trackOllamaCall(model, "decision", () =>
+    systemOneDecide(
+      {
+        url: `${settings.ollama.base_url}/v1/systemone`,
+        headers: { "Content-Type": "application/json" },
+        model,
+        provider: "ollama",
+        contextWindow: CONTEXT_WINDOW,
+        extra: keepAliveFor(settings, model),
+      },
+      state,
+      questions,
+      opts,
+    ),
   );
 }
 
@@ -90,10 +121,14 @@ export function warmOllamaDecisionModel(settings: Settings): void {
   if (settings.decision.provider !== "ollama") return;
   const model = settings.decision.model ?? "";
   if (warming?.model === model) return;
-  const done = ollamaDecide(settings, "warm-up", { ready: { type: "noul", instructions: "Is this a warm-up request?" } }, {
-    signal: AbortSignal.timeout(120_000),
-  })
-    .then(() => {
+  // While memory is tight it isn't loaded: the residency manager runs this again once it eases (ollama/residency.ts).
+  const residency = ollamaResidency();
+  const done = (residency ? residency.mayWarm(settings).catch(() => true) : Promise.resolve(true))
+    .then(async (go) => {
+      if (!go) return;
+      await ollamaDecide(settings, "warm-up", { ready: { type: "noul", instructions: "Is this a warm-up request?" } }, {
+        signal: AbortSignal.timeout(120_000),
+      }, true);
       readyAt = Date.now();
       console.info(`[decision] Ollama decision model loaded`);
     })

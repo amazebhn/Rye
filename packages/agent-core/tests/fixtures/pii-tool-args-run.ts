@@ -160,8 +160,8 @@ function script(context: Context): ScriptedReply {
         return { text: "That's everything I found." };
     }
   }
-  // Turn C (a chat where echo isn't approved yet): the approval offers real values or tokens; the user picks real values.
-  if (/^Look up in echo/.test(said) || said === "Allow with real values (this chat)") {
+  // Turn C (a chat where echo isn't approved yet): the ordinary approval, answered by the user's next message.
+  if (/^Look up in echo/.test(said) || /^Allow /.test(said)) {
     if (step === 0) return { toolCalls: [{ name: MCP_TOOL, arguments: { email } }] };
     return { text: "Done." };
   }
@@ -223,11 +223,17 @@ async function turn(message: string, turnId: string, sid = sessionId, onEvent?: 
 const turnA = await turn(`Who is ${PERSON.email}? Check the echo server too.`, "a1");
 const turnB = await turn("Ask echo again, and query by email, written out.", "b1");
 
-// Turn C, in a second chat: the approval, then the user's answer (the next message) and the call it allowed.
+// Turn C, in a second chat: the approval, then the user's answer (the next message) and the call it allowed, with
+// tokens (echo's default policy). Then echo is set to "Real values" in Settings → Tools: the same approval, marked
+// "real", and the call gets the values. The policy goes back to its default for the turns after.
 const session2 = "pii-args-session-2";
 pii.setChat(session2, true);
 const turnC1 = await turn(`Look up in echo ${PERSON.email}`, "c1", session2);
-const turnC2 = await turn("Allow with real values (this chat)", "c2", session2);
+const turnC2 = await turn("Allow once", "c2", session2);
+pii.updateSettings({ tools: { groups: {}, mcp: { echo: "local" } } });
+const turnC3 = await turn(`Look up in echo ${PERSON.email} once more`, "c3", session2);
+const turnC4 = await turn("Allow once", "c4", session2);
+pii.updateSettings({ tools: { groups: {}, mcp: {} } });
 
 // Turn D, in a third chat: the subagent's live approval, answered as the web app does (POST /chat/approvals/:id).
 const { answerSubagentPrompt } = await import("../../src/agent/subagent-pool.js");
@@ -236,7 +242,7 @@ pii.setChat(session3, true);
 const answered: string[] = [];
 const turnD = await turn(`Delegate: ask echo about ${PERSON.email}`, "d1", session3, (ev) => {
   if (ev.type === "prompt" && ev.live === true) {
-    answered.push(answerSubagentPrompt(String(ev.prompt_id), session3, "Allow with tokens"));
+    answered.push(answerSubagentPrompt(String(ev.prompt_id), session3, "Allow once"));
   }
 });
 // Turns E and F, each in a chat of its own: a subagent in PII mode, seen from both sides. `requestsFrom` marks
@@ -255,6 +261,5 @@ const stored = {
 };
 await shutdownMcp();
 
-const grants = { session2: pii.realValuesGranted(session2, "echo"), session3: pii.realValuesGranted(session3, "echo"), session1: pii.realValuesGranted(sessionId, "echo") };
-writeFileSync(out, JSON.stringify({ requests, turnA, turnB, turnC1, turnC2, turnD, turnE, turnF, requestsFrom, stored, answered, grants }));
+writeFileSync(out, JSON.stringify({ requests, turnA, turnB, turnC1, turnC2, turnC3, turnC4, turnD, turnE, turnF, requestsFrom, stored, answered }));
 process.exit(0);

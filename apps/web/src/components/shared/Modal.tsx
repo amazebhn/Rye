@@ -69,7 +69,8 @@ export default function Modal({
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (e.key !== "Escape") return;
+      // A menu open in it (CodeMenu, portalled out of the panel) takes Escape first and marks it handled.
+      if (e.key !== "Escape" || e.defaultPrevented) return;
       if (confirming) setConfirming(false);
       else requestClose();
     }

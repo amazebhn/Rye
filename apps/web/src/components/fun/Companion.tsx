@@ -7,6 +7,7 @@ import { HatSpring } from "./hatSway";
 import { useSeason, useSeasonalOn } from "../seasonal/prefs";
 import type { SeasonId } from "../seasonal/seasons";
 import { createRenderer, CSS_W, GROUND_Y, pixelSize, PX_PER_UNIT, screenPoint } from "./toonRenderer";
+import { carry, carryTreat, treatSpan, treatSpot, treatTarget, type Span } from "./perch";
 
 /**
  * A small low-poly animal that lives on the top edge of the chat composer (or the foot of the window when there is
@@ -115,19 +116,29 @@ const ZOOM_GAP = 180000;
  * composer (Quick chat, ⌘K's Tab compose, which is the dock's size and so would win on width) or a message's
  * edit box: it stays on the chat's own composer while those are open.
  */
-function findPerch(): { y: number; left: number; right: number } {
+function perchBox(): HTMLElement | null {
   const boxes = [...document.querySelectorAll<HTMLElement>(".input-box")].filter(
     (el) => !el.closest(".quick-chat, .chat-search-overlay, .user-edit") && el.getClientRects().length > 0,
   );
-  const box = boxes.sort((a, b) => b.getBoundingClientRect().width - a.getBoundingClientRect().width)[0];
-  if (box) {
+  return boxes.sort((a, b) => b.getBoundingClientRect().width - a.getBoundingClientRect().width)[0] ?? null;
+}
+interface PerchEdge extends Span {
+  y: number;
+}
+/** The perch on `box` (from `perchBox`), else the foot of the content area. */
+function perchOn(box: HTMLElement | null): PerchEdge {
+  if (box?.isConnected) {
     const r = box.getBoundingClientRect();
     if (r.width > 160) return { y: r.top + 1, left: r.left + 44, right: r.right - 44 };
   }
   const main = document.querySelector<HTMLElement>(".main")?.getBoundingClientRect();
   const left = (main?.left ?? 0) + 60;
-  return { y: window.innerHeight, left, right: Math.max(left + 40, window.innerWidth - 60) };
+  const right = Math.min(window.innerWidth, main?.right ?? window.innerWidth) - 60;
+  return { y: window.innerHeight, left, right: Math.max(left + 40, right) };
 }
+const findPerch = () => perchOn(perchBox());
+/** How often the composer is looked for again (ms); in between, the one found is read every frame. */
+const PERCH_SEARCH_MS = 250;
 
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -196,6 +207,10 @@ type View = "side" | "you" | "chat" | "back";
 interface Follow {
   giveUpAt: number;
   gap: number;
+  /** The way it set off (1 right, -1 left), which is the way it faces when it gets there. */
+  dir: number;
+  /** Whether it will sit up to beg when it gets there (decided now, so it can aim for where it will sit). */
+  sit: boolean;
 }
 
 type Mode =
@@ -294,13 +309,14 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
     /** Its usual walking speed, CSS pixels a second, near enough. */
     const speed = stridePx * animal.cadence * Math.cos(animal.walkYaw);
 
-    const perch = findPerch();
+    /** The composer it stands on (looked for again every `PERCH_SEARCH_MS`), and its perch as last read. */
+    let perchEl = perchBox();
+    let perchSought = performance.now();
+    let perch = perchOn(perchEl);
     // It starts on its perch, somewhere in the right half, already settled: it doesn't need to walk the moment the
     // page opens (the user's call). It gets up after a while like any rest.
     let x = still ? perch.right - 20 : clamp(perch.right - rand(20, (perch.right - perch.left) / 2), perch.left, perch.right);
     let y = perch.y;
-    const startedAt = performance.now();
-    let placedOn = { left: perch.left, right: perch.right };
     // It starts settled down or (an animal that can, the capybara) sitting up on its haunches, with the same odds as any
     // rest (the user: "capy can start sitting too, not just settled").
     const sitShare = animal.sitChance / Math.max(0.01, animal.sitChance + animal.settleChance);
@@ -599,12 +615,20 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
       look.on = false;
       gaze = null;
     };
+    /**
+     * Where its middle (`x`) must stop for the middle of its drawn body, in the pose it will take there facing `dir`,
+     * to be under a hand at `hand` (the user: "walk a little further so they're center mass when they sit down"):
+     * its head is ahead of its middle standing, and sitting up tips its body back about its shoulders.
+     */
+    const underHand = (hand: number, dir: number, posture: Posture) => hand - dir * animal.centre[posture] * PX_PER_UNIT;
     /** Comes over to the pointer, which it then follows while it stays about; now and then it gives up on the way. */
     const follow = (target: number, pace: number) => {
       const gap = Math.abs(target - x);
       const bored = Math.random() < 0.3;
       const giveUpAt = bored ? now + (gap / (speed * pace * tempo().pace)) * rand(300, 700) : Infinity;
-      mode = { kind: "walk", target, pace, treat: null, follow: { giveUpAt, gap } };
+      const dir = Math.sign(target - x) || (faceRight ? 1 : -1);
+      const sit = animal.sitChance > 0 && Math.random() < sitShare * 0.6;
+      mode = { kind: "walk", target: underHand(target, dir, sit ? "sit" : "stand"), pace, treat: null, follow: { giveUpAt, gap, dir, sit } };
     };
 
     const startAct = (k: ActKind) => {
@@ -735,9 +759,62 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
       pointerAt = raw.time;
     };
 
-    const step = (dt: number) => {
-      const p = findPerch();
+    /** Puts each treat where it is on the perch now. */
+    const placeTreats = () => {
+      for (const treat of treats) {
+        treat.el.style.transform = `translate3d(${snap(perch.left + treat.offset - treatSize.w / 2)}px, ${snap(perch.y - treatSize.h)}px, 0)`;
+      }
+    };
+    /**
+     * Reads the perch, every animation frame (not only the 30 drawn a second, which left it a frame behind a sliding
+     * composer), and when it has moved or changed size carries everything on it along in the same frame: the animal
+     * (by its share of the perch's length, without a step or a turn), where it is walking to, and its treats (by
+     * their share of the reachable span, so they stay where it can reach them; with no room left they wither).
+     * The sidebar sliding open or shut, a resize, a docked panel, and a composer that has only just appeared (at mount
+     * the perch is often the window's foot) are all the same thing here; so is a change of perch altogether.
+     */
+    const track = () => {
+      if (!perchEl?.isConnected || performance.now() - perchSought > PERCH_SEARCH_MS) {
+        perchEl = perchBox();
+        perchSought = performance.now();
+      }
+      const p = perchOn(perchEl);
+      if (Math.abs(p.left - perch.left) > 0.01 || Math.abs(p.right - perch.right) > 0.01) {
+        x = carry(x, perch, p);
+        if (mode.kind === "walk") mode.target = carry(mode.target, perch, p);
+        for (const treat of [...treats]) {
+          const offset = carryTreat(treat.offset, perch.right - perch.left, p.right - p.left, mouthPx);
+          if (offset === null) removeTreat(treat, false);
+          else treat.offset = offset;
+        }
+      }
+      const moved = p.left !== perch.left || p.right !== perch.right || p.y !== perch.y;
+      perch = p;
       y = p.y;
+      if (moved) {
+        place();
+        placeTreats();
+      }
+    };
+    /** A new treat out on the edge, inside the span it can reach (null: no room, or none clear of the others). */
+    const spawnTreat = (): TreatItem | null => {
+      const p = perch;
+      const width = p.right - p.left;
+      const here = clamp(x - p.left, 0, width);
+      const offset = treatSpot(here, [here, ...treats.map((tr) => tr.offset)], width, mouthPx, Math.random);
+      if (offset === null || !groundRef.current) return null;
+      const el = document.createElement("span");
+      el.className = "companion-treat";
+      el.innerHTML = treatHtml(animal.treat, px);
+      groundRef.current.appendChild(el);
+      const treat = { offset, el, born: now };
+      treats.push(treat);
+      placeTreats();
+      return treat;
+    };
+
+    const step = (dt: number) => {
+      const p = perch;
       resolvePointer();
       // Turning either way round, its yaw would wander off by whole turns: the same facing, kept near zero.
       pose.yaw = wrap(pose.yaw);
@@ -750,15 +827,8 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
       }
       mood = ease(mood, moodTo, 1 / MOOD_EASE, dt);
       const t = tempo();
-      // In its first seconds the composer may only now have appeared (at mount the perch was often the window's foot):
-      // it is simply placed at the same spot along the new perch, still settled, rather than walking over to it.
-      if (now - startedAt < 3000 && (Math.abs(p.left - placedOn.left) > 4 || Math.abs(p.right - placedOn.right) > 4)) {
-        const along = clamp((x - placedOn.left) / Math.max(1, placedOn.right - placedOn.left), 0, 1);
-        x = p.left + along * (p.right - p.left);
-        placedOn = { left: p.left, right: p.right };
-      }
-      // A perch that jumped (the layout changed, the window was resized) takes it along, so it is never left
-      // standing on thin air beyond the composer's corner.
+      // The perch moving or changing size carries it along (`track`). Never left standing on thin air beyond the
+      // composer's corner: a step that overshot an end comes back within a few pixels.
       x = clamp(x, p.left - 6, p.right + 6);
       stroke = ease(stroke, 0, 3, dt);
       const afootNow = pose.sit < 0.05 && pose.haunch < 0.05 && pose.walk < 0.05 && Math.abs(pose.turn) < 0.05;
@@ -805,28 +875,15 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
       // (the user: "could be more than one at a time but they dont eat immediately"). One coming up only catches
       // its eye, if it is awake; it gets to them in its own time, when it next sets off (`roam`). One left for five
       // minutes goes again.
-      const room = p.right - p.left - 2 * mouthPx - 40;
-      if (treats.length < TREATS && now > treatAt && room > 40 && groundRef.current) {
-        // A short walk from where it is (not the far end of the edge: going for one shouldn't be a trek), clear of
-        // the others.
-        const here = x - p.left;
-        const taken = [here, ...treats.map((tr) => tr.offset)];
-        const apart = (offset: number) => Math.min(...taken.map((tr) => Math.abs(tr - offset)));
-        const offset = Array.from({ length: 8 }, () => clamp(here + (Math.random() < 0.5 ? -1 : 1) * rand(60, 200), mouthPx + 20, mouthPx + 20 + room)).sort((a, b) => apart(b) - apart(a))[0];
-        if (apart(offset) > 40) {
-          const el = document.createElement("span");
-          el.className = "companion-treat";
-          el.innerHTML = treatHtml(animal.treat, px);
-          groundRef.current.appendChild(el);
-          const treat = { offset, el, born: now };
-          treats.push(treat);
-          // It looks over at it a moment later, for a moment.
-          if (mode.kind === "idle" || mode.kind === "walk") spotted = { treat, from: now + rand(900, 2200), until: now + rand(3500, 5500) };
-        }
+      // A short walk from where it is (not the far end of the edge: going for one shouldn't be a trek), clear of the
+      // others, and only where it can get its mouth over it (`treatSpan`: the user saw one come up off the chat).
+      if (treats.length < TREATS && now > treatAt) {
+        const treat = spawnTreat();
+        // It looks over at it a moment later, for a moment.
+        if (treat && (mode.kind === "idle" || mode.kind === "walk")) spotted = { treat, from: now + rand(900, 2200), until: now + rand(3500, 5500) };
         treatAt = now + rand(40000, 90000);
       }
       for (const treat of [...treats]) {
-        treat.el.style.transform = `translate3d(${snap(p.left + treat.offset - treatSize.w / 2)}px, ${snap(y - treatSize.h)}px, 0)`;
         const wanted = (mode.kind === "walk" || mode.kind === "eat") && mode.treat === treat;
         if (!wanted && now - treat.born > TREAT_LASTS) removeTreat(treat, false);
       }
@@ -841,21 +898,23 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
         // Coming over to the pointer: it keeps heading for it while the pointer stays about, so that its middle ends
         // up right under the hand (the user: "so it stays center mass on the cursor"). It gives up, slowing to a stop
         // a step or two on, when the pointer goes, keeps moving away, or it has had enough.
+        // A hand held still is still there: it used to count as gone 5 s after it last moved (WATCH_STALE), so a walk
+        // over that took longer than that gave up a step or two on, well short of it. It goes when it leaves the page
+        // or something covers it (`pointer` is then null).
         const f = mode.follow;
         if (f) {
           const gap = pointer ? Math.abs(pointer.x - x) : Infinity;
-          const fresh = pointer !== null && now - pointerAt < WATCH_STALE;
-          if (!fresh || gap > WATCH_LEAVE || gap > f.gap + 160 || now > f.giveUpAt) {
+          if (!pointer || gap > WATCH_LEAVE || gap > f.gap + 160 || now > f.giveUpAt) {
             mode.follow = null;
             mode.target = x + Math.sign(Math.cos(pose.yaw)) * 12;
-          } else if (pointer) mode.target = pointer.x;
+          } else mode.target = underHand(pointer.x, f.dir, f.sit ? "sit" : "stand");
         }
         let target = clamp(mode.target, p.left, p.right);
         const treat = mode.treat;
         if (treat) {
           // To where its mouth reaches the treat, from whichever side it is on.
           if (!treats.includes(treat)) mode = { kind: "idle", until: now + rand(2000, 4000), posture: "stand", prop: false, view: "side" };
-          else target = p.left + treat.offset - (x < p.left + treat.offset ? 1 : -1) * mouthPx;
+          else target = treatTarget(p, p.left + treat.offset, x, mouthPx);
         }
         const left = target - x;
         // Its steps lag its speed, so it can carry a little past where it meant to stop. Turning back for a few pixels
@@ -877,9 +936,11 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
           } else if (mode.follow) {
             // Arrived under the hand: a hand above it is begged from; one on it is petting (above); otherwise it
             // stands and looks up for a while, ready to be petted.
-            if (pointer) stats.arrivals.push(Math.round(Math.abs(pointer.x - x)));
-            if (handAbove()) beg(animal.sitChance > 0 && Math.random() < sitShare * 0.6 ? "sit" : "stand");
-            else mode = { kind: "idle", until: now + rand(5000, 10000) * t.rest, posture: "stand", prop: false, view: "you" };
+            const sit = mode.follow.sit;
+            if (pointer) stats.arrivals.push(Math.round(Math.abs(underHand(pointer.x, mode.follow.dir, sit ? "sit" : "stand") - x)));
+            // It takes the pose it aimed for (sitting up, when it decided to), so that pose is the one centred.
+            if (handAbove()) beg(sit ? "sit" : "stand");
+            else mode = { kind: "idle", until: now + rand(5000, 10000) * t.rest, posture: sit ? "sit" : "stand", prop: false, view: "you" };
           } else if (mode.zoom) {
             // A zoomie: round, and dash back a way.
             mode = { kind: "walk", target: clamp(x - Math.sign(left || 1) * rand(110, 200), p.left, p.right), pace: mode.pace * rand(0.9, 1), treat: null, zoom: mode.zoom - 1, away: !mode.away };
@@ -1237,6 +1298,8 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
     let last = now;
     const frame = (time: number) => {
       raf = requestAnimationFrame(frame);
+      // The perch every frame, so it rides a sliding composer with no lag; the animal itself is drawn 30 times a second.
+      track();
       if (time - last < 1000 / FPS - 2) return;
       const dt = Math.min(0.1, (time - last) / 1000);
       last = time;
@@ -1274,6 +1337,7 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
     const onResize = () => {
       if (!still) return;
       const p = findPerch();
+      perch = p;
       x = p.right - 20;
       y = p.y;
       pose.hat = hatRef.current;
@@ -1292,6 +1356,17 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
           mode = { kind: "idle", until: now + ms, posture, prop: false, view };
         },
         act: (k: ActKind) => startAct(k),
+        /** Comes over to the pointer now (as it does by chance when a hand stays about), never giving up on the way. */
+        follow: (sit?: boolean) => {
+          if (!pointer) return false;
+          act = null;
+          follow(pointer.x, 1);
+          if (mode.kind === "walk" && mode.follow) {
+            mode.follow.giveUpAt = Infinity;
+            if (sit !== undefined) mode.follow.sit = sit && animal.sitChance > 0;
+          }
+          return true;
+        },
         /** A hat whatever the season ("santa", "witch", "party"), null for none, or undefined to follow the season again. */
         hat: (h: HatKind | null | undefined) => {
           forceHat = h;
@@ -1326,7 +1401,24 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
           away: mode.kind === "walk" || mode.kind === "eat" || mode.kind === "nap" ? !!mode.away : null,
           mood,
           pace: mode.kind === "walk" ? mode.pace : null,
+          perch: { ...perch },
+          // Window x of each treat, and the span (window x) where one may be: every treat must be inside it.
+          treats: treats.map((tr) => perch.left + tr.offset),
+          treatSpan: (() => {
+            const s = treatSpan(perch.right - perch.left, mouthPx);
+            return s && { lo: perch.left + s.lo, hi: perch.left + s.hi };
+          })(),
+          target: mode.kind === "walk" ? mode.target : null,
         }),
+        /** A treat now, wherever one may come up (true if one did), and no waiting for the next. */
+        treat: () => {
+          treatAt = 0;
+          return treats.length < TREATS && spawnTreat() !== null;
+        },
+        /** Takes every treat away (for a run of `treat()` calls). */
+        clearTreats: () => {
+          for (const tr of [...treats]) removeTreat(tr, true);
+        },
       };
     }
     const tidy = () => {
@@ -1342,10 +1434,15 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
     renderer.draw(animal, pose);
     if (still) {
       // Reduced motion: one still frame, moved only when the layout changes.
+      // The content area changing size without the window (the sidebar shown or hidden) moves the composer too.
       window.addEventListener("resize", onResize);
       const settled = window.setTimeout(onResize, 400);
+      const resized = new ResizeObserver(onResize);
+      const main = document.querySelector(".main");
+      if (main) resized.observe(main);
       return () => {
         window.clearTimeout(settled);
+        resized.disconnect();
         window.removeEventListener("resize", onResize);
         tidy();
       };

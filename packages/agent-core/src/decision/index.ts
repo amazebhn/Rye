@@ -12,7 +12,15 @@ import { ambientScope } from "../pii/service.js";
 
 export * from "./types.js";
 export { CLEF_MODELS, clefTarget } from "./clef.js";
-export { listOllamaDecisionModels, ollamaDecisionModelsOrEmpty, ollamaDecisionReadyAt, ollamaDecisionWarming, warmOllamaDecisionModel } from "./ollama.js";
+export {
+  DecisionSkippedError,
+  listOllamaDecisionModels,
+  ollamaDecisionModelsOrEmpty,
+  ollamaDecisionReadyAt,
+  ollamaDecisionSkipReason,
+  ollamaDecisionWarming,
+  warmOllamaDecisionModel,
+} from "./ollama.js";
 
 export async function decide(
   state: unknown,

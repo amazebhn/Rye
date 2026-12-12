@@ -510,6 +510,11 @@ export interface Animal {
   /** What it eats, and how far ahead of its middle its mouth is when its head is down to eat (the model's units). */
   treat: Treat;
   mouth: number;
+  /**
+   * How far ahead of its middle the middle of its drawn body is, three-quarters toward you, in each resting posture
+   * (the model's units; measured from screenshots, the drawn pixels' centre of mass): where it stops under a hand.
+   */
+  centre: { stand: number; sit: number; loaf: number };
   /** Chance that a stop is a nap. */
   napChance: number;
   /** Ground covered by one walk cycle, in the model's units: the planted feet move back by exactly this. */

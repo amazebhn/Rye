@@ -189,7 +189,7 @@ describe("a subagent's live approval", () => {
     prompt_id: "p1",
     prompt_type: "choice",
     question: "Allow lookup_customer?",
-    options: ["Allow with real values (this chat)", "Allow with tokens", "Deny"],
+    options: ["Allow once", "Allow this tool for this session", "Deny"],
     live: true,
     prompt_pii: "tokens",
     prompt_subagent: { id: "sa_k3f2", task: "Find the customer's last order" },
@@ -227,13 +227,13 @@ describe("a subagent's live approval", () => {
     await tick();
     // The rest of the reply arrived while the question was up: not written yet.
     expect(t.text()).not.toContain("while it waits");
-    answered("Allow with tokens");
+    answered("Allow once");
     expect(await run).toEqual({ sessionId: "s1", stopped: false });
     expect(asked).toMatchObject({ live: { id: "p1", subagent: { id: "sa_k3f2" } }, pii: "tokens" });
-    expect(posts).toEqual([["p1", "s1", "Allow with tokens"]]);
+    expect(posts).toEqual([["p1", "s1", "Allow once"]]);
     const text = t.text();
-    expect(text.indexOf("↳ Allow with tokens")).toBeGreaterThan(text.indexOf("Checking the orders"));
-    expect(text.indexOf(" while it waits.")).toBeGreaterThan(text.indexOf("↳ Allow with tokens"));
+    expect(text.indexOf("↳ Allow once")).toBeGreaterThan(text.indexOf("Checking the orders"));
+    expect(text.indexOf(" while it waits.")).toBeGreaterThan(text.indexOf("↳ Allow once"));
   });
 
   test("closed by the server (prompt_closed): the question goes away with a dim line, nothing is posted", async () => {

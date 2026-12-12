@@ -5,6 +5,76 @@ import { join } from "node:path";
 import { speechRoutes } from "../src/speech/routes.js";
 import { DEFAULT_MODEL, audioExtension, buildArgv, findMlxWhisper, resolveSttCommand, splitCommand, transcribe } from "../src/speech/transcribe.js";
 import { STT_MODELS, hfHubCache, sttModel, sttModelDownloaded, validSttModel } from "../src/speech/models.js";
+import {
+  CONTEXT_MAX_TOKENS,
+  PROMPT_MAX_TOKENS,
+  buildSttPrompt,
+  estimatePromptTokens,
+  glossarySpelling,
+  parseWords,
+  vocabularyList,
+} from "../src/speech/vocabulary.js";
+
+describe("dictation vocabulary prompt", () => {
+  test("nothing is passed when there is nothing to say", () => {
+    expect(buildSttPrompt({})).toBe("");
+    expect(buildSttPrompt({ words: [], glossary: [], agents: [] }, "   ")).toBe("");
+  });
+
+  test("the user's words first, then the glossary (newest first), agents, connections, tasks", () => {
+    const list = vocabularyList({
+      words: ["Kubernetes", "ETL"],
+      glossary: [
+        { key: "oms", value: "Order Management Service", kind: "acronym" },
+        { key: "grpc", value: "gRPC, the RPC framework", kind: "acronym" },
+        { key: "order_book", value: "The book of open orders", kind: "term" },
+        { key: "etl", value: "Extract, transform, load", kind: "acronym" },
+      ],
+      agents: ["Marvin"],
+      connections: ["shop_v2"],
+      tasks: ["T-12"],
+    });
+    // The glossary's ETL repeats the user's word: kept once, where the user put it.
+    expect(list).toEqual(["Kubernetes", "ETL", "OMS", "gRPC", "order book", "Marvin", "shop_v2", "T-12"]);
+    expect(buildSttPrompt({ words: ["Kubernetes"], agents: ["Marvin"] })).toBe("Kubernetes, Marvin.");
+  });
+
+  test("glossary keys are spelled as the entry writes them", () => {
+    expect(glossarySpelling({ key: "grpc", value: "Google's gRPC", kind: "acronym" })).toBe("gRPC");
+    expect(glossarySpelling({ key: "oms", value: "Order Management Service", kind: "acronym" })).toBe("OMS");
+    expect(glossarySpelling({ key: "postgres", value: "We run Postgres 16", kind: "term" })).toBe("Postgres");
+    expect(glossarySpelling({ key: "order_book", value: "open orders", kind: "term" })).toBe("order book");
+    // Only a whole word counts ("om" is not in "Order Management").
+    expect(glossarySpelling({ key: "om", value: "Order Management", kind: "acronym" })).toBe("OM");
+  });
+
+  test("the prompt stays within Whisper's limit, keeping the first entries", () => {
+    const words = Array.from({ length: 300 }, (_, i) => `Word${i}`);
+    const prompt = buildSttPrompt({ words });
+    expect(estimatePromptTokens(prompt)).toBeLessThanOrEqual(PROMPT_MAX_TOKENS);
+    expect(prompt.startsWith("Word0, Word1, Word2")).toBe(true);
+    expect(prompt).not.toContain("Word299");
+    expect(prompt.endsWith(".")).toBe(true);
+  });
+
+  test("the corrected words come last, cut to their share from the start, at a word", () => {
+    const context = `${"alpha ".repeat(200)}the SQL query`;
+    const prompt = buildSttPrompt({ words: Array.from({ length: 300 }, (_, i) => `W${i}`) }, context);
+    expect(prompt.endsWith("the SQL query")).toBe(true);
+    expect(estimatePromptTokens(prompt)).toBeLessThanOrEqual(PROMPT_MAX_TOKENS);
+    const tail = prompt.slice(prompt.indexOf(". ") + 2);
+    expect(tail.startsWith("alpha")).toBe(true);
+    expect(estimatePromptTokens(tail)).toBeLessThanOrEqual(CONTEXT_MAX_TOKENS);
+    expect(buildSttPrompt({}, "just this")).toBe("just this");
+  });
+
+  test("words are cleaned: one line, no leading dashes, no repeats, nothing too long", () => {
+    expect(parseWords("SQL, Kubernetes\nMarvin,, sql ,\r\n--rm-rf, " + "x".repeat(61))).toEqual(["SQL", "Kubernetes", "Marvin", "rm-rf"]);
+    expect(parseWords(["a\u0000b", " c "])).toEqual(["a b", "c"]);
+    expect(parseWords(Array.from({ length: 300 }, (_, i) => `w${i}`))).toHaveLength(200);
+    expect(buildSttPrompt({ agents: ["-x"] })).toBe("x.");
+  });
+});
 
 describe("dictation model", () => {
   test("accepts a Hugging Face repo or an absolute folder, nothing else", () => {
@@ -113,6 +183,20 @@ describe("speech-to-text command", () => {
     expect(buildArgv("stt --fast", "/t/a.mp4", "/t/out")).toEqual(["stt", "--fast", "/t/a.mp4"]);
   });
 
+  test("the prompt fills {prompt} as one argument, and is left out (with its option) when there is none", () => {
+    const prompt = "SQL, $& Marvin.";
+    expect(buildArgv("stt {input} --initial-prompt={prompt}", "/t/a.wav", "/o", prompt)).toEqual(["stt", "/t/a.wav", `--initial-prompt=${prompt}`]);
+    expect(buildArgv("stt {input} --initial-prompt={prompt}", "/t/a.wav", "/o")).toEqual(["stt", "/t/a.wav"]);
+    expect(buildArgv("stt {input} --prompt {prompt} -q", "/t/a.wav", "/o", prompt)).toEqual(["stt", "/t/a.wav", "--prompt", prompt, "-q"]);
+    expect(buildArgv("stt {input} --prompt {prompt} -q", "/t/a.wav", "/o")).toEqual(["stt", "/t/a.wav", "-q"]);
+    // A command without the placeholder never gets it.
+    expect(buildArgv("stt {input}", "/t/a.wav", "/o", prompt)).toEqual(["stt", "/t/a.wav"]);
+    // mlx_whisper's own command carries it as --initial-prompt=….
+    const mlx = resolveSttCommand("", () => "/x/mlx_whisper", "m")!;
+    expect(buildArgv(mlx, "/t/a.wav", "/o", "ETL.").at(-1)).toBe("--initial-prompt=ETL.");
+    expect(buildArgv(mlx, "/t/a.wav", "/o").some((a) => a.includes("initial-prompt"))).toBe(false);
+  });
+
   test(
     "finds mlx_whisper on PATH or in a pyenv environment, but not through a pyenv shim",
     withTempDir((dir) => {
@@ -178,5 +262,66 @@ describe("speech routes", () => {
     expect((await post(app, new Uint8Array(0), "audio/mp4")).status).toBe(400);
     expect((await post(app, new Uint8Array([1]), "audio/ogg")).status).toBe(502);
     expect(seen).toEqual(["webm:2", "ogg:1"]);
+  });
+
+  test("each recording gets the vocabulary and the composer's corrected words as its prompt", async () => {
+    const prompts: Array<string | undefined> = [];
+    let vocabularyReads = 0;
+    const app = speechRoutes({
+      command: () => "stt",
+      run: async (_c, _a, _e, prompt) => {
+        prompts.push(prompt);
+        return { text: "ok" };
+      },
+      wordsChoice: { get: () => ["Kubernetes"], set: () => undefined },
+      vocabulary: () => {
+        vocabularyReads++;
+        return { glossary: [{ key: "etl", value: "Extract, transform, load", kind: "acronym" }], agents: ["Marvin"] };
+      },
+    });
+    const send = (headers: Record<string, string> = {}) =>
+      app.request("/transcribe?partial=1", { method: "POST", headers: { "Content-Type": "audio/wav", ...headers }, body: new Uint8Array([1]) });
+    await send();
+    await send({ "X-Dictation-Context": encodeURIComponent("the SQL query") });
+    // Unreadable context is ignored, not an error.
+    expect((await send({ "X-Dictation-Context": "%E0%A4%A" })).status).toBe(200);
+    expect(prompts).toEqual(["Kubernetes, ETL, Marvin.", "Kubernetes, ETL, Marvin. the SQL query", "Kubernetes, ETL, Marvin."]);
+    // The stores are read once, not on every recording.
+    expect(vocabularyReads).toBe(1);
+  });
+
+  test("no vocabulary and no context: no prompt", async () => {
+    const prompts: Array<string | undefined> = [];
+    const app = speechRoutes({ command: () => "stt", run: async (_c, _a, _e, prompt) => (prompts.push(prompt), { text: "" }) });
+    await post(app, new Uint8Array([1]), "audio/wav");
+    expect(prompts).toEqual([""]);
+  });
+
+  test("Words to recognise are saved from text or a list, cleaned, and shown with the automatic counts", async () => {
+    let saved: string[] = [];
+    const app = speechRoutes({
+      command: () => "stt",
+      run: async () => ({ text: "" }),
+      worker: () => null,
+      downloaded: () => true,
+      modelChoice: { get: () => null, set: () => undefined },
+      wordsChoice: { get: () => saved, set: (w) => { saved = w; } },
+      vocabulary: () => ({ glossary: [{ key: "a", value: "", kind: "term" }], agents: ["M", "N"], connections: [], tasks: ["T-1"] }),
+    });
+    const put = (body: unknown, type = "application/json") =>
+      app.request("/words", { method: "PUT", headers: { "Content-Type": type }, body: JSON.stringify(body) });
+    const res = await put({ words: "SQL, Kubernetes\nsql" });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(saved).toEqual(["SQL", "Kubernetes"]);
+    expect(body.words).toEqual(["SQL", "Kubernetes"]);
+    expect(body.vocabulary).toEqual({ glossary: 1, agents: 2, connections: 0, tasks: 1 });
+    expect((await put({ words: ["ETL", " Postgres "] })).status).toBe(200);
+    expect(saved).toEqual(["ETL", "Postgres"]);
+    expect((await put({ words: 3 })).status).toBe(400);
+    expect((await put({ words: "x" }, "text/plain")).status).toBe(415);
+    expect(saved).toEqual(["ETL", "Postgres"]);
+    expect((await put({ words: "" })).status).toBe(200);
+    expect(saved).toEqual([]);
   });
 });

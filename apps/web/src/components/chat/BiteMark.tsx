@@ -85,6 +85,8 @@ export function BiteMark({ bite: biteId, value, children }: { bite: number; valu
     const onDown = (e: PointerEvent) => {
       const t = e.target as Node;
       if (markRef.current?.contains(t) || cardRef.current?.contains(t)) return;
+      // Its ⋯ menu is portalled out of the card (CodeMenu), and a choice there is still a press in the card.
+      if ((t as Element).closest?.(".code-menu-pop")) return;
       setOpen(null);
     };
     document.addEventListener("pointerdown", onDown);

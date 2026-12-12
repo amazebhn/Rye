@@ -16,7 +16,7 @@ import {
   type ToolGroupSelectionInput,
   type ToolGroupSelector,
 } from "../tools/groups.js";
-import { decide, ollamaDecisionReadyAt, ollamaDecisionWarming, warmOllamaDecisionModel } from "./index.js";
+import { decide, DecisionSkippedError, ollamaDecisionReadyAt, ollamaDecisionSkipReason, ollamaDecisionWarming, warmOllamaDecisionModel } from "./index.js";
 import type { Answers, DecisionUsage, Questions } from "./types.js";
 
 const USER_MESSAGE_MAX_CHARS = 4000;
@@ -139,8 +139,11 @@ export interface DecisionSelectorDeps {
   settings?: () => Settings;
   recordUsage?: (usage: DecisionUsage, sessionId: string) => void;
   now?: () => number;
-  /** The Ollama decision model's warm-up (decision/ollama.ts); injected in tests. */
-  ollama?: { warming: () => boolean; readyAt: () => number; warm: (settings: Settings) => void };
+  /**
+   * The Ollama decision model's warm-up (decision/ollama.ts) and, `skip`, why it shouldn't be asked now (memory is
+   * tight and it isn't loaded: ollama/residency.ts); injected in tests.
+   */
+  ollama?: { warming: () => boolean; readyAt: () => number; warm: (settings: Settings) => void; skip?: (settings: Settings) => Promise<string | null> };
 }
 
 /**
@@ -168,7 +171,7 @@ export function createDecisionToolGroupSelector(deps: DecisionSelectorDeps = {})
   const loadSettings = deps.settings ?? getSettings;
   const record = deps.recordUsage ?? recordDecisionUsage;
   const now = deps.now ?? Date.now;
-  const ollama = deps.ollama ?? { warming: ollamaDecisionWarming, readyAt: ollamaDecisionReadyAt, warm: warmOllamaDecisionModel };
+  const ollama = deps.ollama ?? { warming: ollamaDecisionWarming, readyAt: ollamaDecisionReadyAt, warm: warmOllamaDecisionModel, skip: ollamaDecisionSkipReason };
   /** The last failure, for which provider and why; cleared by an answer or a warm-up that loaded the model since. */
   let down: { provider: string; at: number; reason: string } | null = null;
 
@@ -189,6 +192,13 @@ export function createDecisionToolGroupSelector(deps: DecisionSelectorDeps = {})
     }
     if (down && down.provider === provider && now() - down.at < DECISION_RETRY_MS && !(provider === "ollama" && ollama.readyAt() > down.at)) {
       input.onFallback?.(down.reason);
+      return enabled;
+    }
+    // Memory is tight and the model isn't loaded: swapping it in for every message would cost seconds each time and
+    // squeeze the chat model. Not a failure: nothing to retry or warm (the warm-up waits for memory to ease).
+    const skip = provider === "ollama" ? await ollama.skip?.(settings).catch(() => null) : null;
+    if (skip) {
+      input.onFallback?.(skip);
       return enabled;
     }
 
@@ -213,6 +223,11 @@ export function createDecisionToolGroupSelector(deps: DecisionSelectorDeps = {})
       const msg = err instanceof Error ? err.message : String(err);
       // Stopped by the user: not the decision model's failure.
       if (getRunContext()?.signal?.aborted) return enabled;
+      // Memory got tight between the check above and the call: skipped, not failed.
+      if (err instanceof DecisionSkippedError) {
+        input.onFallback?.(err.reason);
+        return enabled;
+      }
       const reason = failureReason(provider, err);
       down = { provider, at: now(), reason };
       log("warn", `${provider} failed after ${now() - started}ms, using keyword selection (not asking again for ${DECISION_RETRY_MS / 1000}s): ${msg}`);

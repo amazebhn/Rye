@@ -20,6 +20,7 @@ import ChatSearchModal from "./components/shell/ChatSearch";
 import ChatHeader from "./components/chat/ChatHeader";
 import MessageList from "./components/chat/MessageList";
 import MessageInput from "./components/chat/MessageInput";
+import ChatSkeleton from "./components/chat/ChatSkeleton";
 import type { QueuedPreview } from "./components/chat/QueuedTray";
 import GoalPill from "./components/chat/GoalPill";
 import SopPanel from "./components/sops/SopPanel";
@@ -331,6 +332,11 @@ export default function App() {
   // Set when a chat is opened from a search result, so the list scrolls to that message.
   const [focusMessage, setFocusMessage] = useState<{ chatId: string; index: number; token: number } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  // The model picked in ⌘K's composer, for the chat it starts only (never the open chat's); dropped when it closes.
+  const [searchModel, setSearchModel] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    if (!searchOpen) setSearchModel(undefined);
+  }, [searchOpen]);
   // Cmd/Ctrl+K opens chat search from anywhere, including with the sidebar hidden.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -1622,7 +1628,7 @@ export default function App() {
       (chatId === voiceChatRef.current || (voiceChatRef.current === null && !continuation && target.chatId === undefined));
     if (deletedChatIdsRef.current.has(chatId)) return;
     // A chat whose messages haven't loaded can't be sent into: the run would start from an empty
-    // history and saving it would replace the real one. The composer is disabled until it loads.
+    // history and saving it would replace the real one. The composer's Send is disabled until it loads (`sendBlocked`).
     if (chatsRef.current.find((c) => c.id === chatId)?.partial) return;
     // The backend doesn't guard same-session races, and this tab can't see the other run's end state yet.
     if (!continuation && remoteRunningIdsRef.current.has(chatId) && !runsRef.current.get(chatId)?.running) return;
@@ -2265,7 +2271,7 @@ export default function App() {
   // Only where the composer is the plain chat's (not a code chat, Settings, or a chat still loading).
   toggleVoiceRef.current = () => {
     if (voiceOn) return setVoiceOn(false);
-    if (activePanel !== "chat" || KindView || (activeNeedsLoad && displayMessages.length === 0)) return;
+    if (activePanel !== "chat" || KindView || activeNeedsLoad) return;
     startVoice();
   };
 
@@ -2297,8 +2303,9 @@ export default function App() {
     if (!hasText && !files.some((a) => a.status === "ready") && !(refDraftsRef.current[SEARCH_COMPOSE_DRAFT]?.length)) return;
     startNewChat();
     setActivePanel("chat");
-    // What startNewChat puts in the picker, read by sendMessage before the next render does.
-    selectedModelRef.current = readLastModel();
+    // The model picked here, else what startNewChat puts in the picker; read by sendMessage before the next render.
+    selectedModelRef.current = searchModel ?? readLastModel();
+    setSearchModel(undefined);
     void sendMessage(undefined, undefined, undefined, undefined, undefined, undefined, {
       chatId: undefined,
       draftKey: SEARCH_COMPOSE_DRAFT,
@@ -2444,21 +2451,7 @@ export default function App() {
           pii={chatPii.available ? { enabled: chatPii.state.enabled, fromDefault: chatPii.state.source === "environment", onChange: chatPii.set } : undefined}
           env={{ value: pickerEnvKey, onChange: changeEnv }}
         />
-        {activeNeedsLoad && displayMessages.length === 0 ? (
-          // The composer stays hidden until the messages are here: sending now would start from an empty history.
-          <div className="chat-loading" role="status">
-            {chatLoadError === activeChatId ? (
-              <>
-                <span>Couldn't load this conversation.</span>
-                <button type="button" className="btn btn--sm btn--ghost" onClick={() => setLoadAttempt((n) => n + 1)}>
-                  Try again
-                </button>
-              </>
-            ) : (
-              <span>Loading conversation…</span>
-            )}
-          </div>
-        ) : displayMessages.length === 0 && !blankChat ? (
+        {displayMessages.length === 0 && !blankChat && !activeNeedsLoad ? (
           <div className="chat-home">
             <div className="chat-home-inner">
               <ChatHero agent={activeChat?.agentId ? agentById.get(activeChat.agentId) : undefined} />
@@ -2498,7 +2491,7 @@ export default function App() {
           <>
         <div className="chat-stage">
         {/* A blank new chat shows the greeting where the messages will be; the first message floats it away. */}
-        {(displayMessages.length === 0 || (heroExitId !== null && heroExitId === activeChatId)) && (
+        {((displayMessages.length === 0 && !activeNeedsLoad) || (heroExitId !== null && heroExitId === activeChatId)) && (
           <div className={`chat-blank-hero${displayMessages.length > 0 ? " is-leaving" : ""}`} aria-hidden={displayMessages.length > 0}>
             <ChatHero agent={activeChat?.agentId ? agentById.get(activeChat.agentId) : undefined} />
           </div>
@@ -2506,6 +2499,16 @@ export default function App() {
         <ArtifactsPanelContext.Provider value={artifactsControl}>
         {/* "Add as task" on replies and selections, linked back to this chat (components/tasks/addAsTask.tsx). */}
         <TaskSourceContext.Provider value={taskSource}>
+        {activeNeedsLoad && displayMessages.length === 0 ? (
+          // Its messages are being fetched: placeholders where they will be (or a quiet error with Retry), with the
+          // header and the composer in place around them. Messages this tab already had stay on screen instead.
+          <ChatSkeleton
+            messageCount={activeChat?.messageCount}
+            assistantName={activeChat?.agentId ? agentById.get(activeChat.agentId)?.name : undefined}
+            error={chatLoadError === activeChatId}
+            onRetry={() => setLoadAttempt((n) => n + 1)}
+          />
+        ) : (
         <MessageList
           messages={displayMessages}
           chatId={activeChatId}
@@ -2519,15 +2522,18 @@ export default function App() {
           onOpenArtifact={(id, version) => artifactsControl?.openFile(id, version)}
           onContinue={() => sendMessage("continue", undefined, undefined, "continue")}
           // A background run's messages are the server's: there is no editing or retrying one (it refuses a rewind).
-          canResubmit={!loading && activeQueue.length === 0 && activeChat?.kind !== "run"}
+          // Nor while the messages on screen are an older copy being fetched again (a partial chat can't be sent into).
+          canResubmit={!loading && !activeNeedsLoad && activeQueue.length === 0 && activeChat?.kind !== "run"}
           onResubmit={(index, text, edited) => resubmitFrom(index, text, mainTarget, edited)}
           pendingPrompt={visiblePrompt ?? undefined}
           onPromptAnswer={(answer) => answerPrompt(answer)}
         />
+        )}
         </TaskSourceContext.Provider>
         </ArtifactsPanelContext.Provider>
         {/* Find in chat: floats over the top right of the messages, taking no room (styles/find-bar.css). */}
-        {chatFind.bar}
+        {/* Not while the messages load: it would say "No results" for a find opened from a search hit. */}
+        {!(activeNeedsLoad && displayMessages.length === 0) && chatFind.bar}
         </div>
         {voiceOn && (
           // Voice mode draws nothing of its own: it listens and speaks, and tells the composer below what to show.
@@ -2559,7 +2565,11 @@ export default function App() {
               />
             ) : undefined
           }
-          onVoiceMode={startVoice}
+          // While the chat's messages load it can be typed into, but not sent into (sendMessage refuses a partial chat,
+          // whose run would start from an empty history): Send waits, disabled, and the draft is kept. Not queued: the
+          // queue drains when a run ends, and a message sent the moment it loads would go before the user had read it.
+          sendBlocked={activeNeedsLoad ? "Loading this chat…" : undefined}
+          onVoiceMode={activeNeedsLoad ? undefined : startVoice}
           voice={voiceOn ? { state: voiceState, onEnd: endVoice } : undefined}
           input={input}
           loading={loading}
@@ -2628,8 +2638,28 @@ export default function App() {
             render: () => (
               // The docked composer's own variant, so the floating input has the chat's sizes (shell.css drops its rule).
               <MessageInput
-                hideModelPicker
                 slash={searchComposeSlash}
+                // The model a new chat would start on; a pick is remembered for new chats as /new's picker does, and
+                // leaves the open chat's model alone.
+                currentModel={searchModel ?? readLastModel()}
+                onModelChange={(model) => {
+                  setSearchModel(model);
+                  rememberLastModel(model);
+                }}
+                onSelectAgent={(agent) => {
+                  // As on /new: an agent opens its own chat, here taking what was typed as its draft.
+                  if (!agent) return;
+                  const text = drafts[SEARCH_COMPOSE_DRAFT] ?? "";
+                  const target = chatsRef.current.find((c) => c.agentId === agent.id)?.id ?? `chat_${agent.id}`;
+                  if (text.trim() && !(drafts[target] ?? "").trim()) {
+                    setDraft(target, text);
+                    setDraft(SEARCH_COMPOSE_DRAFT, "");
+                  }
+                  openAgentChat(agent);
+                  setActivePanel("chat");
+                  setSearchOpen(false);
+                  focusComposerAtEnd();
+                }}
                 input={drafts[SEARCH_COMPOSE_DRAFT] ?? ""}
                 loading={false}
                 isViewingInflight={false}

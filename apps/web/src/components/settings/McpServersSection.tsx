@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, ExternalLink, MoreHorizontal, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { ChevronRight, ExternalLink, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import Modal, { ModalCancelButton } from "../shared/Modal";
+import RowMenu from "../shared/RowMenu";
 import { SheetAction, SheetSection } from "../shared/MobileListControls";
 import ListPageHeader, { type ListView } from "../shared/ListPageHeader";
 
@@ -260,33 +261,15 @@ function ServerForm({
 // ---------------------------------------------------------------------------
 
 function ServerMenu({ onEdit, onRemove }: { onEdit: () => void; onRemove: () => void }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("mousedown", close);
-    return () => document.removeEventListener("mousedown", close);
-  }, [open]);
+  // In grid view the card opens its details on click; RowMenu keeps its clicks from reaching the card.
   return (
-    // In grid view the card opens its details on click; the menu is not part of that.
-    <div ref={ref} className="sop-menu-wrap" onClick={(e) => e.stopPropagation()}>
-      <button type="button" className="icon-btn sop-menu-btn" onClick={() => setOpen((v) => !v)} title="Options" aria-label="Server options" aria-expanded={open}>
-        <MoreHorizontal size={14} />
-      </button>
-      {open && (
-        <div className="sop-menu-dropdown">
-          <button type="button" className="sop-menu-item" onClick={() => { setOpen(false); onEdit(); }}>
-            <Pencil size={12} /> Edit
-          </button>
-          <button type="button" className="sop-menu-item sop-menu-item--danger" onClick={() => { setOpen(false); onRemove(); }}>
-            <Trash2 size={12} /> Remove
-          </button>
-        </div>
-      )}
-    </div>
+    <RowMenu
+      label="Server options"
+      items={[
+        { label: "Edit", icon: <Pencil size={15} />, onSelect: onEdit },
+        { label: "Remove", icon: <Trash2 size={15} />, onSelect: onRemove, danger: true },
+      ]}
+    />
   );
 }
 

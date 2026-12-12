@@ -98,7 +98,8 @@ export function MemoryProvider({ children }: { children: React.ReactNode }) {
       const list = Array.isArray(data) ? data : (data.memories ?? []);
       setMemories(list);
     } catch {
-      if (!silent) setMemories([]);
+      // Never empties the list (a restarting server isn't "no memories"): keep it and try once more, quietly.
+      if (!silent) setTimeout(() => void loadMemories(true), 3000);
     } finally {
       if (!silent) setMemoriesLoading(false);
     }
@@ -113,7 +114,7 @@ export function MemoryProvider({ children }: { children: React.ReactNode }) {
       setKnowledgeDocs(data.docs ?? []);
       if (data.embedding) setEmbeddingStatus(data.embedding);
     } catch {
-      if (!silent) setKnowledgeDocs([]);
+      if (!silent) setTimeout(() => void loadKnowledge(true), 3000);
     } finally {
       if (!silent) setKnowledgeLoading(false);
     }

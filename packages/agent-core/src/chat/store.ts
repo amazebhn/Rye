@@ -635,6 +635,45 @@ export class ChatStore {
     return this.db.query("SELECT 1 FROM deleted_chats WHERE id = ?").get(id) !== null;
   }
 
+  /**
+   * The chat whose id is `ref` or starts with it (at least 6 characters, and only one chat): listings show the
+   * first 8 characters of an id, which costs the model a few tokens instead of a whole UUID. Null otherwise.
+   */
+  resolveId(ref: string): string | null {
+    const id = ref.trim();
+    if (!id) return null;
+    if (this.db.query("SELECT 1 FROM chats WHERE id = ?").get(id)) return id;
+    if (id.length < 6) return null;
+    const rows = this.db.query("SELECT id FROM chats WHERE id LIKE ? ESCAPE '\\' LIMIT 2").all(`${escapeLike(id)}%`) as Array<{ id: string }>;
+    return rows.length === 1 ? rows[0].id : null;
+  }
+
+  /**
+   * Who answered in each chat: "rye" for Rye's replies, else the agent's id (a reply's own `agentId`; in an agent's
+   * own chat a reply without one is that agent's). Read with SQL over the stored messages, so listing every chat's
+   * answerers doesn't load their messages. `ids` narrows it to some chats.
+   */
+  answerers(ids?: readonly string[]): Map<string, Set<string>> {
+    const where = ids ? `AND m.chat_id IN (${ids.map(() => "?").join(",")})` : "";
+    if (ids && ids.length === 0) return new Map();
+    const rows = this.db
+      .query(
+        `SELECT m.chat_id AS chat_id, json_extract(m.data, '$.agentId') AS agent, c.agent_id AS chat_agent
+         FROM messages m JOIN chats c ON c.id = m.chat_id
+         WHERE json_valid(m.data) AND json_extract(m.data, '$.role') = 'assistant' ${where}
+         GROUP BY m.chat_id, agent`,
+      )
+      .all(...(ids ?? [])) as Array<{ chat_id: string; agent: string | null; chat_agent: string | null }>;
+    const out = new Map<string, Set<string>>();
+    for (const row of rows) {
+      const who = typeof row.agent === "string" && row.agent ? row.agent : row.chat_agent || "rye";
+      const set = out.get(row.chat_id) ?? new Set<string>();
+      set.add(who);
+      out.set(row.chat_id, set);
+    }
+    return out;
+  }
+
   // ── Writing ────────────────────────────────────────────────────────────────
 
   /**

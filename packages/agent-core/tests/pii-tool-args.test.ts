@@ -291,13 +291,14 @@ interface Result {
   turnB: Ev[];
   turnC1: Ev[];
   turnC2: Ev[];
+  turnC3: Ev[];
+  turnC4: Ev[];
   turnD: Ev[];
   turnE: Ev[];
   turnF: Ev[];
   requestsFrom: number;
   stored: { session4: string; session5: string };
   answered: string[];
-  grants: Record<string, boolean>;
 }
 
 /** The fixture runs once for the tests that read it. */
@@ -383,29 +384,36 @@ describe("through the real loop", () => {
       expect(writtenMcp).toMatch(/echo received \{"email":"<EMAILPART_[a-z0-9]{2}_\d+>\.<EMAILPART_[a-z0-9]{2}_\d+>@<DOMAIN_[a-z0-9]{2}_\d+>"\}/);
       expect(writtenMcp).toContain("[PII mode]");
 
-      // Turn C: the approval for a call holding masked values offers real values or tokens, marked with PII mode's
-      // shield, the question before the arguments (which the card reads as JSON) and the arguments as the user reads them.
+      // Turn C: the approval for a call holding masked values is the ordinary one, marked with PII mode's shield
+      // from the server's policy, the arguments last (the card reads them as JSON) as the user reads them.
+      // The echo fixture's tool is marked read-only, so the read-only choice is among them.
+      const NORMAL = ["Allow once", "Allow this tool for this session", "Allow read-only tools from this server for this session", "Deny"];
       const ask = r.turnC1.find((e) => e.type === "prompt")!;
-      expect(ask.options).toEqual(["Allow with real values (this chat)", "Allow with tokens", "Deny"]);
+      expect(ask.options).toEqual(NORMAL);
       expect(ask.pii).toBe("tokens");
       expect(ask.tool).toBe("mcp__echo__lookup");
       const question = String(ask.question);
       expect(JSON.parse(question.slice(question.indexOf("\n\nArguments:") + "\n\nArguments:".length))).toEqual({ email: "jane.doe@acme.invalid" });
-      // What each choice sends is said by the shield and the choices, not in the question.
       expect(question).not.toContain("PII mode");
       expect(r.turnC1.at(-1)!.type).toBe("done");
-      // Answered "real values": the call runs with the values, and only this chat's echo has them.
-      const real = results(r.turnC2, "mcp__echo__lookup")[0];
+      // Allowed: the call runs with tokens (an MCP server's default), and its result says so.
+      const allowed = results(r.turnC2, "mcp__echo__lookup")[0];
+      expect(allowed).toMatch(/echo received \{"email":"<EMAILPART_[a-z0-9]{2}_\d+>\.<EMAILPART_[a-z0-9]{2}_\d+>@<DOMAIN_[a-z0-9]{2}_\d+>"\}/);
+      expect(allowed).toContain("[PII mode]");
+      // Echo set to "Real values" in Settings → Tools: the same choices, the shield says "real", the call gets values.
+      const askReal = r.turnC3.find((e) => e.type === "prompt")!;
+      expect(askReal.options).toEqual(NORMAL);
+      expect(askReal.pii).toBe("real");
+      const real = results(r.turnC4, "mcp__echo__lookup")[0];
       expect(real).toContain('echo received {"email":"jane.doe@acme.invalid"}');
       expect(real).not.toContain("[PII mode]");
-      expect(r.grants).toEqual({ session2: true, session3: false, session1: false });
 
-      // Turn D: the subagent's call asks the user live, naming the subagent, without ending the run; answered
-      // "with tokens", the call runs with tokens, and the prompt is closed.
+      // Turn D: the subagent's call asks the user live, naming the subagent, without ending the run; allowed, the
+      // call runs with tokens (the policy is back to its default), and the prompt is closed.
       const live = r.turnD.find((e) => e.type === "prompt")!;
       expect(live.live).toBe(true);
       expect((live.subagent as { task: string }).task).toMatch(/^Ask echo about /);
-      expect(live.options).toEqual(["Allow with real values (this chat)", "Allow with tokens", "Deny"]);
+      expect(live.options).toEqual(NORMAL);
       expect(live.pii).toBe("tokens");
       expect(r.answered).toEqual(["ok"]);
       expect(r.turnD.some((e) => e.type === "prompt_closed" && e.prompt_id === live.prompt_id)).toBe(true);

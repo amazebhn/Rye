@@ -41,7 +41,8 @@ export function SopProvider({ children }: { children: React.ReactNode }) {
       const list = Array.isArray(data) ? data : (data.sops ?? []);
       setSops(list);
     } catch {
-      if (!silent) setSops([]);
+      // Never empties the list (a restarting server isn't "no SOPs"): keep it and try once more, quietly.
+      if (!silent) setTimeout(() => void loadSops(true), 3000);
     } finally {
       if (!silent) setSopsLoading(false);
     }

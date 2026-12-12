@@ -19,6 +19,7 @@
 
 import { getSettings, type Settings } from "../config.js";
 import { decide, type Questions } from "../decision/index.js";
+import { helperSkipReason, keepAliveFor, trackOllamaCall } from "../ollama/residency.js";
 import { piiActive, piiMasked } from "../pii/service.js";
 
 /** Relevance of each passage to the query, 0 to 1, in the order given. Null when reranking isn't available. */
@@ -113,18 +114,28 @@ export async function rerankWithOllama(query: string, passages: string[], using:
   if (!model || !baseUrl) return null;
   if (passages.length === 0) return [];
 
+  // Memory is tight and the reranker isn't loaded (server only, ollama/residency.ts): search goes on unranked.
+  const skip = await helperSkipReason(model, "rerank");
+  if (skip) {
+    console.info(`[rerank] ${skip}; results stay unranked`);
+    return null;
+  }
   const signal = AbortSignal.timeout(TOTAL_TIMEOUT_MS);
   const scores = new Array<number | null>(passages.length).fill(null);
+  // The helper keep-alive ([ollama] helper_keep_alive), unless the reranker is also a chat model.
+  const keepAlive = keepAliveFor(cfg, model);
   let next = 0;
   const worker = async () => {
     while (next < passages.length) {
       const index = next++;
-      const res = await fetchFn(`${baseUrl}/api/generate`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...rerankRequest(model, query, passages[index]), keep_alive: "30m" }),
-        signal,
-      });
+      const res = await trackOllamaCall(model, "rerank", () =>
+        fetchFn(`${baseUrl}/api/generate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...rerankRequest(model, query, passages[index]), ...keepAlive }),
+          signal,
+        }),
+      );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as { logprobs?: TokenLogprob[] };
       scores[index] = yesProbability(data.logprobs?.[0]);

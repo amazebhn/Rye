@@ -45,7 +45,7 @@ export interface PendingPrompt {
   live?: true;
   /**
    * PII mode: the tool this question is about will be sent `tokens` in place of personal data its call holds, or
-   * the `real` values the user allowed its server in this chat. The approval card shows a small shield for it.
+   * the `real` values (an MCP server set to "Real values" in Settings → Tools). The approval card shows a small shield.
    */
   pii?: PromptPiiMark;
   /** The tool an approval is about (an MCP tool's full name), so the card can link to its setting. */

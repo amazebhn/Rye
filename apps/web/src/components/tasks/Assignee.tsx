@@ -79,6 +79,7 @@ export function AssigneePicker({ assignee, onChange }: { assignee: string | null
       align="left"
       triggerClassName={`task-field-button${assignee === null ? " is-empty" : ""}`}
       menuClassName="task-assignee-menu"
+      gap={4}
       trigger={
         <>
           {assignee !== null && <AssigneeAvatar assignee={assignee} size={18} title="" />}

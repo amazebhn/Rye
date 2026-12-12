@@ -11,22 +11,7 @@ export function useKeepInView(ref: RefObject<HTMLElement | null>, open: boolean,
   useLayoutEffect(() => {
     const el = ref.current;
     if (!open || !el) return;
-    const fit = () => {
-      el.style.translate = "";
-      const r = el.getBoundingClientRect();
-      const vv = window.visualViewport;
-      const width = vv?.width ?? document.documentElement.clientWidth;
-      const height = vv?.height ?? window.innerHeight;
-      const top = vv?.offsetTop ?? 0;
-      const left = vv?.offsetLeft ?? 0;
-      let dx = 0;
-      let dy = 0;
-      if (r.right > left + width - margin) dx = left + width - margin - r.right;
-      if (r.left + dx < left + margin) dx = left + margin - r.left;
-      if (r.bottom > top + height - margin) dy = top + height - margin - r.bottom;
-      if (r.top + dy < top + margin) dy = top + margin - r.top;
-      if (dx || dy) el.style.translate = `${Math.round(dx)}px ${Math.round(dy)}px`;
-    };
+    const fit = () => fitInView(el, margin);
     fit();
     window.addEventListener("resize", fit);
     window.visualViewport?.addEventListener("resize", fit);
@@ -35,4 +20,22 @@ export function useKeepInView(ref: RefObject<HTMLElement | null>, open: boolean,
       window.visualViewport?.removeEventListener("resize", fit);
     };
   }, [ref, open, margin]);
+}
+
+/** One pass of `useKeepInView`, for a popover that is placed again (CodeMenu following its trigger). */
+export function fitInView(el: HTMLElement, margin = 8): void {
+  el.style.translate = "";
+  const r = el.getBoundingClientRect();
+  const vv = window.visualViewport;
+  const width = vv?.width ?? document.documentElement.clientWidth;
+  const height = vv?.height ?? window.innerHeight;
+  const top = vv?.offsetTop ?? 0;
+  const left = vv?.offsetLeft ?? 0;
+  let dx = 0;
+  let dy = 0;
+  if (r.right > left + width - margin) dx = left + width - margin - r.right;
+  if (r.left + dx < left + margin) dx = left + margin - r.left;
+  if (r.bottom > top + height - margin) dy = top + height - margin - r.bottom;
+  if (r.top + dy < top + margin) dy = top + margin - r.top;
+  if (dx || dy) el.style.translate = `${Math.round(dx)}px ${Math.round(dy)}px`;
 }

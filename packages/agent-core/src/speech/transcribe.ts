@@ -41,10 +41,23 @@ export function splitCommand(command: string): string[] {
 /**
  * The argv for one transcription. `{input}` and `{output_dir}` in the command
  * are replaced; a command that names neither gets the audio path appended.
+ * `{prompt}` is the vocabulary prompt (vocabulary.ts), one argument however many
+ * words it holds. Without a prompt, an argument holding `{prompt}` is left out,
+ * and so is the option just before an argument that is only `{prompt}`
+ * (`--initial-prompt {prompt}`). A command without `{prompt}` never gets it.
  */
-export function buildArgv(command: string, input: string, outputDir: string): string[] {
+export function buildArgv(command: string, input: string, outputDir: string, prompt = ""): string[] {
   const parts = splitCommand(command);
-  const filled = parts.map((p) => p.replaceAll("{input}", input).replaceAll("{output_dir}", outputDir));
+  const kept: string[] = [];
+  for (const part of parts) {
+    if (part.includes("{prompt}") && !prompt) {
+      if (part === "{prompt}" && kept.length > 0 && kept[kept.length - 1].startsWith("-") && !kept[kept.length - 1].includes("=")) kept.pop();
+      continue;
+    }
+    kept.push(part);
+  }
+  // Replacer functions, so a "$" in a path or the prompt is taken literally.
+  const filled = kept.map((p) => p.replaceAll("{input}", () => input).replaceAll("{output_dir}", () => outputDir).replaceAll("{prompt}", () => prompt));
   return parts.some((p) => p.includes("{input}")) ? filled : [...filled, input];
 }
 
@@ -71,7 +84,8 @@ export function findMlxWhisper(env: NodeJS.ProcessEnv = process.env, home = home
 export function resolveSttCommand(configured: string, find: () => string | null = findMlxWhisper, model = DEFAULT_MODEL): string | null {
   if (configured.trim()) return configured.trim();
   const mlx = find();
-  return mlx ? `"${mlx}" {input} --model "${model}" --output-format txt --output-dir {output_dir} --verbose False` : null;
+  // `--initial-prompt=…` in one argument, so a prompt can't be read as an option; left out when there is none.
+  return mlx ? `"${mlx}" {input} --model "${model}" --output-format txt --output-dir {output_dir} --verbose False --initial-prompt={prompt}` : null;
 }
 
 export type Transcription = { text: string } | { error: string };
@@ -80,13 +94,13 @@ export type Transcription = { text: string } | { error: string };
  * Transcribe one recording. The transcript is the .txt file the command wrote
  * to the output directory, or else whatever it printed.
  */
-export async function transcribe(command: string, audio: Uint8Array, extension: string): Promise<Transcription> {
+export async function transcribe(command: string, audio: Uint8Array, extension: string, prompt = ""): Promise<Transcription> {
   const dir = mkdtempSync(join(tmpdir(), "rye-stt-"));
   try {
     const input = join(dir, `recording.${extension}`);
     const outputDir = join(dir, "out");
     writeFileSync(input, audio);
-    const argv = buildArgv(command, input, outputDir);
+    const argv = buildArgv(command, input, outputDir, prompt);
     let proc: ReturnType<typeof Bun.spawn>;
     try {
       proc = Bun.spawn(argv, { stdout: "pipe", stderr: "pipe", stdin: "ignore" });

@@ -23,6 +23,7 @@ import { getSettings } from "../config.js";
 import type { Settings } from "../config.js";
 import { invalidateCopilotToken } from "../copilot-auth.js";
 import { apiKeyFor, effortRequest, models, resolveModel, type ResolvedModel } from "../llm-provider.js";
+import { noteChatModel } from "../ollama/residency.js";
 import { isHarnessToolEvent, type HarnessToolEvent } from "../harness/claude-sdk.js";
 import { describeContentFilter, installCopilotFilterCapture } from "../copilot-filter.js";
 import { resolveTaskModelId } from "../model-tiers.js";
@@ -73,6 +74,7 @@ import {
   speakersNote,
   stripTurnContext,
 } from "./turn-context.js";
+import { RYE_OWNER, journalForTurn } from "../journal/service.js";
 import type { AgentDefinition } from "../agents/store.js";
 import { turnModelFor } from "../agents/turns.js";
 import { readAgentSettings, subagentReminder } from "../agents/settings.js";
@@ -915,6 +917,8 @@ async function* runAgentTurn(
   const effectiveModelOverride = turnModelFor(modelOverride, agent);
   const model = await resolveModel(settings, await resolveModelId(settings, effectiveModelOverride));
   log("info", `using model ${model.id} via ${model.provider} @ ${model.baseUrl}${agent ? ` (agent=@${agent.slug})` : ""}`);
+  // Ollama: this is a chat model now, never given the helper keep-alive or unloaded (ollama/residency.ts).
+  if (model.provider === "ollama") noteChatModel(model.id);
   const labelModel = await resolveModel(settings, await resolveTaskModelId(settings, "labels"));
   const compactionModel = await resolveModel(settings, await resolveTaskModelId(settings, "compaction"));
 
@@ -998,6 +1002,22 @@ async function* runAgentTurn(
   if (!leanAgent) for (const g of withCompanions([...enabledGroups], toolGroups)) enabledGroups.add(g);
   if (refs?.length) log("info", `user referenced ${refs.map(refLogName).join(", ")}`);
   if (!leanAgent) rememberToolGroups(sessionId, enabledGroups);
+  // Who is speaking this turn; stamped on its replies (persist below) and used to tell earlier speakers apart.
+  const speaker = agent ? `${agent.name} (@${agent.slug})` : "Rye";
+  // The journal's glimpse (journal/service.ts): the speaker's first turn in this chat only, and only when its
+  // "Remember recent chats" is on. Never for an authoring chat or a low-context agent. It comes with the `chats` tools
+  // for this turn (added after rememberToolGroups, so not remembered: a later turn has them only if they were used, or
+  // its message asks for them), since it tells the agent to open the chats it lists.
+  const { note: journal, groups: journalGroups } = journalForTurn({
+    lean: leanAgent,
+    authoring: Boolean(systemPromptSuffix),
+    history,
+    speaker,
+    owner: agent?.id ?? RYE_OWNER,
+    sessionId,
+  });
+  for (const g of journalGroups) enabledGroups.add(g);
+  if (journal) log("info", `attaching the journal's glimpse (~${Math.ceil(journal.length / 4)} tokens) and the ${journalGroups.join(", ")} tools`);
   log("info", `tool groups: ${[...(leanAgent ? [] : [CORE_GROUP]), ...enabledGroups].join(", ") || "none"}${leanAgent ? " (low-context agent)" : ""}`);
   // The tools were picked by keyword because the decision model couldn't be asked: the reply's details say so, since
   // the agent may then spend a round loading tools itself (an unnoticed stopped Ollama cost a benchmark 28% more tokens).
@@ -1143,14 +1163,13 @@ async function* runAgentTurn(
   if (attachments?.items.length) {
     log("info", `${attachments.items.length} attachment(s); ${attached.images.length} image(s) sent${model.input.includes("image") ? "" : " (model can't see images)"}`);
   }
-  // Who is speaking this turn; stamped on its replies (persist below) and used to tell earlier speakers apart.
-  const speaker = agent ? `${agent.name} (@${agent.slug})` : "Rye";
   const earlierSpeakers = speakersNote(history, speaker);
   const activeGoal = goals.active(sessionId);
   const turnContext = buildTurnContext({
     notes: [
       ...(activeGoal ? [goalNote(activeGoal)] : []),
       ...(earlierSpeakers ? [earlierSpeakers] : []),
+      ...(journal ? [journal] : []),
       ...(mcpConfigDecision ? [`**MCP configuration result:** ${mcpConfigDecision}\nReport this result clearly to the user.`] : []),
       ...(codeStart ? [codeStart.note] : []),
       ...(attached.note ? [attached.note] : []),

@@ -70,7 +70,8 @@ export function SkillProvider({ children }: { children: React.ReactNode }) {
     try {
       setSkills(await skillApi<Skill[]>("/skill/"));
     } catch {
-      if (!silent) setSkills([]);
+      // Never empties the list (a restarting server isn't "no skills"): keep it and try once more, quietly.
+      if (!silent) setTimeout(() => void loadSkills(true), 3000);
     } finally {
       if (!silent) setSkillsLoading(false);
     }

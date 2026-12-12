@@ -8,6 +8,7 @@ import { Type } from "typebox";
 import type { ChatStore } from "../chat/store.js";
 import { carryKnownValues } from "../chat/carry-pii.js";
 import { piiCut } from "../pii/service.js";
+import { readPastSpan, shortDate } from "../chat/when.js";
 import { toolTitle } from "./titles.js";
 
 /** Messages one read_chat_tool call returns by default, and at most. */
@@ -17,18 +18,43 @@ export const READ_MESSAGES_MAX = 40;
 const READ_MESSAGE_CHARS = 1500;
 const READ_ONE_CHARS = 6000;
 
+/**
+ * search_chats_tool as it was before listing and filters (`[context] chat_list = false`): a query is required. Kept
+ * so the recall benchmark's `off` arm measures today's tools (docs/design/journal.md §4).
+ */
+export const LEGACY_SEARCH_CHATS_TOOL: Tool = {
+  name: "search_chats_tool",
+  description:
+    "Search the user's earlier conversations with Rye (titles and message text) for words, names or identifiers. " +
+    "Use it when the user refers to something discussed before (\"like last time\", \"that query from yesterday\", \"what did we decide about X\") " +
+    "or when a past investigation may already hold the answer. Chats containing every word come first (put an exact phrase in double quotes), " +
+    "followed by chats that say something similar in other words, then chats with only some of the words. " +
+    "Returns matching chats with their id, date and excerpts; call read_chat_tool to read one. The current chat is not searched.",
+  parameters: Type.Object({
+    query: Type.String({ description: 'Words to look for, e.g. "replication lag orders-db". Fewer, more specific words work best.' }),
+    limit: Type.Optional(Type.Number({ description: "Maximum chats to return (default 5, max 10)" })),
+  }),
+};
+
+/** Chats a listing (no query) returns by default, and at most. */
+export const LIST_CHATS = 10;
+export const LIST_CHATS_MAX = 25;
+
 export const chatTools: Tool[] = [
   {
     name: "search_chats_tool",
     description:
-      "Search the user's earlier conversations with Rye (titles and message text) for words, names or identifiers. " +
-      "Use it when the user refers to something discussed before (\"like last time\", \"that query from yesterday\", \"what did we decide about X\") " +
-      "or when a past investigation may already hold the answer. Chats containing every word come first (put an exact phrase in double quotes), " +
-      "followed by chats that say something similar in other words, then chats with only some of the words. " +
-      "Returns matching chats with their id, date and excerpts; call read_chat_tool to read one. The current chat is not searched.",
+      "Find the user's earlier conversations. With `query`: chats holding its words (an exact phrase in double quotes), then ones saying something similar. " +
+      "Without one: the latest chats. Use it when the user refers to something discussed before (\"last time you said…\", \"what did we decide about X\"). " +
+      "Returns id, date, who answered and excerpts; read one with read_chat_tool. The current chat is left out.",
     parameters: Type.Object({
-      query: Type.String({ description: 'Words to look for, e.g. "replication lag orders-db". Fewer, more specific words work best.' }),
-      limit: Type.Optional(Type.Number({ description: "Maximum chats to return (default 5, max 10)" })),
+      query: Type.Optional(Type.String({ description: 'Words to look for, e.g. "replication lag orders-db". Fewer, more specific words work best.' })),
+      by: Type.Optional(Type.String({ description: 'Only chats this agent answered in: its name or @tag, "rye", or "me" for yourself' })),
+      since: Type.Optional(Type.String({ description: 'e.g. "2026-12-01", "yesterday", "last week", "dec 9". Skip for vague times ("last time", "the other day")' })),
+      until: Type.Optional(Type.String({ description: "Same forms as since" })),
+      include_runs: Type.Optional(Type.Boolean({ description: "Also background task runs' chats" })),
+      offset: Type.Optional(Type.Number({ description: "Skip this many (paging)" })),
+      limit: Type.Optional(Type.Number({ description: `Chats to return (default 5 with a query, ${LIST_CHATS} without; max ${LIST_CHATS_MAX})` })),
     }),
   },
   {
@@ -132,18 +158,177 @@ export function chatLines(messages: readonly unknown[], agentName?: (id: string)
   return out;
 }
 
-export async function searchChatsForAgent(store: ChatStore, args: { query: string; limit?: number }, sessionId?: string): Promise<string> {
+export interface SearchChatsArgs {
+  query?: string;
+  by?: string;
+  since?: string;
+  until?: string;
+  include_runs?: boolean;
+  offset?: number;
+  limit?: number;
+}
+
+/** Who is calling and whose clock: what `by: "me"` and the dates mean. */
+export interface SearchChatsContext {
+  sessionId?: string;
+  /** The agent running the tool; none means Rye. */
+  agentId?: string;
+  agents?: ReadonlyArray<{ id: string; name: string; slug: string }>;
+  timeZone?: string;
+  now?: number;
+  /** `[context] chat_list` off: the old tool (a query required, no filters). */
+  legacy?: boolean;
+}
+
+/** A chat's id as listings show it: its first 8 characters, more when another chat starts the same way. */
+export function shortChatId(id: string, all: readonly string[]): string {
+  for (let n = 8; n < id.length; n += 4) {
+    const head = id.slice(0, n);
+    if (!all.some((other) => other !== id && other.startsWith(head))) return head;
+  }
+  return id;
+}
+
+/** "Rye", "Marvin (@marvin)", "an agent" (one since deleted). */
+function answererName(who: string, agents: SearchChatsContext["agents"]): string {
+  if (who === "rye") return "Rye";
+  const agent = agents?.find((a) => a.id === who);
+  return agent ? `${agent.name} (@${agent.slug})` : "an agent";
+}
+
+/** Who `by` names: "rye", an agent's id, or an error to give back. */
+function readBy(by: string, ctx: SearchChatsContext): string | { error: string } {
+  const raw = by.trim().replace(/^@/, "");
+  const lower = raw.toLowerCase();
+  if (["me", "self", "myself", "you", "yourself"].includes(lower)) return ctx.agentId ?? "rye";
+  if (lower === "rye") return "rye";
+  const agents = ctx.agents ?? [];
+  const found = agents.find((a) => a.id === raw) ?? agents.find((a) => a.slug.toLowerCase() === lower) ?? agents.find((a) => a.name.toLowerCase() === lower);
+  if (found) return found.id;
+  const names = ["rye", ...agents.map((a) => `@${a.slug}`)].join(", ");
+  return { error: `No agent "${by}". Use one of: ${names}, or "me".` };
+}
+
+export async function searchChatsForAgent(store: ChatStore, args: SearchChatsArgs, ctxOrSession: SearchChatsContext | string = {}): Promise<string> {
+  const ctx: SearchChatsContext = typeof ctxOrSession === "string" ? { sessionId: ctxOrSession } : ctxOrSession;
+  const query = typeof args.query === "string" ? args.query.trim() : "";
+  if (ctx.legacy) {
+    if (!query) return "search_chats_tool needs a query.";
+    const limit = Math.min(Math.max(1, Math.round(args.limit ?? 5)), 10);
+    return formatHits(await store.search(query, { limit, maxMessagesPerChat: 2, excludeSessionId: ctx.sessionId }), query, null);
+  }
+
+  const now = ctx.now ?? Date.now();
+  const zone = ctx.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  let from = -Infinity;
+  let to = Infinity;
+  for (const [key, value] of [["since", args.since], ["until", args.until]] as const) {
+    if (typeof value !== "string" || !value.trim()) continue;
+    const span = readPastSpan(value, now, zone);
+    if (!span) return `Couldn't read ${key} "${value}" as a date. Use '2026-12-01', 'yesterday', 'last week', '3 days ago', 'monday' or 'dec 9'.`;
+    if (key === "since") from = span.from;
+    else to = span.to;
+  }
+  let by: string | null = null;
+  if (typeof args.by === "string" && args.by.trim()) {
+    const read = readBy(args.by, ctx);
+    if (typeof read !== "string") return read.error;
+    by = read;
+  }
+
+  const summaries = store.summaries();
+  const byId = new Map(summaries.map((s) => [s.id, s]));
+  const allIds = summaries.map((s) => s.id);
+  // Chats of the kinds a person reads as conversations: not a background run's (unless asked), never this one.
+  // The kinds a person reads as conversations: not a background run's (unless asked), never this one.
+  const kindOk = (id: string): boolean => {
+    const s = byId.get(id);
+    if (!s || (ctx.sessionId && s.sessionId === ctx.sessionId)) return false;
+    return !(s.kind === "run" && args.include_runs !== true);
+  };
+  const inRange = (id: string): boolean => {
+    const at = byId.get(id)?.updatedAt ?? Number.NaN;
+    return at >= from && at < to;
+  };
+  const dated = Number.isFinite(from) || Number.isFinite(to);
+  // How far a chat is from the asked-for dates (0 inside), for the nearest ones when nothing is inside.
+  const distance = (at: number) => (at < from ? from - at : at >= to ? at - to : 0);
+  const offset = Math.max(0, Math.round(args.offset ?? 0));
+  const filters = [by ? `answered by ${answererName(by, ctx.agents)}` : "", Number.isFinite(from) ? `since ${shortDate(from, now, zone)}` : "", Number.isFinite(to) ? `before ${shortDate(to, now, zone)}` : ""].filter(Boolean).join(", ");
+  // "between Nov 30 and today", "before Dec 1", "between Nov 1 and Nov 30" (`to` is exclusive).
+  const range = !dated
+    ? ""
+    : !Number.isFinite(to)
+      ? `between ${shortDate(from, now, zone)} and today`
+      : !Number.isFinite(from)
+        ? `before ${shortDate(to, now, zone)}`
+        : `between ${shortDate(from, now, zone)} and ${shortDate(to - 1, now, zone)}`;
+  const outsideHead = `Outside that range (dates like "last time" or "the other day" are loose, so check these):`;
+  const listLine = (s: (typeof summaries)[number], answerers: Map<string, Set<string>>) => {
+    const who = [...(answerers.get(s.id) ?? [])].map((w) => answererName(w, ctx.agents));
+    const kind = s.kind === "run" ? " · background run" : s.kind === "code" ? " · code session" : "";
+    return `- ${s.title} · ${shortDate(s.updatedAt, now, zone)} · ${who.length ? who.join(", ") : "no replies"} · ${s.messageCount} messages${kind} · id ${shortChatId(s.id, allIds)}`;
+  };
+
+  if (!query) {
+    const limit = Math.min(Math.max(1, Math.round(args.limit ?? LIST_CHATS)), LIST_CHATS_MAX);
+    let all = summaries.filter((s) => kindOk(s.id));
+    const answerers = store.answerers(all.map((s) => s.id));
+    if (by) all = all.filter((s) => answerers.get(s.id)?.has(by!));
+    const chats = all.filter((s) => inRange(s.id));
+    const page = chats.slice(offset, offset + limit);
+    if (page.length === 0 && chats.length > 0) return `No more conversations past ${offset}.`;
+    if (page.length === 0) {
+      const who = by ? ` answered by ${answererName(by, ctx.agents)}` : "";
+      if (!dated || all.length === 0) return `No earlier conversations${filters ? ` ${filters}` : ""}.`;
+      // Nothing in the range: the chats nearest to it, newest first, rather than a flat "no record".
+      const near = [...all].sort((a, b) => distance(a.updatedAt) - distance(b.updatedAt)).slice(0, OUTSIDE_RANGE).sort((a, b) => b.updatedAt - a.updatedAt);
+      return `No chats${who} ${range}.\n${outsideHead}\n${near.map((s) => listLine(s, answerers)).join("\n")}`;
+    }
+    const lines = page.map((s) => listLine(s, answerers));
+    const more = offset + page.length < chats.length ? `\nMore: search_chats_tool(offset=${offset + page.length}${by ? `, by="${args.by}"` : ""}).` : "";
+    return `Chats${filters ? ` ${filters}` : ""}, newest first (${offset + 1}–${offset + page.length} of ${chats.length}):\n${lines.join("\n")}${more}`;
+  }
+
   const limit = Math.min(Math.max(1, Math.round(args.limit ?? 5)), 10);
-  const hits = await store.search(args.query ?? "", { limit, maxMessagesPerChat: 2, excludeSessionId: sessionId });
-  if (hits.length === 0) return `No earlier conversations match "${args.query}". Try fewer or different words.`;
+  // Filters apply after the search, so ask for more than will be shown.
+  const filtered = Boolean(by) || dated || args.include_runs === true;
+  const found = await store.search(query, { limit: filtered ? 60 : offset + limit + 10, maxMessagesPerChat: 2, excludeSessionId: ctx.sessionId });
+  let all = found.filter((h) => kindOk(h.chatId));
+  const answerers = store.answerers(all.map((h) => h.chatId));
+  if (by) all = all.filter((h) => answerers.get(h.chatId)?.has(by!));
+  const hits = all.filter((h) => inRange(h.chatId));
+  const who = (id: string) => [...(answerers.get(id) ?? [])].map((w) => answererName(w, ctx.agents)).join(", ");
+  const show = { short: (id: string) => shortChatId(id, allIds), who, date: (ms: number) => shortDate(ms, now, zone), filters };
+  // Nothing matches in the range, but something does outside it: say so, then show the best of those (search order).
+  if (hits.length === 0 && dated && all.length > 0) {
+    return `Nothing ${range} matches "${query}".\n${outsideHead}\n\n${formatHits(all.slice(0, OUTSIDE_RANGE), query, show)}`;
+  }
+  const page = hits.slice(offset, offset + limit);
+  const out = formatHits(page, query, show);
+  return offset + page.length < hits.length ? `${out}\n\nMore: search_chats_tool(query=${JSON.stringify(query)}, offset=${offset + page.length}).` : out;
+}
+
+/** Chats shown from outside the asked-for dates when none inside them match. */
+const OUTSIDE_RANGE = 5;
+
+function formatHits(
+  hits: Awaited<ReturnType<ChatStore["search"]>>,
+  query: string,
+  show: { short: (id: string) => string; who: (id: string) => string; date: (ms: number) => string; filters: string } | null,
+): string {
+  if (hits.length === 0) return `No earlier conversations match "${query}"${show?.filters ? ` (${show.filters})` : ""}. Try fewer or different words${show ? ", or leave out the query to list the latest chats" : ""}.`;
   return hits
     .map((hit) => {
       // "related": found by meaning, so the words searched for may not appear in the excerpt.
-      const lines = hit.matches.map((m) => `  - message ${m.index} (${m.role === "user" ? "user" : "Rye"}${m.related ? ", related" : ""}): ${m.snippet}`);
+      const lines = hit.matches.map((m) => `  - message ${m.index} (${m.role === "user" ? "user" : show ? "reply" : "Rye"}${m.related ? ", related" : ""}): ${m.snippet}`);
       const more = hit.matchCount > hit.matches.length ? `  - …and ${hit.matchCount - hit.matches.length} more matching message(s)` : "";
       // A partial match: say which words it lacks, so it isn't read as covering the whole query.
       const missing = hit.missing?.length ? `  - does not mention: ${hit.missing.join(", ")}` : "";
-      return [`### ${hit.title} _(chat_id: ${hit.chatId}, last active ${day(hit.updatedAt)})_`, ...lines, more, missing].filter(Boolean).join("\n");
+      const head = show
+        ? `### ${hit.title} _(id ${show.short(hit.chatId)}, ${show.date(hit.updatedAt)}${show.who(hit.chatId) ? `, answered by ${show.who(hit.chatId)}` : ""})_`
+        : `### ${hit.title} _(chat_id: ${hit.chatId}, last active ${day(hit.updatedAt)})_`;
+      return [head, ...lines, more, missing].filter(Boolean).join("\n");
     })
     .join("\n\n");
 }
@@ -155,7 +340,8 @@ export function readChatForAgent(
   args: { chat_id: string; message?: number; before?: number; limit?: number },
   agentName?: (id: string) => string | undefined,
 ): string {
-  const chat = store.get(args.chat_id);
+  // A listing's short id (its first characters) names the chat too.
+  const chat = store.get(store.resolveId(String(args.chat_id ?? "")) ?? String(args.chat_id ?? ""));
   if (!chat) return `No conversation with id "${args.chat_id}". Use search_chats_tool to find one.`;
   const lines = chatLines(chat.messages, agentName);
   if (lines.length === 0) return `"${chat.title}" has no messages.`;

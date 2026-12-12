@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Check, MoreHorizontal, Pencil, Plus, ScanText, Search, Sparkles, Trash2, X } from "lucide-react";
+import { Check, Pencil, Plus, ScanText, Search, Sparkles, Trash2, X } from "lucide-react";
 import {
   BITE_BUILTIN_LABELS,
   BITE_BUILTIN_TYPES,
@@ -26,6 +26,7 @@ import {
   type ShapePart,
 } from "@rye/shared";
 import Modal, { ModalCancelButton } from "../shared/Modal";
+import RowMenu from "../shared/RowMenu";
 import ListPageHeader, { type ListView } from "../shared/ListPageHeader";
 import CreateResourceModal from "../authoring/CreateResourceModal";
 import AiEditorSheet from "../authoring/AiEditorSheet";
@@ -368,35 +369,15 @@ function BiteSwitch({ bite, onChange }: { bite: BiteView; onChange: (on: boolean
 }
 
 function BiteMenu({ onEdit, onAi, onRemove }: { onEdit: () => void; onAi: () => void; onRemove: () => void }) {
-  const [open, setOpen] = useState(false);
-  const ref = React.useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("mousedown", close);
-    return () => document.removeEventListener("mousedown", close);
-  }, [open]);
   return (
-    <div ref={ref} className="sop-menu-wrap" onClick={(e) => e.stopPropagation()}>
-      <button type="button" className="icon-btn sop-menu-btn" onClick={() => setOpen((v) => !v)} title="Options" aria-label="Bite options" aria-expanded={open}>
-        <MoreHorizontal size={14} />
-      </button>
-      {open && (
-        <div className="sop-menu-dropdown">
-          <button type="button" className="sop-menu-item" onClick={() => { setOpen(false); onEdit(); }}>
-            <Pencil size={12} /> Edit
-          </button>
-          <button type="button" className="sop-menu-item" onClick={() => { setOpen(false); onAi(); }}>
-            <Sparkles size={12} /> Edit with AI
-          </button>
-          <button type="button" className="sop-menu-item sop-menu-item--danger" onClick={() => { setOpen(false); onRemove(); }}>
-            <Trash2 size={12} /> Delete
-          </button>
-        </div>
-      )}
-    </div>
+    <RowMenu
+      label="Bite options"
+      items={[
+        { label: "Edit", icon: <Pencil size={15} />, onSelect: onEdit },
+        { label: "Edit with AI", icon: <Sparkles size={15} />, onSelect: onAi },
+        { label: "Delete", icon: <Trash2 size={15} />, onSelect: onRemove, danger: true },
+      ]}
+    />
   );
 }
 

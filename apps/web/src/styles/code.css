@@ -131,10 +131,17 @@
 /* ── Menus (CodeMenu): the app's .sidebar-dropdown, anchored under their trigger ── */
 
 .code-menu { position: relative; display: inline-flex; flex-shrink: 0; min-width: 0; }
-.code-menu-pop { position: absolute; top: calc(100% + 6px); z-index: 500; width: 230px; }
-.code-menu-pop--right { right: 0; }
-.code-menu-pop--left { left: 0; }
-.code-menu-pop--above { top: auto; bottom: calc(100% + 6px); }
+/* Portalled to body and placed against the window by CodeMenu (its trigger's rect, as custom properties), so no
+   scrolling list or panel round the trigger clips it. A rule here that sets top/left/width on a menu must not lean on
+   the trigger's wrapper: the menu isn't inside it (use `menuClassName`, and `--code-menu-trigger-width` for its width). */
+.code-menu-pop {
+  position: fixed;
+  top: var(--code-menu-top, auto);
+  bottom: var(--code-menu-bottom, auto);
+  left: var(--code-menu-left, auto);
+  z-index: 500;
+  width: 230px;
+}
 .code-menu-pop a.sidebar-dropdown-item { text-decoration: none; }
 .code-menu-heading { margin: 0; padding: 6px 8px 4px; font-size: 12px; font-weight: 500; line-height: 1.3; color: var(--main-fg-muted); }
 .code-menu-check > span { flex: 1; min-width: 0; }

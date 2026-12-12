@@ -181,8 +181,14 @@
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-/* The + menu hangs from its button, which sits 9px above the box's foot: clear the box. */
-.chat-search-compose .attach-menu-pop { top: calc(100% + 15px); }
+/* The + menu and the model picker hang from their buttons, which sit 9px above the box's foot: clear the box. */
+.chat-search-compose .attach-menu-pop,
+.chat-search-compose .model-select-menu { top: calc(100% + 15px); }
+.chat-search-compose .model-select-menu {
+  bottom: auto;
+  max-height: min(320px, calc(60vh - 80px));
+  overscroll-behavior: contain;
+}
 /* One quiet line of keys, on a small pill so it reads on the backdrop in both themes. */
 .chat-search-compose-hints {
   align-self: center;
@@ -1282,13 +1288,15 @@
 }
 .sidebar-user-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-user-caret { flex-shrink: 0; color: var(--color-fg-faint); }
-.sidebar-user-menu.code-menu-pop--left { left: 8px; width: 240px; }
+.sidebar-user-menu.code-menu-pop { width: 240px; }
 .sidebar-user-heading { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A menu row's text, and a row opening a submenu (SubmenuRow: Theme ▸, Environment ▸): its label keeps its width and
    the current choice after it gives way, ending in "…". */
-.submenu-row-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+/* Their own line height: the item's is 1, and with overflow hidden that clipped descenders ("Light"'s g). The row's
+   32px min-height is unchanged, so nothing moves. */
+.submenu-row-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; line-height: 1.3; }
 .submenu-row .submenu-row-label { flex: 0 0 auto; }
-.submenu-row-value { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; color: var(--main-fg-muted); font-size: 12px; }
+.submenu-row-value { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; color: var(--main-fg-muted); font-size: 12px; line-height: 1.3; }
 .submenu-row-chevron { flex-shrink: 0; color: var(--main-fg-muted); }
 .submenu-row.is-open { background: var(--sidebar-menu-hover); }
 /* The submenu: placed against the window by SubmenuRow (a sidebar or a scrolling menu would clip it), over the menus'
@@ -1299,7 +1307,7 @@
 
 /* "More": the pages unpinned in Settings → General → Sidebar, as a nav row opening the app's menu under it. */
 .code-menu.sidebar-more { display: flex; width: 100%; margin-top: 1px; }
-.sidebar-more .code-menu-pop--left { left: 8px; width: 220px; }
+.sidebar-more-menu.code-menu-pop { width: 220px; }
 .sidebar-dropdown-item.is-current { background: var(--sidebar-menu-hover); font-weight: 500; }
 
 /* ── Environment dot (EnvStatus's menu in the chat header) ──────────────── */
@@ -1414,7 +1422,8 @@
   .chat-search-overlay,
   .chat-search-overlay.is-composing { align-items: flex-start; padding: max(8px, env(safe-area-inset-top)) 8px 8px; }
   .chat-search-dialog { height: min(600px, calc(100dvh - 16px)); }
-  .chat-search-compose .mention-popover { max-height: min(300px, calc(100dvh - 200px)); }
+  .chat-search-compose .mention-popover,
+  .chat-search-compose .model-select-menu { max-height: min(300px, calc(100dvh - 200px)); }
   /* No keys to hint at on a phone. */
   .chat-search-footer,
   .chat-search-keys-only,

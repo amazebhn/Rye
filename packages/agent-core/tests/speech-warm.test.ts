@@ -117,6 +117,24 @@ describe("warm transcriber", () => {
     w.stop();
   });
 
+  test("the prompt goes to the worker with the request, and only when there is one", async () => {
+    const lines: string[] = [];
+    const fake = fakeSpawn();
+    const spawn: SpawnWorker = (argv) => {
+      const proc = fake.spawn(argv);
+      return { ...proc, write: (line) => (lines.push(line), proc.write(line)) };
+    };
+    const w = warmTranscriber({ python: "py", model: "m", spawn });
+    await w.transcribe(audio("x"), "wav", "SQL, Marvin. the SQL query");
+    await w.transcribe(audio("y"), "wav", "");
+    await w.transcribe(audio("z"), "wav");
+    const sent = lines.map((l) => JSON.parse(l) as { prompt?: string });
+    expect(sent[0].prompt).toBe("SQL, Marvin. the SQL query");
+    expect("prompt" in sent[1]).toBe(false);
+    expect("prompt" in sent[2]).toBe(false);
+    w.stop();
+  });
+
   test("model errors come back as errors", async () => {
     const fake = fakeSpawn({ reply: () => ({ error: "bad audio" }) });
     const w = warmTranscriber({ python: "py", model: "m", spawn: fake.spawn });

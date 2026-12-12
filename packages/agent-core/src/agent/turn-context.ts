@@ -153,6 +153,21 @@ export function speakersNote(history: Message[], current: string): string {
   );
 }
 
+/**
+ * Whether `speaker` is answering in this conversation for the first time: none of the earlier replies is theirs,
+ * none is unmarked (saved before speakers were recorded, so it may be), and the history wasn't compacted (whose
+ * summary could hide them). The journal's glimpse is given only then, so the cached prefix holds after it.
+ */
+export function firstTurnOf(history: Message[], speaker: string): boolean {
+  for (const m of history) {
+    if (m.role === "assistant") {
+      const by = (m as SpokenMessage).speaker;
+      if (!by || by === speaker) return false;
+    } else if (m.role === "user" && (userText(m) ?? "").startsWith("[Context summary")) return false;
+  }
+  return true;
+}
+
 /** The last thing the user typed before this turn, skipping Rye's own bracketed notes and summaries. */
 export function previousUserText(history: Message[]): string {
   for (let i = history.length - 1; i >= 0; i--) {

@@ -119,6 +119,8 @@ export default function FullscreenFrame({ title, subtitle, label, lead, actions,
     const handleDialogKey = (event: KeyboardEvent) => {
       const dialog = dialogRef.current;
       if (event.key === "Escape") {
+        // A menu open in it (CodeMenu, portalled out of the frame) takes Escape first and marks it handled.
+        if (event.defaultPrevented) return;
         event.preventDefault();
         onCloseRef.current();
         return;

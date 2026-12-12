@@ -106,12 +106,8 @@
   flex-shrink: 0;
 }
 
-.chat-header-dropdown {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  width: 220px;
-}
+/* CodeMenu places it (portalled, fixed): only its width is set here. */
+.chat-header-dropdown.code-menu-pop { width: 220px; }
 
 .chat-header-dropdown-key {
   margin-left: auto;
@@ -463,7 +459,52 @@
 .message-list-earlier:hover { background: var(--main-surface); color: var(--main-fg); }
 .message-list-earlier:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
 
-/* Shown in place of the messages while an opened chat is being fetched. */
+/* An opened chat's messages being fetched (ChatSkeleton): message-shaped placeholders in the list's own column (a
+   user bubble in its own surface colour, reply lines a shade firmer), pulsing calmly; they fade in after a moment so a quick load doesn't flash them. A longer chat
+   opens at its latest messages, so its placeholders sit at the bottom, above the composer. */
+.chat-skeleton { overflow: hidden; }
+.chat-skeleton.is-bottom > .chat-skeleton-content { margin-top: auto; }
+.chat-skeleton-content {
+  animation:
+    chat-skeleton-in 0.2s ease-out 0.15s both,
+    chat-skeleton-pulse 1.8s ease-in-out 0.35s infinite;
+}
+.chat-skeleton .message-role { color: var(--main-fg-faint); }
+.chat-skeleton-bubble {
+  width: 220px;
+  max-width: 100%;
+  height: 38px;
+  border-radius: var(--radius-sm);
+  background: var(--main-surface);
+}
+.chat-skeleton-bubble.is-long { width: 320px; }
+.chat-skeleton-lines { padding: 2px 0; }
+/* One bar per line of reply text (14px at 1.65: 23px a line). */
+.chat-skeleton-lines > span {
+  display: block;
+  height: 10px;
+  margin: 6.5px 0;
+  border-radius: var(--radius-sm);
+  /* A shade firmer than the surface: thin bars on the page's background read too faintly at the surface colour. */
+  background: color-mix(in srgb, var(--main-fg) 8%, var(--main-bg));
+}
+.chat-skeleton-lines > span:nth-child(1) { width: 94%; }
+.chat-skeleton-lines > span:nth-child(2) { width: 88%; }
+.chat-skeleton-lines > span:nth-child(3) { width: 76%; }
+.chat-skeleton-lines > span:last-child { width: 61%; }
+@keyframes chat-skeleton-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes chat-skeleton-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-skeleton-content { animation: none; }
+}
+
+/* A chat whose messages couldn't be fetched: a quiet line and Retry where the messages go. */
 .chat-loading {
   flex: 1;
   min-height: 0;
@@ -2978,8 +3019,12 @@ button.timeline-step-head:hover,
   letter-spacing: 0;
   text-transform: none;
   white-space: nowrap;
+  text-decoration: none;
   cursor: default;
 }
+/* For an MCP server the pill opens its switch in Settings → Tools (no line of text for it on the card). */
+a.prompt-pii { cursor: pointer; }
+.prompt-widget .prompt-kicker a.prompt-pii:hover { border-color: var(--main-fg-faint); color: var(--main-fg); }
 .prompt-widget .prompt-kicker .prompt-pii svg { color: var(--main-fg-muted); }
 .prompt-widget .prompt-kicker .prompt-pii--real svg { color: var(--main-success); }
 
@@ -2996,13 +3041,6 @@ button.timeline-step-head:hover,
 .prompt-subagent svg { flex-shrink: 0; }
 .prompt-subagent-label { flex-shrink: 0; font-weight: 600; color: var(--main-fg); }
 .prompt-subagent-task { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-.prompt-pii-link {
-  margin: 8px 0 0;
-  color: var(--main-fg-muted);
-  font-size: 12px;
-}
-.prompt-pii-link a { color: var(--main-accent); }
 
 /* Chats' live notes (a subagent's question); code sessions style their own in code.css. */
 
@@ -3727,6 +3765,7 @@ button.timeline-step-head:hover,
   .env-status-menu.code-menu-pop {
     position: fixed;
     top: calc(env(safe-area-inset-top, 0px) + 56px);
+    bottom: auto;
     left: 12px;
     right: 12px;
     width: auto;

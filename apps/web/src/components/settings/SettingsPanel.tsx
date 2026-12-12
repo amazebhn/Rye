@@ -9,6 +9,7 @@ import { formatModelName, groupModelsByProvider } from "../../utils/modelNames";
 import type { ChatFolder, ChatRecord } from "../../utils/types";
 import { folderApi, readSuggestFolders, writeSuggestFolders, type CategorizeResponse } from "../shell/useChatFolders";
 import { useAgents, type AgentChattiness } from "../../contexts/AgentContext";
+import { JournalStatus } from "../agents/JournalStatus";
 import SkillPanel from "../skills/SkillPanel";
 import McpServersSection from "./McpServersSection";
 import ListPageHeader, { type ListView } from "../shared/ListPageHeader";
@@ -59,12 +60,28 @@ interface DecisionInfo {
   clef_target: "self-hosted" | "cloudflare" | null;
 }
 
+/** Ollama helper models' keep-alive and memory pressure (the server's ollama/residency.ts). */
+interface OllamaMemoryInfo {
+  /** "3 min" */
+  helper_keep_alive: string;
+  manage_memory: boolean;
+  /** Whether the server process manages it (false: nothing was read). */
+  active: boolean;
+  pressure: "normal" | "tight" | "critical" | "unknown";
+  warm_waiting: boolean;
+  last_unload: { model: string; bytes: number; reason: string; at: number } | null;
+  /** Ollama serves a chat model, the decision model or the reranker. */
+  in_use: boolean;
+}
+
 interface ModelSettings {
   provider: string;
   available: string[];
   tiers: Record<Tier, TierInfo>;
   tasks: Record<Task, Tier>;
   decision: DecisionInfo;
+  /** Absent from an older server. */
+  ollama_memory?: OllamaMemoryInfo;
   /** Installed Ollama models that fit what isn't set up yet (absent from an older server). */
   suggestions?: ModelSuggestions;
   settings_file: string;
@@ -491,6 +508,7 @@ function ModelsPage({ onStatus }: { onStatus: (status: SaveStatus) => void }) {
               decision={data.decision}
               available={data.available}
               suggestion={data.suggestions?.decision}
+              memory={data.ollama_memory?.in_use ? data.ollama_memory : undefined}
               onChange={(patch) => void save("PUT", { decision: patch })}
             />
 
@@ -510,16 +528,47 @@ function ModelsPage({ onStatus }: { onStatus: (status: SaveStatus) => void }) {
   );
 }
 
+const PRESSURE_LABEL = { normal: "normal", tight: "tight", critical: "critical" } as const;
+
+/** "1.2 GB" */
+const gigabytes = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`);
+
+/** "2 min ago" */
+function minutesAgo(at: number): string {
+  const minutes = Math.round((Date.now() - at) / 60_000);
+  if (minutes < 1) return "just now";
+  return minutes < 60 ? `${minutes} min ago` : `${Math.round(minutes / 60)} h ago`;
+}
+
+/**
+ * One line under the decision model: how long Ollama keeps helper models, and how tight memory is
+ * ("Helper models unload after 3 min idle · Memory pressure: normal").
+ */
+function OllamaMemoryLine({ memory }: { memory: OllamaMemoryInfo }) {
+  const parts = [`Ollama helper models (decision, reranker, embeddings, vision, titles) unload after ${memory.helper_keep_alive} idle`];
+  if (!memory.manage_memory) parts.push("Memory management off");
+  else if (memory.active && memory.pressure !== "unknown") parts.push(`Memory pressure: ${PRESSURE_LABEL[memory.pressure]}`);
+  if (memory.warm_waiting) parts.push("The decision model loads again when memory eases");
+  if (memory.last_unload) {
+    const { model, bytes, reason, at } = memory.last_unload;
+    parts.push(`Unloaded ${shortModelName(model)} (${gigabytes(bytes)}) ${reason}, ${minutesAgo(at)}`);
+  }
+  return <p className="settings-list-foot">{parts.join(" · ")}</p>;
+}
+
 function DecisionSection({
   decision,
   available,
   suggestion,
+  memory,
   onChange,
 }: {
   decision: DecisionInfo;
   available: string[];
   /** A decision model installed in Ollama, offered while the decision model is off. */
   suggestion?: ModelSuggestions["decision"];
+  /** Ollama helper models' keep-alive and memory pressure, when Ollama is in use. */
+  memory?: OllamaMemoryInfo;
   onChange: (patch: { provider?: DecisionProvider; model?: string | null }) => void;
 }) {
   const chatModel = decision.clef_models.includes(decision.model) || decision.ollama_models.includes(decision.model) ? "" : decision.model;
@@ -568,7 +617,7 @@ function DecisionSection({
             <div className="settings-task-text">
               <span className="settings-task-name">Model</span>
               {decision.ollama_models.length > 0 ? (
-                <span className="settings-task-desc">Decision models installed in Ollama. Kept loaded between messages.</span>
+                <span className="settings-task-desc">Decision models installed in Ollama. Not loaded while memory is tight; keywords stand in.</span>
               ) : (
                 <span className="settings-decision-status is-missing" role="status">
                   No decision models found in Ollama. Install one with <code>ollama pull clef-flash</code>.
@@ -647,6 +696,7 @@ function DecisionSection({
           </div>
         )}
       </div>
+      {memory && <OllamaMemoryLine memory={memory} />}
     </section>
   );
 }
@@ -780,6 +830,37 @@ function AgentsSections() {
             onChange={(e) => void updateSettings({ preferSubagents: e.target.checked })}
           />
         </div>
+      </div>
+    </section>
+
+    {/* The journal (docs/design/journal.md): Rye's own switch; each agent has one in its editor. */}
+    <section className="settings-section" aria-labelledby="settings-journal-title">
+      <div className="settings-section-head">
+        <h3 className="settings-section-title" id="settings-journal-title">Earlier chats</h3>
+        <p className="settings-section-desc">
+          Rye can always search earlier chats when you mention one. With this on, it also keeps a one-line note about
+          each chat and sees the recent ones when a new chat starts. Each agent has its own switch in its editor.
+        </p>
+      </div>
+      <div className="settings-task-list" role="group" aria-labelledby="settings-journal-title">
+        <div className="settings-task">
+          <label className="settings-task-text" htmlFor="settings-journal-on">
+            <span className="settings-task-name">Remember recent chats</span>
+            <span className="settings-task-desc">
+              About 500 tokens on a chat's first message. Notes are written in the background by the titles model,
+              one small call per chat.
+            </span>
+          </label>
+          <input
+            id="settings-journal-on"
+            type="checkbox"
+            role="switch"
+            className="settings-switch"
+            checked={settings.journal}
+            onChange={(e) => void updateSettings({ journal: e.target.checked })}
+          />
+        </div>
+        <JournalStatus owner="rye" on={settings.journal} />
       </div>
     </section>
     </>

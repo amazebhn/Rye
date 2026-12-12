@@ -196,6 +196,8 @@ export interface AgentRecord {
   env: string | null;
   tool_groups: string[];
   skip_base_prompt: boolean;
+  /** "Remember recent chats" (the journal). Absent from an older server. */
+  journal?: boolean;
   chat_id: string | null;
   created_at: string;
   updated_at: string;

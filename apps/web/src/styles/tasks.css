@@ -506,7 +506,7 @@ span.task-status-icon { display: inline-grid; place-items: center; width: 14px; 
 .task-field-button:hover,
 .task-field-button.active { background: var(--main-surface); }
 .task-field-button:focus-visible { outline: none; border-color: var(--main-accent); }
-.task-assignee-menu { top: calc(100% + 4px); min-width: 220px; max-height: 320px; overflow-y: auto; }
+.task-assignee-menu { min-width: 220px; max-height: 320px; overflow-y: auto; }
 .task-assignee-who { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
 .task-assignee-who > span:nth-child(2) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-assignee-tag { flex-shrink: 0; color: var(--sidebar-menu-fg-disabled); font-size: 12px; }
@@ -603,7 +603,7 @@ span.task-status-icon { display: inline-grid; place-items: center; width: 14px; 
 .task-comment:hover .task-comment-menu .board-card-more,
 .task-comment:focus-within .task-comment-menu .board-card-more,
 .task-comment-menu .board-card-more.active { opacity: 1; }
-.task-comment-menu .sidebar-dropdown { top: calc(100% + 4px); min-width: 140px; }
+.task-comment-pop { min-width: 140px; }
 /* Markdown, drawn plainly at the sheet's size: paragraphs and lists close together, code in the fixed-width face. */
 .task-comment-body { color: var(--main-fg); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 .task-comment-body > :first-child { margin-top: 0; }
@@ -822,7 +822,7 @@ span.task-status-icon { display: inline-grid; place-items: center; width: 14px; 
 .board-card-more:hover,
 .board-card-more.active { background: var(--main-surface-alt); color: var(--main-fg); }
 .board-card-more:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
-.board-card-menu .sidebar-dropdown { top: calc(100% + 4px); min-width: 190px; }
+.board-card-pop { min-width: 190px; }
 .board-zero { padding-top: 44px; }
 /* Touch: the ⋯ is always there, beside the picture rather than over it. */
 @media (hover: none) {

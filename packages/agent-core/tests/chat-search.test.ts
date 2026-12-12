@@ -116,10 +116,16 @@ describe("chat tools for the agent", () => {
     "search lists matching chats with ids and excerpts, skipping the chat it is called from",
     withStore(async (store) => {
       const out = await searchChatsForAgent(store, { query: "lag" }, "sess-c2");
-      expect(out).toContain("chat_id: c1");
-      expect(out).toContain("message 1 (Rye): Replication lag on mysql-ro-01");
-      expect(out).not.toContain("chat_id: c2");
+      expect(out).toContain("### Replication lag on orders-db _(id c1, ");
+      expect(out).toContain("answered by Rye");
+      expect(out).toContain("message 1 (reply): Replication lag on mysql-ro-01");
+      expect(out).not.toContain("id c2");
       expect(await searchChatsForAgent(store, { query: "kubernetes" })).toContain("No earlier conversations match");
+      // [context] chat_list off: the tool as it was.
+      const legacy = await searchChatsForAgent(store, { query: "lag" }, { sessionId: "sess-c2", legacy: true });
+      expect(legacy).toContain("chat_id: c1");
+      expect(legacy).toContain("message 1 (Rye): Replication lag on mysql-ro-01");
+      expect(await searchChatsForAgent(store, {}, { legacy: true })).toBe("search_chats_tool needs a query.");
     }),
   );
 

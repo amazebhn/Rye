@@ -1,8 +1,8 @@
 /**
  * PII mode and approvals, and tokens across chats:
  *
- * - "Allow with real values (this chat)": the MCP approval's choice, kept per chat and server in the vault, makes
- *   that server local for that chat only; "Allow with tokens" is remembered for the session's later approvals.
+ * - An MCP approval in PII mode has the ordinary choices; its shield and what the server is sent come from the
+ *   server's policy in Settings → Tools alone.
  * - A subagent's approval is a live question through its run's pool: one at a time, skipped when an earlier answer
  *   settled it, withdrawn before the subagent's time runs out, closed when the subagent stops.
  * - The history tools carry other chats' tokens into this chat's, value by value through the vault (chat/carry-pii.ts),
@@ -18,8 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { approvalOptions, applyApprovalAnswer, clearSessionApprovals, isApproved, mcpApprovalPrompt } from "../src/mcp/approval.js";
 import { SubagentPool, answerSubagentPrompt, type SubagentAnswer, type SubagentAsk, type SubagentPromptEvent } from "../src/agent/subagent-pool.js";
-import { PiiService, piiToolArgs, setPiiServiceForTests, setPiiToolGroups, testPiiService, withPiiScope } from "../src/pii/service.js";
-import { memoryKeySource } from "../src/pii/key.js";
+import { type PiiService, piiToolArgs, setPiiServiceForTests, setPiiToolGroups, testPiiService, withPiiScope } from "../src/pii/service.js";
 import { carryFromChat, unknownTokensNote } from "../src/chat/carry-pii.js";
 import { historyRead, historySearch } from "../src/tools/history.js";
 import type { InvestigationLog, LoggedEvent } from "../src/history/log.js";
@@ -42,78 +41,58 @@ function service(): { svc: PiiService } {
 const TOOL = "mcp__crm__lookup";
 const EMAIL = "jane.doe@acme.invalid";
 
-describe("real values for an MCP server, per chat", () => {
-  test("the approval offers real values or tokens only when the call holds tokens; the choice is the chat's own", () => {
+describe("an MCP approval in PII mode", () => {
+  const NORMAL = ["Allow once", "Allow this tool for this session", "Deny"];
+
+  test("the ordinary choices; the shield and what the server gets come from its policy in Settings → Tools alone", () => {
     const { svc } = service();
     svc.setChat("chat-a", true);
-    svc.setChat("chat-b", true);
     const a = svc.scopeForSession("chat-a", null)!;
-    const b = svc.scopeForSession("chat-b", null)!;
-    const masked = a.tokenize(`write to ${EMAIL}`);
-    const args = { email: masked.replace("write to ", "") };
+    const args = { email: a.tokenize(EMAIL) };
     expect(args.email).not.toContain("jane");
 
     withPiiScope(a, () => {
       const prompt = mcpApprovalPrompt("chat-a", TOOL, args);
-      expect(prompt.options).toEqual(["Allow with real values (this chat)", "Allow with tokens", "Deny"]);
+      expect(prompt.options).toEqual(NORMAL);
       expect(prompt.pii).toBe("tokens");
       expect(prompt.tool).toBe(TOOL);
-      // The arguments come last, the values as the user reads them, as JSON; the shield says what is sent, not a note.
+      // The arguments come last, the values as the user reads them, as JSON; no note in the question.
       const at = prompt.question.indexOf("\n\nArguments:");
       expect(prompt.question.slice(0, at)).not.toContain("PII mode");
       expect(JSON.parse(prompt.question.slice(at + "\n\nArguments:".length))).toEqual({ email: EMAIL });
-      // Before the grant the server is given tokens.
+      // The default for an MCP server: tokens, and allowing the call changes nothing about that.
       expect(piiToolArgs(TOOL, args)).toEqual(args);
-
-      expect(applyApprovalAnswer("chat-a", TOOL, "Allow with real values (this chat)")).toBe(true);
+      expect(applyApprovalAnswer("chat-a", TOOL, "Allow this tool for this session")).toBe(true);
       expect(isApproved("chat-a", TOOL)).toBe(true);
-      // Now the server gets the values, in this chat, and a later approval of its tools is marked "real".
+      expect(piiToolArgs(TOOL, args)).toEqual(args);
+      // A call holding no masked value: no shield.
+      expect(mcpApprovalPrompt("chat-a", TOOL, { q: "orders" }).pii).toBeUndefined();
+    });
+
+    // The server set to "Real values": the same choices, the shield says so, and the server gets the values.
+    svc.updateSettings({ tools: { groups: {}, mcp: { crm: "local" } } });
+    const after = svc.scopeForSession("chat-a", null)!;
+    withPiiScope(after, () => {
+      const prompt = mcpApprovalPrompt("chat-a", TOOL, args);
+      expect(prompt.options).toEqual(NORMAL);
+      expect(prompt.pii).toBe("real");
       expect(piiToolArgs(TOOL, args)).toEqual({ email: EMAIL });
-      expect(piiToolArgs("mcp__crm__other", args)).toEqual({ email: EMAIL });
-      expect(mcpApprovalPrompt("chat-a", "mcp__crm__other", args).pii).toBe("real");
-      // Another server is still given tokens.
+      // As the loop asks it: the guard has already put the values back into a local tool's arguments.
+      expect(mcpApprovalPrompt("chat-a", TOOL, { email: EMAIL }).pii).toBe("real");
+      expect(mcpApprovalPrompt("chat-a", TOOL, { q: "orders" }).pii).toBeUndefined();
+      // Another server keeps its default.
+      expect(mcpApprovalPrompt("chat-a", "mcp__mail__send", args).pii).toBe("tokens");
       expect(piiToolArgs("mcp__mail__send", args)).toEqual(args);
     });
-    // Another chat: its own tokens stay with it, the server still gets tokens there.
-    withPiiScope(b, () => {
-      const other = { email: b.tokenize(EMAIL) };
-      expect(piiToolArgs(TOOL, other)).toEqual(other);
-      expect(approvalOptions("chat-b", TOOL, true)[0]).toBe("Allow with real values (this chat)");
-    });
-    expect(svc.realValuesGranted("chat-a", "crm")).toBe(true);
-    expect(svc.realValuesGranted("chat-b", "crm")).toBe(false);
+    expect(applyApprovalAnswer("chat-a", TOOL, "Deny")).toBe(false);
+    // A deleted chat still goes from the vault cleanly (its old pii_grants rows, if any, with it).
+    svc.forget("chat-a");
     clearSessionApprovals("chat-a");
-    clearSessionApprovals("chat-b");
   });
 
-  test("the grant is kept in the vault (a restart keeps it) and goes with a deleted chat", () => {
-    const dir = mkdtempSync(join(tmpdir(), "rye-pii-approvals-"));
-    dirs.push(dir);
-    const keySource = memoryKeySource();
-    const svc = new PiiService({ dataDir: dir, keySource });
-    svc.setChat("chat-a", true);
-    svc.grantRealValues("chat-a", "crm");
-    svc.close();
-    // The same key, as after a restart.
-    const again = new PiiService({ dataDir: dir, keySource });
-    setPiiServiceForTests(again);
-    expect(again.realValuesGranted("chat-a", "crm")).toBe(true);
-    const scope = again.scopeForSession("chat-a", null)!;
-    expect(scope.config.toolPolicy(TOOL)).toBe("local");
-    expect(scope.config.toolPolicy("mcp__mail__send")).toBe("outbound");
-    again.forget("chat-a");
-    expect(again.realValuesGranted("chat-a", "crm")).toBe(false);
-  });
-
-  test('"Allow with tokens" is remembered: later approvals for the server ask only about the tool', () => {
-    expect(applyApprovalAnswer("chat-t", TOOL, "Allow with tokens")).toBe(true);
-    expect(isApproved("chat-t", TOOL)).toBe(true);
-    expect(approvalOptions("chat-t", "mcp__crm__other", true)).toEqual(["Allow once", "Allow this tool for this session", "Deny"]);
-    // Without tokens in the call, the usual options.
-    expect(approvalOptions("chat-u", TOOL, false)).toEqual(["Allow once", "Allow this tool for this session", "Deny"]);
-    expect(applyApprovalAnswer("chat-u", TOOL, "Deny")).toBe(false);
-    clearSessionApprovals("chat-t");
-    clearSessionApprovals("chat-u");
+  test("outside PII mode: the ordinary choices, no shield", () => {
+    expect(approvalOptions(TOOL)).toEqual(NORMAL);
+    expect(mcpApprovalPrompt("chat-u", TOOL, { email: EMAIL }).pii).toBeUndefined();
   });
 });
 

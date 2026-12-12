@@ -14,6 +14,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { isRecallCorrect, RECALL_QUESTIONS } from "./recall.js";
 
 function rng(seed: number) {
   let a = seed >>> 0;
@@ -110,6 +111,8 @@ export interface Question {
   text?: string;
   /** A percentage: the answer may also give it as a fraction. */
   percent?: boolean;
+  /** The recall tier (recall.ts): no database answer; the reply must name what only an earlier chat holds. */
+  recall?: { must: string[]; chat: number };
 }
 
 const REVENUE = "Revenue means quantity times the item's current price, and cancelled orders don't count.";
@@ -511,8 +514,8 @@ export const PII_QUESTIONS: Question[] = [
   },
 ];
 
-export type Tier = "basic" | "memory" | "hard" | "pii";
-export const TIERS: Record<Tier, Question[]> = { basic: QUESTIONS, memory: MEMORY_QUESTIONS, hard: HARD_QUESTIONS, pii: PII_QUESTIONS };
+export type Tier = "basic" | "memory" | "hard" | "pii" | "recall";
+export const TIERS: Record<Tier, Question[]> = { basic: QUESTIONS, memory: MEMORY_QUESTIONS, hard: HARD_QUESTIONS, pii: PII_QUESTIONS, recall: RECALL_QUESTIONS };
 
 export interface Expected {
   value: number;
@@ -528,6 +531,11 @@ export function expectedAnswers(dir: string, questions: Question[] = QUESTIONS):
   }
   const out = new Map<string, Expected>();
   for (const q of questions) {
+    // A recall question's answer is words from an earlier chat, not a row.
+    if (q.recall) {
+      out.set(q.id, { value: Number.NaN, text: q.recall.must.join(" + ") });
+      continue;
+    }
     const row = db.query(q.sql).get() as Record<string, unknown>;
     out.set(q.id, { value: Number(row[q.value]), ...(q.text ? { text: String(row[q.text]) } : {}) });
   }
@@ -558,6 +566,7 @@ export function headlineNumbers(reply: string): number[] {
  * for small values; a percentage may come as a fraction), and the required text (a region) is present.
  */
 export function isCorrect(q: Question, expected: Expected, reply: string): boolean {
+  if (q.recall) return isRecallCorrect(q.recall, reply);
   const close = (n: number, want: number) => Math.abs(n - want) <= Math.max(0.011, Math.abs(want) * 0.005);
   const nums = headlineNumbers(reply);
   const hit = nums.some((n) => close(n, expected.value) || (q.percent === true && close(n * 100, expected.value)));

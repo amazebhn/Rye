@@ -4,16 +4,46 @@ import { MAX_AUDIO_BYTES, audioExtension, findMlxWhisper, resolveSttCommand, tra
 import { shebangInterpreter, warmTranscriber, type SttWorker } from "./warm.js";
 import { transcriptionQueue } from "./queue.js";
 import { STT_MODELS, sttModel, sttModelDownloaded, validSttModel } from "./models.js";
+import { buildSttPrompt, parseWords, type VocabularySources } from "./vocabulary.js";
 
 interface SpeechDeps {
   command?: () => string | null;
-  run?: (command: string, audio: Uint8Array, extension: string) => Promise<Transcription>;
+  run?: (command: string, audio: Uint8Array, extension: string, prompt?: string) => Promise<Transcription>;
   /** The warm transcriber, or null to run the command for every recording (tests inject one or null). */
   worker?: () => SttWorker | null;
   /** Whether a model is on this machine (tests inject one; the real one reads Hugging Face's cache). */
   downloaded?: (model: string) => boolean;
   /** Where the chosen model is kept (tests inject one; the real one is model-settings.json). */
   modelChoice?: { get(): string | null; set(model: string | null): void };
+  /** "Words to recognise" (tests inject them; the real ones are in model-settings.json). */
+  wordsChoice?: { get(): string[]; set(words: string[]): void };
+  /** The rest of the vocabulary: the glossary, agents, connections, tasks (server.ts; none without it). */
+  vocabulary?: () => Omit<VocabularySources, "words">;
+}
+
+/** How long the vocabulary is reused before it is read again (passes come every 1.5 s while dictating). */
+const VOCABULARY_TTL_MS = 10_000;
+/** The most of the composer's corrected words read from a request. */
+const CONTEXT_MAX_CHARS = 400;
+
+const savedWordsChoice = {
+  get: () => readModelOverrides().stt_words ?? [],
+  set: (words: string[]) => {
+    const overrides = readModelOverrides();
+    if (words.length === 0) delete overrides.stt_words;
+    else overrides.stt_words = words;
+    writeModelOverrides(overrides);
+  },
+};
+
+/** The composer's corrected words (`X-Dictation-Context`, URI-encoded); "" when absent or unreadable. */
+function requestContext(header: string | undefined): string {
+  if (!header) return "";
+  try {
+    return decodeURIComponent(header).slice(-CONTEXT_MAX_CHARS);
+  } catch {
+    return "";
+  }
 }
 
 const savedModelChoice = {
@@ -64,8 +94,28 @@ export function speechRoutes(deps: SpeechDeps = {}): Hono {
   const worker = deps.worker ?? (deps.command || deps.run ? () => null : defaultSttWorker);
   const downloaded = deps.downloaded ?? ((model: string) => sttModelDownloaded(model));
   const choice = deps.modelChoice ?? savedModelChoice;
+  // Like the worker: tests that inject the command or the runner never read or write the real settings file.
+  let testWords: string[] = [];
+  const wordsChoice =
+    deps.wordsChoice ?? (deps.command || deps.run ? { get: () => testWords, set: (words: string[]) => { testWords = words; } } : savedWordsChoice);
   const queue = transcriptionQueue();
   const r = new Hono();
+
+  // The glossary, agents, connections and tasks, read at most every 10 s; the user's own words every time (a file).
+  let cached: { at: number; sources: Omit<VocabularySources, "words"> } | null = null;
+  const vocabularySources = (): Omit<VocabularySources, "words"> => {
+    if (!deps.vocabulary) return {};
+    if (cached && Date.now() - cached.at < VOCABULARY_TTL_MS) return cached.sources;
+    let sources: Omit<VocabularySources, "words"> = {};
+    try {
+      sources = deps.vocabulary();
+    } catch {
+      // A store that can't be read leaves its words out; dictation still works.
+    }
+    cached = { at: Date.now(), sources };
+    return sources;
+  };
+  const promptFor = (context: string) => buildSttPrompt({ ...vocabularySources(), words: wordsChoice.get() }, context);
 
   /** What Settings → General → Voice shows: the model in use, where it was chosen, the choices, and the worker. */
   const status = () => {
@@ -85,6 +135,12 @@ export function speechRoutes(deps: SpeechDeps = {}): Hono {
       state: w?.state() ?? "off",
       downloaded: downloaded(model),
       models: STT_MODELS.map((m) => ({ ...m, downloaded: downloaded(m.id) })),
+      // "Words to recognise", and how many words Rye adds by itself (counts only: the words stay on the server).
+      words: wordsChoice.get(),
+      vocabulary: (() => {
+        const v = vocabularySources();
+        return { glossary: v.glossary?.length ?? 0, agents: v.agents?.length ?? 0, connections: v.connections?.length ?? 0, tasks: v.tasks?.length ?? 0 };
+      })(),
     };
   };
 
@@ -103,6 +159,17 @@ export function speechRoutes(deps: SpeechDeps = {}): Hono {
     choice.set(wanted === null ? null : wanted.trim());
     const w = command() ? worker() : null;
     if (w) void w.warm();
+    return c.json(status());
+  });
+
+  // "Words to recognise": {words: "SQL, Kubernetes\nMarvin"} or {words: ["SQL", …]}, split on commas and lines.
+  r.put("/words", async (c) => {
+    if (!(c.req.header("content-type") ?? "").includes("application/json")) return c.json({ error: "Send JSON." }, 415);
+    const body = (await c.req.json().catch(() => null)) as { words?: unknown } | null;
+    const wanted = body?.words;
+    const list = typeof wanted === "string" ? wanted : Array.isArray(wanted) && wanted.every((w) => typeof w === "string") ? (wanted as string[]) : null;
+    if (list === null) return c.json({ error: "Give the words as text, separated by commas or lines, or as a list." }, 400);
+    wordsChoice.set(parseWords(list));
     return c.json(status());
   });
 
@@ -129,10 +196,12 @@ export function speechRoutes(deps: SpeechDeps = {}): Hono {
     // `?partial=1`: an interim pass while the user is still talking. It never holds up a final pass (queue.ts):
     // one not yet started is dropped, answered `{text: null, skipped: true}`, when a final (or newer partial) arrives.
     const partial = c.req.query("partial") === "1";
+    // Whisper's prompt: the user's vocabulary, then the words they corrected while dictating (never logged).
+    const prompt = promptFor(requestContext(c.req.header("x-dictation-context")));
     const result = await queue.submit(partial, async () => {
       // The warm worker when there is one; the command when there isn't, or when the worker couldn't do it.
-      const warm = await worker()?.transcribe(audio, extension);
-      return warm && !("error" in warm) ? warm : await run(cmd, audio, extension);
+      const warm = await worker()?.transcribe(audio, extension, prompt);
+      return warm && !("error" in warm) ? warm : await run(cmd, audio, extension, prompt);
     });
     if (result === null) return c.json({ text: null, skipped: true });
     return "error" in result ? c.json(result, 502) : c.json(result);

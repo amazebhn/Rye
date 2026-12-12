@@ -36,21 +36,32 @@ const CLASSES = { X: "seasonal-bat-fill", E: "seasonal-bat-eye" };
 
 export const BAT_ROWS = OPEN.length;
 
-export default function HalloweenBats({ width, px }: { width: number; px: number }) {
-  const cols = Math.floor(width / px);
-  if (cols < 40) return null;
-  // Two on a phone, three on a wider header, spread unevenly so they don't read as a pattern.
-  const places = width < 600 ? [0.3, 0.74] : [0.22, 0.53, 0.83];
+/**
+ * The bats at `places` (window x of their middles, `batPlaces` in wire.ts: fixed ones that never move, and ones that
+ * follow the visible left edge, faded out while it moves, `away`), drawn in a scene whose left edge is at window x
+ * `origin`.
+ */
+export default function HalloweenBats({ places, origin, px, away }: {
+  places: { fixed: number[]; floating: number[] };
+  origin: number;
+  px: number;
+  away: boolean;
+}) {
+  // Spread unevenly so they don't read as a pattern; each keeps its beat wherever it hangs.
+  const bats = [
+    ...places.floating.map((x, i) => ({ x, i, floating: true })),
+    ...places.fixed.map((x, i) => ({ x, i: i + places.floating.length, floating: false })),
+  ];
   return (
     <div className="seasonal-bats">
-      {places.map((at, i) => {
-        const left = Math.round(at * cols) - Math.floor(OPEN[0].length / 2);
+      {bats.map(({ x, i, floating }) => {
+        const left = Math.round((x - origin) / px) - Math.floor(OPEN[0].length / 2);
         // A stretch every 20–30 s, each bat on its own beat.
         const stretch = 20 + spread(i, 3) * 10;
         return (
           <span
             key={i}
-            className="seasonal-bat"
+            className={`seasonal-bat${floating ? ` is-floating${away ? " is-away" : ""}` : ""}`}
             style={{ left: left * px, animationDuration: `${stretch}s`, animationDelay: `${-spread(i, 4) * stretch}s` }}
           >
             <span className="seasonal-bat-folded">

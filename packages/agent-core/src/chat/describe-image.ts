@@ -7,6 +7,7 @@
 
 import { getSettings, type Settings } from "../config.js";
 import { listOllamaModels } from "../embeddings/models.js";
+import { keepAliveFor, trackOllamaCall } from "../ollama/residency.js";
 import type { ImageCaptioner } from "./attachments.js";
 
 const PROMPT =
@@ -48,21 +49,24 @@ export function ollamaImageDescriber(fetchFn: typeof fetch = fetch): ImageCaptio
     const settings = getSettings();
     const model = await pickVisionModel(settings, fetchFn);
     if (!model) return null;
-    const res = await fetchFn(`${settings.ollama.base_url.replace(/\/+$/, "")}/api/chat`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model,
-        messages: [{ role: "user", content: PROMPT, images: [image.data] }],
-        stream: false,
-        think: false,
-        format: "json",
-        keep_alive: "5m",
-        options: { temperature: 0 },
+    const res = await trackOllamaCall(model, "vision", () =>
+      fetchFn(`${settings.ollama.base_url.replace(/\/+$/, "")}/api/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: "user", content: PROMPT, images: [image.data] }],
+          stream: false,
+          think: false,
+          format: "json",
+          // The helper keep-alive ([ollama] helper_keep_alive), unless the vision model is also a chat model.
+          ...keepAliveFor(settings, model),
+          options: { temperature: 0 },
+        }),
+        // A large model may have to load first.
+        signal: AbortSignal.timeout(180_000),
       }),
-      // A large model may have to load first.
-      signal: AbortSignal.timeout(180_000),
-    });
+    );
     if (!res.ok) {
       const detail = ((await res.json().catch(() => ({}))) as { error?: string }).error;
       throw new Error(`${model}: Ollama HTTP ${res.status}${detail ? ` (${detail.split("\n")[0].slice(0, 200)})` : ""}`);

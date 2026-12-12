@@ -877,6 +877,7 @@ export default function Sidebar({
             title="More pages"
             align="left"
             rootClassName="sidebar-more"
+            menuClassName="sidebar-more-menu"
             triggerClassName={`sidebar-nav-item${morePages.some((p) => p.key === activePanel) ? " active" : ""}`}
             trigger={
               <>

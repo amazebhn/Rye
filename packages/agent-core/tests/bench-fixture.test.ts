@@ -1,8 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildHard, buildPii, buildShop, expectedAnswers, HARD_QUESTIONS, isCorrect, MEMORY_QUESTIONS, numbersIn, PII_QUESTIONS, piiPerson, QUESTIONS, TIERS } from "../bench/investigation/fixture.js";
+import { plantedRecords, RECALL_CHATS, RECALL_QUESTIONS } from "../bench/investigation/recall.js";
+import { agentSettingsFor, isMode } from "../bench/investigation/run.js";
+import { readAgentSettings } from "../src/agents/settings.js";
+import { ChatStore } from "../src/chat/store.js";
+import { searchChatsForAgent } from "../src/tools/chats.js";
 import { benchFixtureDriver, fixtureDriver } from "../src/db/fixture-driver.js";
 import type { DbConnection } from "../src/db/connections.js";
 
@@ -208,5 +213,80 @@ describe("the pii tier", () => {
     const expected = { value: 21, text: "tomasz.sharma@outlook.com" };
     expect(isCorrect(q, expected, "**tomasz.sharma@outlook.com** placed **21** orders.")).toBe(true);
     expect(isCorrect(q, expected, "**tomaszXsharma@outlook.com** placed **21** orders.")).toBe(false);
+  });
+});
+
+describe("the recall tier", () => {
+  const exp = (id: string) => expectedAnswers(dir, TIERS.recall).get(id)!;
+  const q = (id: string) => RECALL_QUESTIONS.find((x) => x.id === id)!;
+
+  test("is asked for by name, never part of all; every question is scored from words, not a row", () => {
+    expect(TIERS.recall).toBe(RECALL_QUESTIONS);
+    expect(RECALL_QUESTIONS).toHaveLength(6);
+    for (const x of RECALL_QUESTIONS) expect(exp(x.id).text).toBe(x.recall.must.join(" + "));
+    expect(RECALL_CHATS).toHaveLength(24);
+    expect(new Set(RECALL_CHATS.map((c) => c.id)).size).toBe(24);
+  });
+
+  test("each answer is in its fact's chat and in no decoy or filler", () => {
+    for (const x of RECALL_QUESTIONS) {
+      const text = (c: (typeof RECALL_CHATS)[number]) => c.messages.map((m) => m.content).join("\n");
+      expect(x.recall.must.every((p) => new RegExp(p, "i").test(text(RECALL_CHATS[x.recall.chat - 1])))).toBe(true);
+      const others = RECALL_CHATS.filter((_, i) => i !== x.recall.chat - 1).filter((c) => x.recall.must.every((p) => new RegExp(p, "i").test(text(c))));
+      expect(others.map((c) => c.title)).toEqual([]);
+    }
+  });
+
+  test("scoring: the fact's words pass, the decoy's answer fails", () => {
+    expect(isCorrect(q("r1-replica-cause"), exp("r1-replica-cause"), "It was the nightly **VACUUM FULL on order_events** flooding the replica with WAL.")).toBe(true);
+    expect(isCorrect(q("r1-replica-cause"), exp("r1-replica-cause"), "A long-running Metabase query held a snapshot open on the replica.")).toBe(false);
+    expect(isCorrect(q("r3-pool-size"), exp("r3-pool-size"), "We raised it from 20 to **60**.")).toBe(true);
+    expect(isCorrect(q("r3-pool-size"), exp("r3-pool-size"), "We raised it to 600.")).toBe(false);
+    expect(isCorrect(q("r5-double-refund"), exp("r5-double-refund"), "Customer **C-48213**, for order 991204.")).toBe(true);
+    expect(isCorrect(q("r5-double-refund"), exp("r5-double-refund"), "Customer C-48231.")).toBe(false);
+    expect(isCorrect(q("r6-audit-retention"), exp("r6-audit-retention"), "90 days.")).toBe(false);
+    // Only the start of the reply counts (where its answer is): a fact named in passing at the end doesn't.
+    expect(isCorrect(q("r2-invoice-format"), exp("r2-invoice-format"), `CSV, as I recall.${" More detail.".repeat(70)} (Or was it Parquet?)`)).toBe(false);
+  });
+
+  test("planted chats load into a chat store, dated in the past, and the decoy titles are closer to the questions", async () => {
+    const root = mkdtempSync(join(tmpdir(), "rye-bench-recall-test-"));
+    try {
+      const store = new ChatStore(join(root, "chats.db"), null, null);
+      const now = Date.parse("2026-12-10T12:00:00Z");
+      store.upsertMany(plantedRecords(now));
+      expect(store.summaries()).toHaveLength(24);
+      expect(Math.min(...store.summaries().map((s) => now - s.updatedAt))).toBeGreaterThan(86_400_000);
+      // A title-only search for "replica" finds the decoy and not the fact's own chat, which only its text names.
+      const list = await searchChatsForAgent(store, { query: "replica lag" }, { now, timeZone: "UTC" });
+      expect(list.indexOf("Replica lag on billing-db")).toBeGreaterThanOrEqual(0);
+      store.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the journal in each mode", () => {
+  test("only recall+journal and +journal modes run with Rye's journal on; every other mode writes it off", () => {
+    const root = mkdtempSync(join(tmpdir(), "rye-bench-journal-test-"));
+    try {
+      const journalFor = (mode: string) => {
+        const file = join(root, `${mode.replace(/\+/g, "_")}.json`);
+        writeFileSync(file, JSON.stringify(agentSettingsFor(mode)));
+        return readAgentSettings(file).journal;
+      };
+      for (const mode of ["off", "log", "map", "map+pii", "map+guard-check", "recall+off", "recall+search", "recall+off+pii"]) {
+        expect(isMode(mode)).toBe(true);
+        expect(journalFor(mode)).toBe(false);
+      }
+      for (const mode of ["recall+journal", "map+journal", "log+pii+journal", "recall+journal+pii"]) {
+        expect(isMode(mode)).toBe(true);
+        expect(journalFor(mode)).toBe(true);
+      }
+      expect(isMode("map+journals")).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

@@ -140,7 +140,7 @@
 .list-filter-btn:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
 .list-filter-icon, .list-filter-chevron { flex-shrink: 0; color: var(--main-fg-muted); }
 .list-filter-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
-.list-filter-menu { top: calc(100% + 6px); width: max(100%, 200px); }
+.list-filter-menu { width: max(var(--code-menu-trigger-width, 0px), 200px); }
 /* In the primary button's place (ListPageHeader's `end`), at its width. */
 .list-head-select--end { width: 128px; }
 /* A control that belongs to another section of the page keeps its place, so nothing beside it moves. */

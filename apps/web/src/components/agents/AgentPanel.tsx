@@ -1,11 +1,10 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   ArrowLeft,
   Bot,
   MessageSquare,
-  MoreHorizontal,
   Pencil,
   Plus,
   Trash2,
@@ -16,6 +15,7 @@ import AgentAvatar, { AgentBanner, formatToolGroup } from "./AgentAvatar";
 import NewAgentModal from "./NewAgentModal";
 import AgentChatSheet from "./AgentChatSheet";
 import Modal, { ModalCancelButton } from "../shared/Modal";
+import RowMenu from "../shared/RowMenu";
 import AiMark from "../shared/AiMark";
 import { formatReferencesForMarkdown } from "../shared/MarkdownEditor";
 import { formatModelName } from "../../utils/modelNames";
@@ -38,44 +38,15 @@ function AgentMenu({
   onEdit: () => void;
   onDelete: () => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    function handler(e: MouseEvent) {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    }
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, [open]);
-
   return (
-    <div ref={ref} className="sop-menu-wrap" onClick={(e) => e.stopPropagation()}>
-      <button
-        className="icon-btn sop-menu-btn"
-        onClick={(e) => {
-          e.stopPropagation();
-          setOpen((v) => !v);
-        }}
-        title="Options"
-      >
-        <MoreHorizontal size={14} />
-      </button>
-      {open && (
-        <div className="sop-menu-dropdown">
-          <button className="sop-menu-item" onClick={() => { setOpen(false); onOpenChat(); }}>
-            <MessageSquare size={12} /> Open chat
-          </button>
-          <button className="sop-menu-item" onClick={() => { setOpen(false); onEdit(); }}>
-            <Pencil size={12} /> Edit details
-          </button>
-          <button className="sop-menu-item sop-menu-item--danger" onClick={() => { setOpen(false); onDelete(); }}>
-            <Trash2 size={12} /> Delete
-          </button>
-        </div>
-      )}
-    </div>
+    <RowMenu
+      label="Agent options"
+      items={[
+        { label: "Open chat", icon: <MessageSquare size={15} />, onSelect: onOpenChat },
+        { label: "Edit details", icon: <Pencil size={15} />, onSelect: onEdit },
+        { label: "Delete", icon: <Trash2 size={15} />, onSelect: onDelete, danger: true },
+      ]}
+    />
   );
 }
 

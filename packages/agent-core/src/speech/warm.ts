@@ -23,8 +23,11 @@ import type { Transcription } from "./transcribe.js";
 export type WarmState = "off" | "starting" | "ready" | "failed";
 
 export interface SttWorker {
-  /** The transcript, or null when the worker couldn't do it (use the command instead). */
-  transcribe: (audio: Uint8Array, extension: string) => Promise<Transcription | null>;
+  /**
+   * The transcript, or null when the worker couldn't do it (use the command instead). `prompt` is Whisper's initial
+   * prompt (vocabulary.ts), sent only when there is one.
+   */
+  transcribe: (audio: Uint8Array, extension: string, prompt?: string) => Promise<Transcription | null>;
   /** Starts the worker if it isn't running; resolves whether it is ready. */
   warm: () => Promise<boolean>;
   state: () => WarmState;
@@ -211,7 +214,7 @@ export function warmTranscriber(opts: WarmOptions): SttWorker {
     return r;
   };
 
-  const serve = async (audio: Uint8Array, extension: string): Promise<Transcription | null> => {
+  const serve = async (audio: Uint8Array, extension: string, prompt?: string): Promise<Transcription | null> => {
     if (idleTimer) clearTimeout(idleTimer);
     // A worker that just failed to start (mlx_whisper broken, say) isn't retried on every recording.
     if (recentlyFailed()) return null;
@@ -234,7 +237,7 @@ export function warmTranscriber(opts: WarmOptions): SttWorker {
           resolve(result);
         });
         try {
-          r.proc.write(`${JSON.stringify({ id, path })}\n`);
+          r.proc.write(`${JSON.stringify(prompt ? { id, path, prompt } : { id, path })}\n`);
         } catch {
           r.pending.delete(id);
           clearTimeout(timer);
@@ -248,8 +251,8 @@ export function warmTranscriber(opts: WarmOptions): SttWorker {
   };
 
   return {
-    transcribe: (audio, extension) => {
-      const result = tail.then(() => serve(audio, extension));
+    transcribe: (audio, extension, prompt) => {
+      const result = tail.then(() => serve(audio, extension, prompt));
       tail = result.catch(() => undefined);
       return result.catch(() => null);
     },

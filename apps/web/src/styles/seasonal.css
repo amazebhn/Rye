@@ -2,17 +2,22 @@
    layer that takes no pointer and isn't laid out, so nothing in the header or under it moves; drawn pixels at the
    companion's scale (--seasonal-px, a whole number of device pixels), crisp. Colours are the --seasonal-* tokens.
 
-   Nothing moves: lights only brighten and dim a little, bats now and then stretch (a swap of sprites). Only opacity and
-   visibility change (and New Year's confetti falls once a day), and the browser stops it while the tab is hidden.
-   Reduced motion stops all of it (end). */
+   Nothing moves position: lights brighten and dim, tinsel glints, bats now and then stretch (a swap of sprites). Only
+   opacity and visibility change (and New Year's confetti falls once a day, and the light snow drifts:
+   SeasonalSnow.tsx), and the browser stops it while the tab is hidden. Reduced motion stops all of it (end).
+
+   Everything is drawn in a scene (.seasonal-scene) in fixed window coordinates (wire.ts, layoutString): on a wide
+   screen it is anchored to the header's right edge, which the sidebar never moves, so the sidebar sliding only covers
+   or uncovers its left part. */
 
 /* The header holds the layer only while one is up, so a header without a decoration is exactly as before. */
 .chat-header:has(> .seasonal) { position: relative; }
 
 .seasonal {
   position: absolute;
-  /* Just under the rule (the header's 1px bottom border, outside its padding box). */
-  top: calc(100% + 1px);
+  /* Just under the rule (the header's 1px bottom border, outside its padding box); raised by --seasonal-rise where
+     the holly's leaves stand up into the header's empty bottom padding (the rest is drawn that much lower in it). */
+  top: calc(100% + 1px - var(--seasonal-rise, 0px));
   left: 0;
   right: 0;
   /* Over the top of the message list, under every menu, panel and dialog (their layers start at 140). */
@@ -22,18 +27,53 @@
   line-height: 0;
 }
 .seasonal svg { display: block; overflow: visible; }
+.seasonal-scene { position: absolute; top: 0; bottom: 0; }
+
+/* The left end's baubles and bat follow the visible edge: out while it moves (the sidebar sliding), back in where it
+   settles. Opacity only; they never slide. */
+.seasonal .is-floating { transition: opacity 0.32s ease; }
+.seasonal .is-floating.is-away { opacity: 0; transition-duration: 0.1s; }
+
+/* The light snow (SeasonalSnow.tsx): one canvas over the window, drawn only inside the chat's area. */
+.seasonal-snow {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  pointer-events: none;
+  image-rendering: pixelated;
+}
 
 /* ── Christmas: garland, holly, lights, baubles ───────────────────────────── */
 
 .seasonal-garland-strip { position: absolute; top: 0; left: 0; }
+.seasonal-garland-strip > svg { position: absolute; top: 0; left: 0; }
 .seasonal-garland { fill: var(--seasonal-garland); }
 .seasonal-garland-tip { fill: var(--seasonal-garland-tip); }
+/* Two more greens the garland shifts into in patches (the user found it "so uniform"): a deeper, bluer fir and a
+   yellower one, mixed from the season's own colours. */
+.seasonal-garland-deep { fill: color-mix(in srgb, var(--seasonal-garland) 74%, var(--seasonal-bulb-blue)); }
+.seasonal-garland-warm { fill: color-mix(in srgb, var(--seasonal-garland) 66%, var(--seasonal-holly)); }
 .seasonal-tinsel { fill: var(--seasonal-bulb-gold); }
+/* A few specks of tinsel catch the light now and then: each set is its own layer of white specks over the gold ones,
+   faded in and out on its own beat (opacity only, so the garland itself is never repainted). */
+.seasonal-glint {
+  opacity: 0;
+  animation: seasonal-glint 7s ease-in-out infinite;
+}
+.seasonal-glint-2 { animation-duration: 9.5s; animation-delay: -3s; }
+.seasonal-glint-3 { animation-duration: 12s; animation-delay: -7s; }
+@keyframes seasonal-glint {
+  0%, 68%, 92%, 100% { opacity: 0; }
+  80% { opacity: 1; }
+}
 
 .seasonal-holly { position: absolute; top: 0; }
+/* The leaves: a lit upper half and a deeper lower one, both brighter and yellower than the fir. */
 .seasonal-holly-leaf { fill: var(--seasonal-holly); }
-/* The leaves' lit upper edge. */
-.seasonal-holly-vein { fill: color-mix(in srgb, var(--seasonal-holly) 55%, var(--seasonal-shine)); }
+.seasonal-holly-leaf-shade { fill: color-mix(in srgb, var(--seasonal-holly) 72%, var(--seasonal-garland)); }
+/* The midrib, lit. */
+.seasonal-holly-vein { fill: color-mix(in srgb, var(--seasonal-holly) 50%, var(--seasonal-shine)); }
 .seasonal-holly-berry { fill: var(--seasonal-holly-berry); }
 .seasonal-holly-shade { fill: color-mix(in srgb, var(--seasonal-holly-berry) 70%, var(--seasonal-garland)); }
 /* A dark outline round the sprig, so it reads clearly over the garland: deeper than the fir on either theme. */
@@ -41,7 +81,12 @@
 :root[data-theme="dark"] .seasonal-holly-line { fill: color-mix(in srgb, var(--seasonal-garland) 45%, var(--main-bg)); }
 
 .seasonal-cap { fill: var(--seasonal-cap); }
+/* The ridges on a C7, C9, vintage or globe bulb's cap (bulbs.ts): a step darker than the cap on either theme. */
+.seasonal-cap-ridge { fill: color-mix(in srgb, var(--seasonal-cap) 62%, var(--main-fg)); }
+:root[data-theme="dark"] .seasonal-cap-ridge { fill: color-mix(in srgb, var(--seasonal-cap) 58%, var(--main-bg)); }
 .seasonal-fill { fill: currentColor; }
+/* A paler core where the light shows through the glass (the vintage and globe bulbs). */
+.seasonal-core { fill: color-mix(in srgb, currentColor 52%, var(--seasonal-shine)); }
 /* The glass's far side, a step darker: it reads as round. */
 .seasonal-shade { fill: color-mix(in srgb, currentColor 72%, var(--seasonal-garland)); }
 .seasonal-shine { fill: var(--seasonal-shine); opacity: 0.9; }
@@ -52,31 +97,39 @@
 .seasonal .is-blue { color: var(--seasonal-bulb-blue); }
 .seasonal .is-orange { color: var(--seasonal-bulb-orange); }
 
-/* A light: its halo, cap and glass, the cap and glass HALO (2) drawn pixels in from the halo's edge. */
+/* A light: its halo, cap and glass, the cap and glass HALO (2) drawn pixels in from the halo's edge. The halo and
+   glass sit in a lamp of their own, which a few lights dim almost out now and then (the cap stays). */
 .seasonal-light { position: absolute; }
-.seasonal-light > svg { position: absolute; top: 0; left: 0; }
-.seasonal-light > .seasonal-light-cap,
-.seasonal-light > .seasonal-light-glass { left: calc(2 * var(--seasonal-px)); }
+.seasonal-light svg,
+.seasonal-lamp { position: absolute; top: 0; left: 0; }
+.seasonal-light .seasonal-light-cap,
+.seasonal-light .seasonal-light-glass { left: calc(2 * var(--seasonal-px)); }
+.seasonal-lamp.is-dipping {
+  animation-name: seasonal-dip;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+@keyframes seasonal-dip {
+  0%, 86% { opacity: 1; }
+  90%, 93% { opacity: 0.12; }
+  97%, 100% { opacity: 1; }
+}
 /* The halo: solid enough on a white page that it reads as coloured light, not a pastel smudge. */
 .seasonal-glow-near { fill: currentColor; opacity: 0.55; }
 .seasonal-glow-far { fill: currentColor; opacity: 0.22; }
 :root[data-theme="dark"] .seasonal-glow-near { opacity: 0.6; }
 :root[data-theme="dark"] .seasonal-glow-far { opacity: 0.28; }
 
-/* The twinkle: each light eases a little dimmer and back, on its own slow beat (--twinkle, set per light). Only
-   opacity changes; nothing moves. */
-.seasonal-light > .seasonal-glow,
-.seasonal-light > .seasonal-light-glass {
-  animation-duration: var(--twinkle);
-  animation-delay: var(--twinkle-delay);
-  animation-timing-function: ease-in-out;
-  animation-iteration-count: infinite;
-  animation-direction: alternate;
+/* The twinkle: each light (glow and glass together, one layer) brightens and dims softly on its own slow beat
+   (--twinkle, set per light, 2.4–4.6 s each way). The user didn't notice the first one (the glow only dimmed to 45%,
+   3.5–7 s a way): this is plainly visible and still calm. Only opacity changes; nothing moves. */
+.seasonal-twinkle {
+  position: absolute;
+  top: 0;
+  left: 0;
+  animation: seasonal-twinkle var(--twinkle) ease-in-out var(--twinkle-delay) infinite alternate;
 }
-.seasonal-light > .seasonal-glow { animation-name: seasonal-halo; }
-.seasonal-light > .seasonal-light-glass { animation-name: seasonal-glass; }
-@keyframes seasonal-halo { from { opacity: 1; } to { opacity: 0.45; } }
-@keyframes seasonal-glass { from { opacity: 1; } to { opacity: 0.82; } }
+@keyframes seasonal-twinkle { from { opacity: 1; } to { opacity: 0.5; } }
 
 /* Baubles near the ends, each on a thread from the garland. */
 .seasonal-bauble { position: absolute; }
@@ -129,5 +182,5 @@
 
 /* Still under reduced motion: every light lit, the bats wrapped (and no confetti, which is never started then). */
 @media (prefers-reduced-motion: reduce) {
-  .seasonal * { animation: none !important; }
+  .seasonal * { animation: none !important; transition: none !important; }
 }

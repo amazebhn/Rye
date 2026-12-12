@@ -55,8 +55,6 @@ export interface PiiServiceOptions {
 interface SessionState {
   vault: ChatVault;
   memory: ScopeMemory;
-  /** MCP servers the user let have real values in this chat (`pii_grants`). */
-  grants: Set<string>;
 }
 
 const MAX_OPEN_SESSIONS = 40;
@@ -133,7 +131,7 @@ export class PiiService {
     db.setEnabled(sessionId, enabled);
   }
 
-  private scopeConfig(settings: PiiSettings, envKey: string | null | undefined, grants?: ReadonlySet<string>): ScopeConfig {
+  private scopeConfig(settings: PiiSettings, envKey: string | null | undefined): ScopeConfig {
     const custom = compilePatterns(patternsForEnv(settings, envKey), BUILTIN_TOKEN_TYPES);
     return {
       types: new Set((Object.keys(settings.types) as PiiTypeKey[]).filter((k) => settings.types[k])),
@@ -142,14 +140,8 @@ export class PiiService {
       custom,
       strictness: settings.strictness,
       maskLocalModels: settings.maskLocalModels,
-      // A server the user let have real values in this chat (the MCP approval) is local for this chat only. The set
-      // is the session's own, so a grant made while a run goes counts from its next call.
-      toolPolicy: (name) => {
-        const policy = toolPolicy(settings, name);
-        if (policy !== "outbound" || !grants || grants.size === 0) return policy;
-        const server = MCP_TOOL_RE.exec(name)?.[1];
-        return server && grants.has(server) ? "local" : policy;
-      },
+      // Settings → Tools alone decides what a tool is given; an approval never changes it.
+      toolPolicy: (name) => toolPolicy(settings, name),
       knownTypes: new Set([...BUILTIN_TOKEN_TYPES, ...custom.map((p) => p.type)]),
     };
   }
@@ -169,11 +161,10 @@ export class PiiService {
       state = {
         vault: new ChatVault(row.prefix, db.entries(sessionId), row.nextN, { append: (entries, nextN) => db.append(sessionId, entries, nextN) }),
         memory: newScopeMemory(),
-        grants: new Set(db.grants(sessionId)),
       };
     } else {
       // The vault can't be opened. Under "send and warn" the chat still gets tokens, kept only in this process.
-      state = { vault: new ChatVault(randomPrefix()), memory: newScopeMemory(), grants: new Set() };
+      state = { vault: new ChatVault(randomPrefix()), memory: newScopeMemory() };
     }
     this.sessions.set(sessionId, state);
     if (this.sessions.size > MAX_OPEN_SESSIONS) this.sessions.delete(this.sessions.keys().next().value as string);
@@ -188,7 +179,7 @@ export class PiiService {
     if (!this.chatState(sessionId, envKey).enabled) return null;
     const settings = this.settings();
     const state = this.sessionState(sessionId);
-    const scope = new PiiScope(sessionId, state.vault, this.scopeConfig(settings, envKey, state.grants), state.memory);
+    const scope = new PiiScope(sessionId, state.vault, this.scopeConfig(settings, envKey), state.memory);
     if (!this.vaultDb) {
       if (settings.strictness === "block") {
         this.sessions.delete(sessionId);
@@ -254,24 +245,6 @@ export class PiiService {
     const db = this.db(false);
     if (!db?.session(sessionId)) return null;
     return new PiiScope(sessionId, this.sessionState(sessionId).vault, this.scopeConfig(this.settings(), null));
-  }
-
-  /**
-   * Lets an MCP server have real values in this chat (the user chose "Allow with real values (this chat)" in its
-   * approval). Kept in the vault, so it lasts as long as the chat; no other chat and no other server is affected.
-   */
-  grantRealValues(sessionId: string, server: string): void {
-    const db = this.db(true);
-    if (!db) throw new Error(`real values can't be allowed: ${this.vaultError ?? "the vault can't be opened"}`);
-    db.grant(sessionId, server);
-    this.sessions.get(sessionId)?.grants.add(server);
-  }
-
-  /** Whether the user let this MCP server have real values in this chat. */
-  realValuesGranted(sessionId: string, server: string): boolean {
-    const open = this.sessions.get(sessionId);
-    if (open) return open.grants.has(server);
-    return this.db(false)?.grants(sessionId).includes(server) ?? false;
   }
 
   /**
@@ -612,33 +585,19 @@ export function piiToolArgs<T>(toolName: string, args: T): T {
   return scope ? scope.argsForTool(toolName, args) : args;
 }
 
-/** Whether the user let this MCP tool's server have real values in the chat being run. */
-export function realValuesAllowed(toolName: string): boolean {
-  const scope = currentPiiScope();
-  const server = MCP_TOOL_RE.exec(toolName)?.[1];
-  if (!service || !scope?.sessionId || !server) return false;
-  return service.realValuesGranted(scope.sessionId, server);
-}
-
-/** Records the user's "Allow with real values (this chat)" for a tool's MCP server. */
-export function grantRealValuesFor(sessionId: string, toolName: string): boolean {
-  const server = MCP_TOOL_RE.exec(toolName)?.[1];
-  if (!service || !server) return false;
-  service.grantRealValues(sessionId, server);
-  return true;
-}
-
 /**
- * The small PII mark on a question about a tool (the approval card's shield): `tokens` when the tool will be sent
- * tokens in place of values the call holds, `real` when it will get real values the user allowed it in this chat.
- * Undefined when the call holds no masked values or the chat isn't in PII mode.
+ * The small PII mark on a question about a tool (the approval card's shield), from its policy in Settings → Tools:
+ * `tokens` when the tool will be sent tokens in place of values the call holds, `real` when it is an MCP server
+ * the user set to "Real values" (MCP servers get tokens by default). Undefined when the call holds no masked
+ * values or the chat isn't in PII mode.
  */
 export function promptPiiMark(toolName: string, args: unknown): "tokens" | "real" | undefined {
   const scope = currentPiiScope();
-  if (!scope || !scope.holdsTokens(args)) return undefined;
+  if (!scope) return undefined;
   const policy = scope.config.toolPolicy(toolName);
-  if (policy === "outbound") return "tokens";
-  if (policy === "local" && realValuesAllowed(toolName)) return "real";
+  if (policy === "outbound") return scope.holdsTokens(args) ? "tokens" : undefined;
+  // A local tool's arguments were restored as the reply arrived: they hold values, which masking would change.
+  if (policy === "local" && MCP_TOOL_RE.test(toolName)) return scope.holdsTokens(args) || scope.tokenizeDeep(args) !== args ? "real" : undefined;
   return undefined;
 }
 

@@ -128,13 +128,26 @@ export default function ModelSelect({ value, onChange, disabled, activeAgentId, 
     const gap = 6;
     const fitsRight = rect.right + gap + SUBMENU_WIDTH <= window.innerWidth - 8;
     const fitsLeft = rect.left - SUBMENU_WIDTH - gap >= 8;
-    // No room beside the menu (a phone): stack the list above the menu, which opens upward from the composer.
+    // No room beside the menu (a phone): stack the list on the far side of the menu from its button: above a menu
+    // that opens upward from the composer, below one that opens downward (⌘K's composer, anchored at the top), up
+    // to the visible area's foot (the keyboard's top on a phone).
     const menu = triggerEl.closest(".model-select-menu")?.getBoundingClientRect();
-    if (!fitsRight && !fitsLeft && menu && menu.top - gap - 8 >= 120) {
+    if (!fitsRight && !fitsLeft && menu) {
       const width = Math.min(window.innerWidth - 16, Math.max(SUBMENU_WIDTH, menu.width));
       const left = Math.max(8, Math.min(menu.left, window.innerWidth - 8 - width));
-      setAgentSubmenuPos({ left, width, bottom: window.innerHeight - menu.top + gap, maxHeight: menu.top - gap - 8 });
-      return;
+      const button = rootRef.current?.querySelector(".model-select-btn")?.getBoundingClientRect();
+      const viewBottom = window.visualViewport ? window.visualViewport.offsetTop + window.visualViewport.height : window.innerHeight;
+      const above = menu.top - gap - 8;
+      const below = viewBottom - menu.bottom - gap - 8;
+      const opensDown = button ? menu.top >= button.bottom : false;
+      if (opensDown ? below >= 120 : above >= 120) {
+        setAgentSubmenuPos(
+          opensDown
+            ? { left, width, top: menu.bottom + gap, maxHeight: below }
+            : { left, width, bottom: window.innerHeight - menu.top + gap, maxHeight: above },
+        );
+        return;
+      }
     }
     const left = fitsRight ? rect.right + gap : Math.max(8, rect.left - SUBMENU_WIDTH - gap);
     const estHeight = Math.min(320, Math.max(110, (agentList.length + 2) * 38));

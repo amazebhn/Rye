@@ -132,6 +132,7 @@ describe("AgentStore", () => {
         chattiness: "low",
         subagents: true,
         preferSubagents: true,
+        journal: true,
       });
       const updated = writeAgentSettings(
         { autoRoute: true, allowAgentReplies: true, chattiness: "medium" },

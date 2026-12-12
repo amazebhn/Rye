@@ -160,7 +160,7 @@ export default function TasksBoard({ tasks, now, timeZone, openId, onOpen, filte
               </span>
             )}
             <span className="board-card-menu" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
-              <CodeMenu label={`Move “${task.title}”`} title="Move to…" align="right" triggerClassName="board-card-more" trigger={<MoreHorizontal size={15} aria-hidden="true" />}>
+              <CodeMenu label={`Move “${task.title}”`} title="Move to…" align="right" gap={4} menuClassName="board-card-pop" triggerClassName="board-card-more" trigger={<MoreHorizontal size={15} aria-hidden="true" />}>
                 {(close) => (
                   <>
                     <p className="code-menu-heading">Move to</p>

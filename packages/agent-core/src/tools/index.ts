@@ -66,7 +66,8 @@ import { artifactTools, writeArtifact, readArtifact, WRITE_ARTIFACT_TOOL_NAME, R
 import { guideTools, readGuide, GUIDE_TOOL_NAME } from "./guides.js";
 import { RUN_SKILL_SCRIPT_TOOL_NAME, runSkillScriptTool } from "../skill/runner.js";
 import type { ScriptApprovalToken } from "../skill/script-approval.js";
-import { chatTools, readChatForAgent, searchChatsForAgent } from "./chats.js";
+import { readUserProfile, userTimeZone } from "../profile/store.js";
+import { chatTools, LEGACY_SEARCH_CHATS_TOOL, readChatForAgent, searchChatsForAgent, type SearchChatsArgs } from "./chats.js";
 import { historyTools, historySearch, historyRead, historyQuery, HISTORY_TOOL_NAMES } from "./history.js";
 
 const HISTORY_TOOL_SET: ReadonlySet<string> = new Set(HISTORY_TOOL_NAMES);
@@ -318,7 +319,7 @@ export function getTools(): Tool[] {
   const history = getSettings().context.investigation_log;
   // find_tables_tool searches the knowledge map's catalog: only offered while the map is on.
   const map = knowledgeMap() !== null;
-  const builtIn =
+  const filtered =
     code && subagents && history && map
       ? STATIC_TOOLS
       : STATIC_TOOLS.filter(
@@ -328,6 +329,8 @@ export function getTools(): Tool[] {
             (history || !HISTORY_TOOL_SET.has(t.name)) &&
             (map || t.name !== FIND_TABLES_TOOL),
         );
+  // [context] chat_list off: search_chats_tool as it was (a query required, no listing or filters).
+  const builtIn = getSettings().context.chat_list ? filtered : filtered.map((t) => (t.name === LEGACY_SEARCH_CHATS_TOOL.name ? LEGACY_SEARCH_CHATS_TOOL : t));
   return [...builtIn, ...getCustomToolDefs(), ...getMcpToolDefs()];
 }
 
@@ -563,7 +566,13 @@ export async function executeTool(
       break;
     case "search_chats_tool":
       if (!_chatStore) return "Conversation history is not available.";
-      result = await searchChatsForAgent(_chatStore, args as { query: string; limit?: number }, context.sessionId);
+      result = await searchChatsForAgent(_chatStore, args as SearchChatsArgs, {
+        sessionId: context.sessionId,
+        agentId: context.agentId,
+        agents: _agentStore?.list() ?? [],
+        timeZone: userTimeZone(readUserProfile()),
+        legacy: !getSettings().context.chat_list,
+      });
       break;
     case "read_chat_tool":
       if (!_chatStore) return "Conversation history is not available.";

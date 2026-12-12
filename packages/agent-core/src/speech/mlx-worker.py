@@ -6,7 +6,7 @@ transcription requests for as long as Rye keeps it running.
 
 Protocol, one JSON object per line:
   stdout, once:   {"ready": true}  or  {"ready": false, "error": "..."}
-  stdin:          {"id": 1, "path": "/tmp/.../1.wav"}
+  stdin:          {"id": 1, "path": "/tmp/.../1.wav", "prompt": "SQL, ETL, Marvin."}   (prompt optional)
   stdout:         {"id": 1, "text": "..."}  or  {"id": 1, "error": "..."}
 
 It exits when stdin closes (Rye stopped or let it go). Anything libraries print goes to stderr, so
@@ -65,8 +65,11 @@ for line in sys.stdin:
     except ValueError:
         continue
     request_id = request.get("id")
+    # Whisper's initial prompt: the user's vocabulary and the words they corrected (speech/vocabulary.ts). Never printed.
+    prompt = request.get("prompt")
+    prompt = prompt if isinstance(prompt, str) and prompt.strip() else None
     try:
-        result = mlx_whisper.transcribe(load_audio(request["path"], np), path_or_hf_repo=MODEL, verbose=None)
+        result = mlx_whisper.transcribe(load_audio(request["path"], np), path_or_hf_repo=MODEL, verbose=None, initial_prompt=prompt)
         send({"id": request_id, "text": str(result.get("text") or "").strip()})
     except Exception as exc:  # noqa: BLE001
         send({"id": request_id, "error": str(exc)[:300]})

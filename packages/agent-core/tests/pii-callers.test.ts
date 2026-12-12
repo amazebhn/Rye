@@ -60,6 +60,11 @@ describe("every model call goes through the guard, and is listed", () => {
     "chat/categorize.ts": { calls: 1, scope: "ambient", what: "sorting chats into folders: titles and excerpts of many chats, so no one chat's vault applies" },
     "sop/extractor.ts": { calls: 1, scope: "ambient", what: "turning a description into an SOP draft" },
     "skill/extractor.ts": { calls: 1, scope: "ambient", what: "turning a description into a Skill draft" },
+    "journal/model.ts": {
+      calls: 1,
+      scope: "chat",
+      what: "the journal's line for a chat (journal/service.ts wraps it in withPiiForSession and stores the masked text); its summaries are made from stored, already masked lines (ambient)",
+    },
   };
 
   test("the list matches the code", () => {
@@ -72,7 +77,9 @@ describe("every model call goes through the guard, and is listed", () => {
     expect(count(/\bmodels\s*\.\s*(streamDeferred|fetchDeferred|cancelDeferred|generateImages|classify)\s*\(/g)).toEqual({});
     // Only llm-provider.ts builds a collection or a provider, and it wraps the collection it exports.
     expect(Object.keys(count(/\b(createModels|createProvider)\s*\(/g))).toEqual(["llm-provider.ts"]);
-    expect(code(join(SRC, "llm-provider.ts"))).toContain("export const models = guardModels(createModels());");
+    // Ollama residency (ollama/models.ts) sits below the guard: it only counts calls and adds a pre-send hook, so the
+    // guard still sees, masks and restores everything.
+    expect(code(join(SRC, "llm-provider.ts"))).toContain("export const models = guardModels(withOllamaResidency(createModels()));");
     // The provider APIs themselves are only handed to that collection.
     expect(Object.keys(count(/\b(openAICompletionsApi|openAIResponsesApi|claudeAgentSdkApi)\s*\(/g)).sort()).toEqual(["harness/claude-sdk.ts", "llm-provider.ts"]);
     // The test stand-in below the guard is installed by the server (behind RYE_PII_FAKE_MODEL=1) and nowhere else in src.
@@ -104,6 +111,7 @@ describe("every other outbound request is listed", () => {
     "embeddings/models.ts": "local: Ollama's model list, capabilities and a one-word probe",
     "decision/ollama.ts": "local: the Ollama decision model",
     "chat/describe-image.ts": "local: a local vision model describes an attached image",
+    "ollama/residency.ts": "local, no user text: Ollama's loaded models and sizes, unloading idle helpers, setting a helper's keep-alive",
     "decision/clef.ts": "guarded: reached only through decide() (decision/index.ts), which tokenizes the state and the questions in PII mode",
     "embeddings/index.ts": "guarded: Ollama first; the Copilot fallback is skipped in PII mode (piiActive)",
     "embeddings/rerank.ts": "guarded: Ollama is local; a rerank server that isn't on this machine is skipped in PII mode (piiActive, isThisMachine)",

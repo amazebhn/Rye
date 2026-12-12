@@ -375,6 +375,9 @@ export const duck: Animal = {
   build,
   treat: WORM,
   mouth: 0.6,
+  // Its head and bill are ahead of its middle (measured 2026-12-11: about 2 and 2.6 CSS px at 71 px a unit). It
+  // doesn't sit up.
+  centre: { stand: 0.027, sit: 0.027, loaf: 0.036 },
   napChance: 0.2,
   stride: (2 * REACH) / DUTY,
   cadence: 1.6,

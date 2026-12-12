@@ -16,20 +16,41 @@ interface SpeechStatus {
   state: "off" | "starting" | "ready" | "failed";
   downloaded: boolean;
   models: SttModel[];
+  /** "Words to recognise" (older servers don't send it). */
+  words?: string[];
+  /** How many words Rye adds to the transcriber's prompt by itself, by source. */
+  vocabulary?: { glossary: number; agents: number; connections: number; tasks: number };
 }
 
 const OTHER = "__other";
 
+/** "12 glossary entries, 3 agents and 2 connections" (empty sources left out). */
+function automaticWords(v: SpeechStatus["vocabulary"]): string {
+  if (!v) return "";
+  const parts = [
+    v.glossary ? `${v.glossary} glossary ${v.glossary === 1 ? "entry" : "entries"}` : "",
+    v.agents ? `${v.agents} ${v.agents === 1 ? "agent" : "agents"}` : "",
+    v.connections ? `${v.connections} database ${v.connections === 1 ? "connection" : "connections"}` : "",
+    v.tasks ? `${v.tasks} open ${v.tasks === 1 ? "task" : "tasks"}` : "",
+  ].filter(Boolean);
+  if (parts.length === 0) return "";
+  return parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+}
+
 /**
  * Settings → Advanced → Dictation: the Whisper model the mic and voice mode transcribe with (`GET /speech/`,
  * `PUT /speech/model`). Kept by the server, not per browser. Choosing a model starts loading it straight away,
- * downloading it first when it isn't on this computer; the row says how that is going.
+ * downloading it first when it isn't on this computer; the row says how that is going. "Words to recognise"
+ * (`PUT /speech/words`) are spellings given to the transcriber with every recording (speech/vocabulary.ts).
  */
 export default function DictationSetting() {
   const [status, setStatus] = useState<SpeechStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [other, setOther] = useState<string | null>(null);
+  /** The words field while it is being edited (null: shows what the server has). */
+  const [words, setWords] = useState<string | null>(null);
+  const [wordsSaved, setWordsSaved] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -70,6 +91,31 @@ export default function DictationSetting() {
       setSaving(false);
     }
   };
+
+  const savedWords = (status?.words ?? []).join(", ");
+  const saveWords = async () => {
+    if (words === null) return;
+    if (words.trim() === savedWords) {
+      setWords(null);
+      return;
+    }
+    setError(null);
+    try {
+      const res = await fetch("/speech/words", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ words }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(body?.error ?? `Couldn't save (${res.status}).`);
+      setStatus(body as SpeechStatus);
+      setWords(null);
+      setWordsSaved(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+  const automatic = automaticWords(status?.vocabulary);
 
   const known = status?.models.find((m) => m.id === status.model);
   const selectValue = other !== null ? OTHER : status ? (known ? status.model : OTHER) : "";
@@ -144,6 +190,36 @@ export default function DictationSetting() {
             </div>
           </form>
         )}
+        <div className="settings-task settings-task--stacked">
+          <label className="settings-task-text" htmlFor="settings-dictation-words">
+            <span className="settings-task-name">Words to recognise</span>
+            <span className="settings-task-desc">
+              {status && !status.stt
+                ? "Used once dictation runs on this computer; your browser's speech recognition doesn't take a word list."
+                : status?.custom_command
+                  ? "Given to speech.stt_command only where it has a {prompt} placeholder."
+                  : `Names, acronyms and jargon, spelled the way you write them, separated by commas or lines.${automatic ? ` Rye also adds ${automatic}.` : ""} Saved when you leave the field.`}
+              {wordsSaved && words === null && " Saved."}
+            </span>
+          </label>
+          <textarea
+            id="settings-dictation-words"
+            className="form-input settings-tone-note"
+            rows={2}
+            value={words ?? savedWords}
+            placeholder={status ? "For example: Kubernetes, ETL, Postgres, Jibbles" : "Loading…"}
+            spellCheck={false}
+            disabled={!status || !status.stt}
+            onChange={(e) => {
+              setWords(e.target.value);
+              setWordsSaved(false);
+            }}
+            onBlur={() => void saveWords()}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && words !== null) setWords(null);
+            }}
+          />
+        </div>
       </div>
       {error && <p className="settings-decision-status is-missing" role="alert">{error}</p>}
     </section>

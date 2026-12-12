@@ -120,13 +120,16 @@
   --seasonal-bulb-blue:  #0058f0;
   --seasonal-bulb-orange: #ff5e00;
   --seasonal-shine:      #ffffff;
-  --seasonal-holly:      #008a2e;
-  --seasonal-holly-berry: #c8002a;
+  /* Holly a brighter, yellower green than the fir, so the sprigs stand out from the garland (the user: they blended in). */
+  --seasonal-holly:      #4f9e12;
+  --seasonal-holly-berry: #d6001f;
   --seasonal-garland:    #0b5d3a;
   --seasonal-garland-tip: #2e9e6a;
   --seasonal-cap:        #8a93a3;
   --seasonal-bat:        #4a1f85;
   --seasonal-bat-eye:    #ff7a00;
+  /* Snow on a white page: a pale icy blue, or it wouldn't show at all. */
+  --seasonal-snow:       #9fb6d3;
 
   /* Typography */
   --font-ui:             'Allo', 'Inter', 'Lato', -apple-system, BlinkMacSystemFont, sans-serif;
@@ -227,13 +230,14 @@
   --seasonal-bulb-blue:  #2f86ff;
   --seasonal-bulb-orange: #ff7a14;
   --seasonal-shine:      #ffffff;
-  --seasonal-holly:      #22c25a;
+  --seasonal-holly:      #8bd63a;
   --seasonal-holly-berry: #ff2a4d;
   --seasonal-garland:    #19734f;
   --seasonal-garland-tip: #3fbf86;
   --seasonal-cap:        #c3cad6;
   --seasonal-bat:        #9a5cf0;
   --seasonal-bat-eye:    #ffb000;
+  --seasonal-snow:       #e6eefa;
 
   /* Main content area */
   --main-bg:             #1d1c1a;

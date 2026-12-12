@@ -298,6 +298,35 @@ function getActiveQueryAtCaret(root: HTMLElement, tasks: boolean, commands: Slas
   return { kind: "task", textNode, atOffset: range.startOffset - typed.length, endOffset: range.startOffset, query: typed.query };
 }
 
+/**
+ * Put the caret `offset` characters into the field's text as it serializes, in a field just built by
+ * `buildNodesFromText` (text, pills and line breaks side by side). An offset that falls inside a pill goes after it.
+ */
+function placeCaretAtTextOffset(root: HTMLElement, offset: number) {
+  const sel = window.getSelection();
+  if (!sel) return;
+  const range = document.createRange();
+  let left = offset;
+  for (const node of Array.from(root.childNodes)) {
+    const length =
+      node.nodeType === Node.TEXT_NODE
+        ? (node.textContent ?? "").length
+        : isMentionPill(node)
+          ? (node.dataset.mentionSlug ? node.dataset.mentionSlug.length + 1 : (node.dataset.ref ?? "").length)
+          : 1;
+    if (left <= length || node === root.lastChild) {
+      if (node.nodeType === Node.TEXT_NODE) range.setStart(node, Math.min(left, length));
+      else if (left === 0) range.setStartBefore(node);
+      else range.setStartAfter(node);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      return;
+    }
+    left -= length;
+  }
+}
+
 function placeCaretAfter(node: Node) {
   const sel = window.getSelection();
   if (!sel) return;
@@ -608,12 +637,23 @@ export default function MentionComposer({
     lastEmittedRef.current = value;
     lastHydratedAgentCountRef.current = agentBySlug.size;
 
+    // Where the caret was, as text: dictation writes words after text the user may be editing (useDictation), and
+    // the caret should stay where they are rather than jump to the end.
+    const sel = window.getSelection();
+    let caretBefore: string | null = null;
+    if (document.activeElement === el && sel && sel.rangeCount > 0 && sel.isCollapsed && el.contains(sel.getRangeAt(0).startContainer)) {
+      const before = textBeforeCaret(el, sel.getRangeAt(0));
+      if (before.length < serializeEditor(el).length) caretBefore = before;
+    }
+
     el.innerHTML = "";
     if (value) {
       el.appendChild(buildNodesFromText(value, agentBySlug, onTaskRef ? taskByNumber : undefined));
-      // If focused, keep caret at the end after external insertion (e.g. clicking an example).
+      // If focused, keep caret at the end after external insertion (e.g. clicking an example), or where it was
+      // when it was inside the text and the text up to it is unchanged.
       if (document.activeElement === el && el.lastChild) {
-        placeCaretAfter(el.lastChild);
+        if (caretBefore !== null && value.startsWith(caretBefore)) placeCaretAtTextOffset(el, caretBefore.length);
+        else placeCaretAfter(el.lastChild);
       }
     }
     setActiveQuery(null);

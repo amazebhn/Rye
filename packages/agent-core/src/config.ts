@@ -128,6 +128,14 @@ const OllamaSchema = z.object({
   embedding_model: z.string().default("nomic-embed-text"),
   // Tokens; drives when compaction starts. Should match Ollama's num_ctx / OLLAMA_CONTEXT_LENGTH.
   context_window: z.number().int().positive().default(32768),
+  // How long Ollama keeps a helper model (decision, reranker, embeddings, vision, titles and step labels) loaded after
+  // its last call, when it isn't also the chat model: Ollama's keep_alive, e.g. "90s", "3m", "1h", or seconds. The chat
+  // model is never given one, so it keeps Ollama's own (OLLAMA_KEEP_ALIVE, 5 minutes by default). Anything else is
+  // taken as the default (ollama/residency.ts).
+  helper_keep_alive: z.string().regex(/^(\d+(\.\d+)?(ms|s|m|h))+$|^\d+$/).catch("3m"),
+  // Unload idle helper models when memory is tight or a chat model needs the room, and don't load the decision
+  // model while it is (ollama/residency.ts). Off: only helper_keep_alive applies.
+  manage_memory: z.boolean().default(true),
 });
 
 const CopilotSchema = z.object({
@@ -169,6 +177,9 @@ const ContextSchema = z.object({
   sql_guard: z.enum(["off", "enrich", "check"]).default("check"),
   // One sentence in sql_query_tool's description: name only columns already seen in this chat.
   sql_columns_hint: z.boolean().default(false),
+  // search_chats_tool lists recent chats without a query and filters by who answered and by date
+  // (docs/design/journal.md §3.1). Off gives back the old tool (a query required), to compare without it.
+  chat_list: z.boolean().default(true),
 });
 
 const AttachmentsSchema = z.object({
@@ -547,6 +558,7 @@ function applyEnvOverrides(raw: Record<string, unknown>): Record<string, unknown
   maybe(bool("RYE_CONTEXT_KNOWLEDGE_MAP"), ["context", "knowledge_map"]);
   maybe(str("RYE_CONTEXT_SQL_GUARD"), ["context", "sql_guard"]);
   maybe(bool("RYE_CONTEXT_SQL_COLUMNS_HINT"), ["context", "sql_columns_hint"]);
+  maybe(bool("RYE_CONTEXT_CHAT_LIST"), ["context", "chat_list"]);
   maybe(num("RYE_CONTEXT_KNOWLEDGE_MIN_SIMILARITY"), ["context", "knowledge_min_similarity"]);
 
   // Speech
@@ -565,6 +577,8 @@ function applyEnvOverrides(raw: Record<string, unknown>): Record<string, unknown
   maybe(bool("RYE_TASKS_NATIVE_NOTIFICATIONS"), ["tasks", "native_notifications"]);
   maybe(num("RYE_TASKS_MAX_PARALLEL"), ["tasks", "max_parallel"]);
   maybe(num("RYE_OLLAMA_CONTEXT_WINDOW"), ["ollama", "context_window"]);
+  maybe(str("RYE_OLLAMA_HELPER_KEEP_ALIVE"), ["ollama", "helper_keep_alive"]);
+  maybe(bool("RYE_OLLAMA_MANAGE_MEMORY"), ["ollama", "manage_memory"]);
 
   // Copilot
   maybe(str("RYE_COPILOT_API_KEY"), ["copilot", "api_key"]);
@@ -659,6 +673,8 @@ export const ModelOverridesSchema = z
     embedding_model: ModelIdSchema.nullable().optional(),
     // The dictation (speech-to-text) model, set from Settings → General → Voice. Checked by speech/models.ts.
     stt_model: z.string().max(300).nullable().optional(),
+    // "Words to recognise" (Settings → Advanced → Dictation): spellings given to the transcriber. Checked by speech/vocabulary.ts.
+    stt_words: z.array(z.string().max(60)).max(200).nullable().optional(),
     rerank: z
       .object({
         provider: RerankProviderSchema.nullable().optional(),

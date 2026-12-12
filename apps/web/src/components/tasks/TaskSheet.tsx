@@ -394,6 +394,7 @@ function StatusPicker({ status, onChange }: { status: TaskStatus; onChange: (sta
       align="left"
       triggerClassName="task-field-button"
       menuClassName="task-assignee-menu"
+      gap={4}
       trigger={
         <>
           <StatusIcon status={status} />

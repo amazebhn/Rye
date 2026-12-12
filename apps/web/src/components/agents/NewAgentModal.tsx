@@ -10,6 +10,7 @@ import CreateResourceModal from "../authoring/CreateResourceModal";
 import MarkdownEditor, { type EditorMention } from "../shared/MarkdownEditor";
 import ModelSelect from "../shared/ModelSelect";
 import AgentAvatar, { AGENT_GRADIENTS } from "./AgentAvatar";
+import { JournalStatus } from "./JournalStatus";
 
 const TOOL_GROUP_OPTIONS = [
   { id: "sql", label: "SQL databases" },
@@ -136,11 +137,13 @@ export default function NewAgentModal({ initial, onSaved, onClose }: Props) {
   const [model, setModel] = useState<string>(initial?.model ?? "");
   const [toolGroups, setToolGroups] = useState<string[]>(initial?.tool_groups ?? []);
   const [skipBasePrompt, setSkipBasePrompt] = useState(initial?.skip_base_prompt ?? false);
+  // On by default (only turning it off is stored); an older server without the field leaves it on here too.
+  const [journal, setJournal] = useState(initial?.journal !== false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [avatarOpen, setAvatarOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(
-    Boolean(initial?.model || (initial?.tool_groups.length ?? 0) > 0 || initial?.skip_base_prompt),
+    Boolean(initial?.model || (initial?.tool_groups.length ?? 0) > 0 || initial?.skip_base_prompt || initial?.journal === false),
   );
   const fileInputRef = useRef<HTMLInputElement>(null);
   const avatarPopoverRef = useRef<HTMLDivElement>(null);
@@ -202,6 +205,9 @@ export default function NewAgentModal({ initial, onSaved, onClose }: Props) {
         model: model.trim() || null,
         tool_groups: toolGroups,
         skip_base_prompt: skipBasePrompt,
+        // Sent as chosen: the server never keeps a journal for a low-context agent (it never gets the glimpse), and the
+        // switch is disabled then, so it comes back as it was if the agent stops skipping the base prompt.
+        journal,
       };
       const saved = initial
         ? await updateAgent(initial.id, payload)
@@ -463,6 +469,27 @@ export default function NewAgentModal({ initial, onSaved, onClose }: Props) {
                     </span>
                   </span>
                 </label>
+
+                <div>
+                  <label style={{ display: "flex", alignItems: "flex-start", gap: 8, cursor: skipBasePrompt ? "default" : "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={journal && !skipBasePrompt}
+                      disabled={skipBasePrompt}
+                      onChange={(e) => setJournal(e.target.checked)}
+                      style={{ marginTop: 2 }}
+                    />
+                    <span>
+                      <span className="form-label" style={{ margin: 0, display: "block" }}>Remember recent chats</span>
+                      <span style={{ fontSize: 11, color: "var(--main-fg-faint)" }}>
+                        {skipBasePrompt
+                          ? "Not for an agent that skips Rye's base prompt."
+                          : "A short line about each chat this agent answered in, shown to it when a new chat starts (about 500 tokens)."}
+                      </span>
+                    </span>
+                  </label>
+                  {initial && <JournalStatus owner={initial.id} on={initial.journal !== false && !initial.skip_base_prompt} />}
+                </div>
 
                 <div>
                   <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8, marginBottom: 6 }}>

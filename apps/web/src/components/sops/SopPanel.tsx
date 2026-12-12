@@ -6,7 +6,6 @@ import {
   BookOpen,
   ChevronUp,
   ChevronDown,
-  MoreHorizontal,
   Pencil,
   FilePlus,
   Download,
@@ -16,6 +15,7 @@ import {
   XCircle,
 } from "lucide-react";
 import AiMark from "../shared/AiMark";
+import RowMenu from "../shared/RowMenu";
 import { useSops } from "../../contexts/SopContext";
 import type { SOP } from "../../contexts/SopContext";
 import SopChatSheet, { type PendingDraft } from "./SopChatSheet";
@@ -93,45 +93,15 @@ interface SopMenuProps {
 }
 
 function SopMenu({ sop, onRename, onDelete, onDuplicate }: SopMenuProps) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    function handler(e: MouseEvent) {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    }
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, [open]);
-
   return (
-    <div
-      ref={ref}
-      className="sop-menu-wrap"
-      onClick={(e) => e.stopPropagation()}
-    >
-      <button
-        className="icon-btn sop-menu-btn"
-        onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); }}
-        title="Options"
-      >
-        <MoreHorizontal size={14} />
-      </button>
-      {open && (
-        <div className="sop-menu-dropdown">
-          <button className="sop-menu-item" onClick={() => { setOpen(false); onRename(); }}>
-            <Pencil size={12} /> Rename
-          </button>
-          <button className="sop-menu-item" onClick={() => { setOpen(false); onDuplicate(); }}>
-            <Copy size={12} /> Duplicate
-          </button>
-          <button className="sop-menu-item sop-menu-item--danger" onClick={() => { setOpen(false); onDelete(); }}>
-            <Trash2 size={12} /> Delete
-          </button>
-        </div>
-      )}
-    </div>
+    <RowMenu
+      label={`Options for ${sop.title}`}
+      items={[
+        { label: "Rename", icon: <Pencil size={15} />, onSelect: onRename },
+        { label: "Duplicate", icon: <Copy size={15} />, onSelect: onDuplicate },
+        { label: "Delete", icon: <Trash2 size={15} />, onSelect: onDelete, danger: true },
+      ]}
+    />
   );
 }
 

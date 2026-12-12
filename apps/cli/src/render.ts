@@ -21,7 +21,7 @@ export interface Prompt {
   question: string;
   options: string[];
   multiSelect: boolean;
-  /** PII mode: the tool will get tokens, or real values because the user trusted its server in this chat. */
+  /** PII mode: the tool will get tokens, or real values (its server set to "Real values" in Settings → Tools). */
   pii?: "tokens" | "real";
   /** A subagent's live approval: the run goes on while it waits, and the answer goes to `POST /chat/approvals/:id`. */
   live?: { id: string; subagent?: { id: string; task: string } };
@@ -57,8 +57,6 @@ const APPROVAL_OPTIONS = new Set([
   "Allow once",
   "Allow this tool for this session",
   "Allow read-only tools from this server for this session",
-  "Allow with real values (this chat)",
-  "Allow with tokens",
   "Deny",
   "Add MCP server",
   "Cancel",

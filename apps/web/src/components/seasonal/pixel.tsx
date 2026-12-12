@@ -68,7 +68,4 @@ export function Sprite({ rows, classes, px, className, style }: {
 }
 
 /** A small deterministic spread for the n-th thing (0…1), so twinkles and places don't change on every render. */
-export function spread(n: number, salt = 0): number {
-  const x = Math.sin((n + 1) * 12.9898 + salt * 78.233) * 43758.5453;
-  return x - Math.floor(x);
-}
+export { spread } from "./wire";

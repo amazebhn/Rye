@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
+import CodeMenu from "../code/CodeMenu";
 import { Check, Copy, FileOutput, Layers, MoreVertical, Search, Shield } from "lucide-react";
 import SidebarButton from "../shell/SidebarButton";
 import EnvStatus from "../shell/EnvStatus";
@@ -24,47 +25,43 @@ const PII_SWITCH_TITLE =
 
 const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
-function ChatActionsMenu({ sessionId, onHandoff, onFind, pii }: {
+type ChatActionsProps = {
   sessionId: string | undefined;
   onHandoff?: () => void;
   onFind?: () => void;
   pii?: ChatHeaderPii;
-}) {
-  const [open, setOpen] = useState(false);
+};
+
+/** The chat's ⋯: the app's menu (CodeMenu, portalled to `body`, so nothing in the header can trap or clip it). */
+function ChatActionsMenu(props: ChatActionsProps) {
+  return (
+    <CodeMenu
+      label="More chat actions"
+      title="More actions"
+      rootClassName="chat-header-menu"
+      triggerClassName="chat-header-db-btn"
+      menuClassName="chat-header-dropdown"
+      trigger={<MoreVertical size={16} />}
+    >
+      {(close) => <ChatActionsItems {...props} close={close} />}
+    </CodeMenu>
+  );
+}
+
+/** Mounted with the menu, so "Copied" and a PII error start fresh each time it opens. */
+function ChatActionsItems({ sessionId, onHandoff, onFind, pii, close }: ChatActionsProps & { close: () => void }) {
   const [copied, setCopied] = useState(false);
   const [piiError, setPiiError] = useState<string | null>(null);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    setPiiError(null);
-    rootRef.current?.querySelector<HTMLButtonElement>("[role^=menuitem]")?.focus();
-    const onMouseDown = (e: MouseEvent) => {
-      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      setOpen(false);
-      triggerRef.current?.focus();
-    };
-    document.addEventListener("mousedown", onMouseDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onMouseDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open]);
 
   useEffect(() => {
     if (!copied) return;
-    const t = window.setTimeout(() => { setCopied(false); setOpen(false); }, 1000);
+    const t = window.setTimeout(close, 1000);
     return () => window.clearTimeout(t);
-  }, [copied]);
+  }, [copied, close]);
 
   const copyId = () => {
     if (!sessionId) return;
-    void navigator.clipboard.writeText(sessionId).then(() => setCopied(true), () => setOpen(false));
+    void navigator.clipboard.writeText(sessionId).then(() => setCopied(true), close);
   };
 
   // The menu stays open so the switch is seen to move; it closes like any menu (Escape, a click elsewhere).
@@ -75,77 +72,55 @@ function ChatActionsMenu({ sessionId, onHandoff, onFind, pii }: {
   };
 
   const run = (action: () => void) => () => {
-    setOpen(false);
+    close();
     action();
   };
 
   return (
-    <div className="chat-header-menu" ref={rootRef}>
-      <button
-        ref={triggerRef}
-        type="button"
-        className={`chat-header-db-btn${open ? " active" : ""}`}
-        onClick={() => setOpen((v) => !v)}
-        title="More actions"
-        aria-label="More chat actions"
-        aria-haspopup="menu"
-        aria-expanded={open}
-      >
-        <MoreVertical size={16} />
-      </button>
-      {open && (
-        <div className="sidebar-dropdown chat-header-dropdown" role="menu">
-          {/* The chat's find bar (ChatFind), for a phone, which has no ⌘F; its key is shown for everyone else. */}
-          {onFind && (
-            <button type="button" className="sidebar-dropdown-item" role="menuitem" onClick={run(onFind)}>
-              <Search size={17} />
-              <span>Find in chat</span>
-              <kbd className="chat-header-dropdown-key">{IS_MAC ? "⌘F" : "Ctrl+F"}</kbd>
-            </button>
-          )}
-          {sessionId && (
-            <button
-              type="button"
-              className="sidebar-dropdown-item"
-              role="menuitem"
-              onClick={copyId}
-              title={sessionId}
-            >
-              {copied ? <Check size={17} /> : <Copy size={17} />}
-              <span>{copied ? "Copied" : "Copy chat ID"}</span>
-              <code className="chat-header-dropdown-id">{sessionId.slice(0, 8)}</code>
-            </button>
-          )}
-          {pii && (
-            <button
-              type="button"
-              className="sidebar-dropdown-item"
-              role="menuitemcheckbox"
-              aria-checked={pii.enabled}
-              onClick={togglePii}
-              title={PII_SWITCH_TITLE}
-            >
-              <Shield size={17} />
-              <span>PII mode</span>
-              <span className={`settings-switch chat-header-pii-switch${pii.enabled ? " is-on" : ""}`} aria-hidden="true" />
-            </button>
-          )}
-          {pii && piiError && <p className="chat-header-pii-error" role="alert">{piiError}</p>}
-          {onHandoff && (
-            <button
-              type="button"
-              className="sidebar-dropdown-item"
-              role="menuitem"
-              onClick={run(onHandoff)}
-              title="Write a handoff doc another engineer's agent can pick up"
-            >
-              <FileOutput size={17} />
-              <span>Export handoff doc</span>
-            </button>
-          )}
-        </div>
+    <>
+      {/* The chat's find bar (ChatFind), for a phone, which has no ⌘F; its key is shown for everyone else. */}
+      {onFind && (
+        <button type="button" className="sidebar-dropdown-item" role="menuitem" onClick={run(onFind)}>
+          <Search size={17} />
+          <span>Find in chat</span>
+          <kbd className="chat-header-dropdown-key">{IS_MAC ? "⌘F" : "Ctrl+F"}</kbd>
+        </button>
       )}
-    </div>
+      {sessionId && (
+        <button type="button" className="sidebar-dropdown-item" role="menuitem" onClick={copyId} title={sessionId}>
+          {copied ? <Check size={17} /> : <Copy size={17} />}
+          <span>{copied ? "Copied" : "Copy chat ID"}</span>
+          <code className="chat-header-dropdown-id">{sessionId.slice(0, 8)}</code>
+        </button>
+      )}
+      {pii && (
+        <button
+          type="button"
+          className="sidebar-dropdown-item"
+          role="menuitemcheckbox"
+          aria-checked={pii.enabled}
+          onClick={togglePii}
+          title={PII_SWITCH_TITLE}
+        >
+          <Shield size={17} />
+          <span>PII mode</span>
+          <span className={`settings-switch chat-header-pii-switch${pii.enabled ? " is-on" : ""}`} aria-hidden="true" />
+        </button>
+      )}
+      {pii && piiError && <p className="chat-header-pii-error" role="alert">{piiError}</p>}
+      {onHandoff && (
+        <button
+          type="button"
+          className="sidebar-dropdown-item"
+          role="menuitem"
+          onClick={run(onHandoff)}
+          title="Write a handoff doc another engineer's agent can pick up"
+        >
+          <FileOutput size={17} />
+          <span>Export handoff doc</span>
+        </button>
+      )}
+    </>
   );
 }
 

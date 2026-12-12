@@ -5,6 +5,7 @@
  */
 
 import type { Settings } from "../config.js";
+import { keepAliveFor } from "../ollama/residency.js";
 
 export interface OllamaModelInfo {
   name: string;
@@ -79,7 +80,7 @@ export async function probeEmbeddingModel(
     const res = await fetchFn(`${baseUrl}/api/embed`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model, input: ["ping"] }),
+      body: JSON.stringify({ model, input: ["ping"], ...keepAliveFor(settings, model) }),
       signal: AbortSignal.timeout(180_000),
     });
     const data = (await res.json().catch(() => ({}))) as { embeddings?: number[][]; error?: string };

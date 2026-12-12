@@ -118,6 +118,24 @@
 .settings-task-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .settings-task-name { font-size: 13.5px; font-weight: 500; color: var(--main-fg); }
 .settings-task-desc { font-size: 12.5px; color: var(--main-fg-muted); }
+/* The journal's line under "Remember recent chats" (JournalStatus): settings page and the agent editor. */
+.journal-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 28px;
+  font-size: 12.5px;
+  color: var(--main-fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+.journal-status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* On the settings page it is the card's last row: the rows' inset and rule, Rebuild at the end like a row's control. */
+.settings-task-list > .journal-status {
+  justify-content: space-between;
+  min-height: 44px;
+  padding: 6px 10px 6px 16px;
+  border-top: 1px solid var(--main-border);
+}
 .settings-task-control { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex-shrink: 0; }
 .settings-task-model {
   max-width: 220px;

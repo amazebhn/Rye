@@ -105,6 +105,11 @@ interface Props {
   onCancel?: () => void;
   /** The chat this composer writes into, left out of "/chat" and "[[" (pointing a chat at itself adds nothing). */
   chatId?: string | null;
+  /**
+   * Why sending isn't possible yet (a chat whose messages are still loading): typing, files and the menus work and the
+   * draft is kept, but Send is disabled with this as its tooltip and Enter does nothing.
+   */
+  sendBlocked?: string;
 }
 
 export default function MessageInput({
@@ -138,6 +143,7 @@ export default function MessageInput({
   slash,
   onCancel,
   chatId,
+  sendBlocked,
 }: Props) {
   const [canVoice] = React.useState(voiceModeSupported);
   const { agents } = useAgents();
@@ -145,7 +151,7 @@ export default function MessageInput({
   const uploading = attachments.some((a) => a.status === "uploading");
   const ready = attachments.some((a) => a.status === "ready") || references.length > 0;
   // A message may be only files, but not while any of them is still uploading.
-  const canSend = (input.trim().length > 0 || ready) && !uploading;
+  const canSend = (input.trim().length > 0 || ready) && !uploading && !sendBlocked;
   const sendDisabled = !canSend;
   const [dragging, setDragging] = React.useState(false);
   const dropFiles = (e: React.DragEvent) => {
@@ -156,6 +162,9 @@ export default function MessageInput({
     if (files.length > 0) onAddFiles(files);
   };
   const dictation = useDictation();
+  // Every change to the field, so an edit to words being dictated keeps them as the user left them (useDictation).
+  const syncDictation = dictation.sync;
+  React.useEffect(() => syncDictation(input), [input, syncDictation]);
   // One mic button for both: a click dictates; ⌘-click (Ctrl-click) or a long press starts voice mode, where offered.
   const voiceAvailable = Boolean(onVoiceMode) && canVoice;
   const modifierHeld = useVoiceModifier(voiceAvailable);
@@ -397,7 +406,13 @@ export default function MessageInput({
                   <Square size={10} fill="currentColor" strokeWidth={0} />
                 </button>
               )}
-              <button className="send-btn" onClick={send} disabled={sendDisabled} aria-label={promptPending === "question" ? "Send answer" : "Send"}>
+              <button
+                className="send-btn"
+                onClick={send}
+                disabled={sendDisabled}
+                title={sendBlocked}
+                aria-label={sendBlocked ? `Send (${sendBlocked})` : promptPending === "question" ? "Send answer" : "Send"}
+              >
                 <ArrowUp size={16} strokeWidth={2.25} />
               </button>
             </div>

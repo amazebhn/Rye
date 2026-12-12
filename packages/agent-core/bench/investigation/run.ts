@@ -18,12 +18,22 @@
  *           deletes, unix times, repeated shipments, a stale summary table, a filtered reporting copy)
  *   pii     the shop with customers' names, emails and phones; questions name a customer by email or phone or
  *           answer with one (for PII mode: values go out masked and must come back real, in SQL and in the reply)
+ *   recall  24 earlier chats planted in the server (6 facts, 6 decoys titled more like the questions, 12 filler),
+ *           then 6 questions about them in fresh chats ("last time you told me why the replica lagged…"); never part
+ *           of "all". Its own arms, the default with --tier recall: recall+off (search_chats_tool as it was),
+ *           recall+search (its listing and filters), recall+journal (those and Rye's journal, which is written
+ *           before the questions; docs/design/journal.md). The "Chat search + read" column counts the looking.
+ *             bun bench/investigation/run.ts --tier recall --runs 3 --no-decision --model ornith-1.5:9b --label recall
  * --questions picks by number within each tier.
  *
  * A mode with "+pii" (--modes map,map+pii) runs with PII mode on by default for every chat, its key in a file in
  * the throwaway data dir (never the Keychain); the report adds what it masked, caught late and saw invented.
  * A mode with "+guard-off", "+guard-enrich" or "+guard-check" (--modes map+guard-off,map+guard-check) sets
  * `[context] sql_guard` for its server (db/sql-guard.ts), so the arms of a comparison take turns within each run.
+ * Rye's journal ("Remember recent chats") is on by default in Rye, but every mode runs with it written off except
+ * recall+journal and a mode with "+journal" (--modes map,map+journal), so reports stay comparable. A line is only
+ * written for a chat quiet for 10 minutes, so within one run "+journal" journals the recall tier's planted chats
+ * (which are old) and hardly any chat the run itself makes.
  *
  * --snapshot copies src/ before starting, so edits made while a long run is going
  * don't change the code it measures.
@@ -43,6 +53,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync,
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildHard, buildPii, buildShop, expectedAnswers, isCorrect, TIERS, type Expected, type Question, type Tier } from "./fixture.js";
+import { plantedRecords, RECALL_CHATS } from "./recall.js";
 
 const AGENT_CORE = resolve(import.meta.dir, "../..");
 const REAL_CONFIG_DIR = process.env.RYE_CONFIG_DIR ?? join(homedir(), ".config", "rye");
@@ -67,13 +78,19 @@ function parseArgs(argv: string[]) {
     /** An earlier report (.json) or a stopped run's console output to continue from. */
     resume: "",
   };
+  let modesGiven = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const next = () => argv[++i] ?? "";
     // off: neither; log: the investigation log only ("on" is its old name); map: the log and the knowledge map.
     // Any of them with "+pii" (map+pii): the same, with PII mode on by default for every chat. With
     // "+guard-off", "+guard-enrich" or "+guard-check" (map+guard-check): that `[context] sql_guard` (db/sql-guard.ts).
-    if (a === "--modes") opt.modes = next().split(",").map((s) => (s.trim() === "on" ? "log" : s.trim())).filter((m) => MODE_RE.test(m));
+    // With "+journal" (map+journal): Rye's journal on, which every other mode writes off.
+    // The recall tier has its own arms: recall+off, recall+search, recall+journal (recall.ts).
+    if (a === "--modes") {
+      opt.modes = next().split(",").map((s) => (s.trim() === "on" ? "log" : s.trim())).filter((m) => MODE_RE.test(m));
+      modesGiven = true;
+    }
     else if (a === "--runs") opt.runs = Math.max(1, Number(next()) || 1);
     else if (a === "--tier" || a === "--tiers") {
       const spec = next();
@@ -97,8 +114,10 @@ function parseArgs(argv: string[]) {
       process.exit(0);
     } else throw new Error(`Unknown option ${a}`);
   }
-  if (opt.modes.length === 0) throw new Error("--modes takes off, log and/or map, each optionally with +pii and/or +guard-off|enrich|check");
-  if (opt.tiers.length === 0) throw new Error("--tier takes basic, memory, hard, pii or all");
+  // --tier recall alone: its three arms unless --modes names others.
+  if (!modesGiven && opt.tiers.every((t) => t === "recall")) opt.modes = [...RECALL_ARMS].map((a) => `recall+${a}`);
+  if (opt.modes.length === 0) throw new Error("--modes takes off, log and/or map, each optionally with +pii, +journal and/or +guard-off|enrich|check; or recall+off|search|journal");
+  if (opt.tiers.length === 0) throw new Error("--tier takes basic, memory, hard, pii, recall or all");
   return opt;
 }
 
@@ -131,13 +150,25 @@ const DESCRIPTIONS: Record<Tier, string> = {
     "The company's data: the shop (orders, items, customers, returns) and the billing, warehouse, reporting and ops databases next to it. " +
     "Engine: SQLite (write SQLite SQL: no ::casts; other databases are reached as <database>.<table>).",
   pii: "The shop's orders, items, customers (with their contact details) and returns. Engine: SQLite (write SQLite SQL: no ::casts, dates are 'YYYY-MM-DD HH:MM:SS' text).",
+  recall: "The shop's orders, items, customers and returns. Engine: SQLite (write SQLite SQL: no ::casts, dates are 'YYYY-MM-DD HH:MM:SS' text).",
 };
 
-/** off, log or map, then any of "+pii" and "+guard-<sql_guard mode>". */
-const MODE_RE = /^(off|log|map)(\+pii|\+guard-(?:off|enrich|check))*$/;
+/** off, log or map, then any of "+pii", "+journal" and "+guard-<sql_guard mode>"; or one of the recall tier's arms. */
+const MODE_RE = /^(off|log|map|recall\+(?:off|search|journal))(\+pii|\+journal|\+guard-(?:off|enrich|check))*$/;
+/**
+ * The recall tier's arms (docs/design/journal.md §4): `off`, search_chats_tool as it was (`[context] chat_list =
+ * false`); `search`, its listing and filters; `journal`, those and Rye's journal (on; every other mode writes it off).
+ */
+const RECALL_ARMS = ["off", "search", "journal"] as const;
+const recallArm = (mode: string) => mode.match(/^recall\+(off|search|journal)\b/)?.[1] as (typeof RECALL_ARMS)[number] | undefined;
 /** A mode without its suffixes: what decides the investigation log and the knowledge map. */
 const baseMode = (mode: string) => mode.split("+")[0];
 const piiOn = (mode: string) => mode.split("+").includes("pii");
+/** Rye's journal ("Remember recent chats"): on for recall+journal and any mode with "+journal", off for every other. */
+export const journalOn = (mode: string) => mode.split("+").includes("journal");
+/** A mode's agent-settings.json: the journal written off (agents/settings.ts's `rememberChats`) unless the mode wants it. */
+export const agentSettingsFor = (mode: string) => (journalOn(mode) ? {} : { rememberChats: false });
+export const isMode = (mode: string) => MODE_RE.test(mode);
 /** The `[context] sql_guard` a mode asks for, or null to keep the configured one. */
 const guardOf = (mode: string) => mode.match(/\+guard-(off|enrich|check)\b/)?.[1] ?? null;
 
@@ -149,7 +180,15 @@ function benchConfig(mode: string, decision: boolean, tier: Tier): string {
   if (existsSync(file)) base = Bun.TOML.parse(readFileSync(file, "utf8")) as Toml;
   for (const k of ["databases", "mysql", "environments", "code", "code_search", "aws", "jira", "git", "skills", "data_dir", "db_path", "host", "port"]) delete base[k];
   const guard = guardOf(mode);
-  const context = { ...((base.context as Toml) ?? {}), investigation_log: logOn, knowledge_map: mapOn, ...(guard ? { sql_guard: guard } : {}) };
+  const arm = recallArm(mode);
+  const context = {
+    ...((base.context as Toml) ?? {}),
+    investigation_log: logOn,
+    knowledge_map: mapOn,
+    ...(guard ? { sql_guard: guard } : {}),
+    // The recall tier: the old search tool, or the new one (always on outside the recall tier, as in Rye).
+    chat_list: arm !== "off",
+  };
   return toToml({
     ...base,
     context,
@@ -270,6 +309,10 @@ async function startServer(fixtureDir: string, mode: string, decision: boolean, 
   // PII mode is on by default in Rye; the benchmark says which it measures. With "+pii" every chat of this server is in
   // it, without it none is (written off, so reports stay comparable with runs from before it was on by default).
   writeFileSync(join(dataDir, "pii-settings.json"), JSON.stringify({ defaults: { default: piiOn(mode) } }));
+  // Rye's "Remember recent chats" is on by default too, and the benchmark says which it measures: on for recall+journal
+  // and "+journal", written off (agents/settings.ts's `rememberChats`) for every other mode, so recall+off and
+  // recall+search mean what they say and other tiers' reports stay comparable with runs from before the default.
+  writeFileSync(join(dataDir, "agent-settings.json"), JSON.stringify(agentSettingsFor(mode)));
   const logFile = join(root, "server.log");
   // A few tries, each on new ports: another program can still take a port between picking it and binding it.
   for (let attempt = 1; attempt <= 3; attempt++) {
@@ -299,6 +342,39 @@ async function startServer(fixtureDir: string, mode: string, decision: boolean, 
     await proc.exited;
   }
   throw new Error(`Rye didn't start after 3 tries; see ${logFile} and server.err.log`);
+}
+
+// ── The recall tier's earlier chats ──────────────────────────────────────────
+
+const JOURNAL_WAIT_MS = 10 * 60_000;
+
+/**
+ * Plants the recall tier's earlier chats in a fresh server, and with `recall+journal` waits until the journal has a
+ * line for each and its summaries (it starts 20 s after the server; one model call per chat on the "labels" model).
+ * Returns a note for the console when the journal didn't finish in time.
+ */
+async function prepareRecall(server: Server, mode: string): Promise<string | null> {
+  const res = await fetch(`${server.url}/chat/history`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(plantedRecords(Date.now())),
+  });
+  if (!res.ok) throw new Error(`planting the recall chats failed: HTTP ${res.status} ${await res.text()}`);
+  if (!journalOn(mode)) return null;
+  const started = Date.now();
+  // A rebuild kicks the sweep now rather than in 20 s.
+  await fetch(`${server.url}/agents/journal/rebuild`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ owner: "rye" }) });
+  let last = "";
+  while (Date.now() - started < JOURNAL_WAIT_MS) {
+    await Bun.sleep(2_000);
+    const s = (await (await fetch(`${server.url}/agents/journal?owner=rye`)).json()) as { lines: number; summaries: number; pending: number; running: boolean };
+    last = `${s.lines} lines, ${s.summaries} summaries, ${s.pending} pending`;
+    if (s.lines >= RECALL_CHATS.length && s.pending === 0 && !s.running && s.summaries >= Math.floor(RECALL_CHATS.length / 16)) {
+      console.log(`  [recall ${mode}] journal ready in ${secs(Date.now() - started)}: ${last}`);
+      return null;
+    }
+  }
+  return `the journal wasn't ready after ${secs(JOURNAL_WAIT_MS)} (${last}); the questions were asked anyway`;
 }
 
 // ── One question ─────────────────────────────────────────────────────────────
@@ -524,6 +600,8 @@ function summarise(outcomes: Outcome[]) {
     llmCalls: sum(outcomes.map((o) => o.llmCalls)),
     toolCalls: sum(outcomes.map((o) => o.toolCalls)),
     historyCalls: sum(outcomes.map((o) => sum(Object.entries(o.tools).filter(([t]) => t.startsWith("history_")).map(([, c]) => c)))),
+    /** search_chats_tool and read_chat_tool calls: how much looking it took to find an earlier chat (the recall tier). */
+    chatCalls: sum(outcomes.map((o) => (o.tools.search_chats_tool ?? 0) + (o.tools.read_chat_tool ?? 0))),
     pauses: sum(outcomes.map((o) => o.pauses ?? 0)),
     sqlCalls: sum(outcomes.map((o) => sum(Object.entries(o.tools).filter(([t]) => t.startsWith("sql_")).map(([, c]) => c)))),
     guessed: outcomes.some((o) => o.guessed)
@@ -549,8 +627,8 @@ const mean = (xs: number[]) => (xs.length === 0 ? 0 : sum(xs) / xs.length);
 /** One row per tier and mode, averaged over its runs (with the spread of "correct" when there are several). */
 function meansTable(runs: ModeRun[]): string[] {
   const rows: string[] = [
-    "| Tier | Mode | Runs | Correct (mean) | Correct (range) | Input tokens | Output tokens | Model calls | Tool calls | SQL | History | Map shown | Paused | Time (total) | Unknown names · schema after · again | PII masked · late · invented |",
-    "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    "| Tier | Mode | Runs | Correct (mean) | Correct (range) | Input tokens | Output tokens | Model calls | Tool calls | SQL | History | Chat search + read | Map shown | Paused | Time (total) | Unknown names · schema after · again | PII masked · late · invented |",
+    "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
   ];
   const keys = [...new Set(runs.map((r) => `${r.tier}|${r.mode}`))];
   for (const key of keys) {
@@ -559,7 +637,7 @@ function meansTable(runs: ModeRun[]): string[] {
     const correct = s.map((x) => x.correct);
     const shown = group.map((r) => r.mapShown).filter((n): n is number => n !== null);
     rows.push(
-      `| ${group[0].tier} | ${group[0].mode} | ${group.length} | ${mean(correct).toFixed(1)}/${s[0].questions} | ${Math.min(...correct)}–${Math.max(...correct)} | ${k(Math.round(mean(s.map((x) => x.inputTokens))))} | ${k(Math.round(mean(s.map((x) => x.outputTokens))))} | ${mean(s.map((x) => x.llmCalls)).toFixed(1)} | ${mean(s.map((x) => x.toolCalls)).toFixed(1)} | ${mean(s.map((x) => x.sqlCalls)).toFixed(1)} | ${mean(s.map((x) => x.historyCalls)).toFixed(1)} | ${shown.length ? mean(shown).toFixed(0) : "—"} | ${mean(s.map((x) => x.pauses)).toFixed(1)} | ${secs(mean(s.map((x) => x.totalMs)))} | ${
+      `| ${group[0].tier} | ${group[0].mode} | ${group.length} | ${mean(correct).toFixed(1)}/${s[0].questions} | ${Math.min(...correct)}–${Math.max(...correct)} | ${k(Math.round(mean(s.map((x) => x.inputTokens))))} | ${k(Math.round(mean(s.map((x) => x.outputTokens))))} | ${mean(s.map((x) => x.llmCalls)).toFixed(1)} | ${mean(s.map((x) => x.toolCalls)).toFixed(1)} | ${mean(s.map((x) => x.sqlCalls)).toFixed(1)} | ${mean(s.map((x) => x.historyCalls)).toFixed(1)} | ${mean(s.map((x) => x.chatCalls)).toFixed(1)} | ${shown.length ? mean(shown).toFixed(0) : "—"} | ${mean(s.map((x) => x.pauses)).toFixed(1)} | ${secs(mean(s.map((x) => x.totalMs)))} | ${
         s.every((x) => x.guessed)
           ? guessCell({ failed: mean(s.map((x) => x.guessed!.failed)), schemaAfter: mean(s.map((x) => x.guessed!.schemaAfter)), again: mean(s.map((x) => x.guessed!.again)) }, group.length > 1 ? 1 : 0)
           : "—"
@@ -613,13 +691,14 @@ function markdown(runs: ModeRun[], meta: Record<string, unknown>): string {
       });
       // Groups rebuilt from a console log don't carry the expected answer; take it from one that does.
       const exp = tr.flatMap((r) => r.outcomes).find((x) => x.question === id && Number.isFinite(x.expected.value))?.expected;
-      lines.push(`| ${id} | ${exp ? `${exp.text ? `${exp.text} ` : ""}${exp.value}` : ""} | ${cells.join(" | ")} |`);
+      const shownExp = exp ? `${exp.text ? `${exp.text} ` : ""}${Number.isFinite(exp.value) ? exp.value : ""}` : (tr[0].tier === "recall" ? TIERS.recall.find((q) => q.id === id)?.recall?.must.join(" + ") ?? "" : "");
+      lines.push(`| ${id} | ${shownExp.trim()} | ${cells.join(" | ")} |`);
     }
   }
   lines.push("", "## Answers that were marked wrong", "");
   for (const r of runs) {
     for (const o of r.outcomes.filter((x) => !x.correct)) {
-      lines.push(`- **${r.tier} ${r.mode}#${r.run} ${o.question}** (expected ${o.expected.text ?? ""} ${o.expected.value}; ${o.ended}${o.error ? `: ${o.error}` : ""}): ${o.answer.replace(/\s+/g, " ").slice(0, 400) || "(no answer)"}`);
+      lines.push(`- **${r.tier} ${r.mode}#${r.run} ${o.question}** (expected ${o.expected.text ?? ""}${Number.isFinite(o.expected.value) ? ` ${o.expected.value}` : ""};${o.ended}${o.error ? `: ${o.error}` : ""}): ${o.answer.replace(/\s+/g, " ").slice(0, 400) || "(no answer)"}`);
     }
   }
   return lines.join("\n") + "\n";
@@ -683,6 +762,8 @@ async function main() {
       for (const tier of opt.tiers) {
         for (const mode of opt.modes) {
           if (done.has(`${tier}|${mode}|${run}`)) continue;
+          // The recall tier runs only its own arms, and its arms only it.
+          if ((tier === "recall") !== Boolean(recallArm(mode))) continue;
           // A fresh server and data directory per tier, mode and run: nothing learned in one carries into another.
           let server: Server;
           try {
@@ -693,6 +774,16 @@ async function main() {
             continue;
           }
           servers.push(server);
+          if (tier === "recall") {
+            try {
+              const note = await prepareRecall(server, mode);
+              if (note) console.log(`  [${tier} ${mode}#${run}] ⚠ ${note}`);
+            } catch (err) {
+              console.log(`  [${tier} ${mode}#${run}] skipped: ${err instanceof Error ? err.message : String(err)}`);
+              server.proc.kill();
+              continue;
+            }
+          }
           const outcomes: Outcome[] = [];
           for (const q of picked(tier)) {
             const o = await ask(server, q, expected.get(tier)!.get(q.id)!, opt.model);

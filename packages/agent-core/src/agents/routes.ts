@@ -9,6 +9,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { DATA_DIR } from "../config.js";
 import { MAX_AVATAR_BYTES, findAvatar, pruneAvatars, saveAvatar } from "./avatars.js";
+import { RYE_OWNER, journalService } from "../journal/service.js";
 import type { AgentStore } from "./store.js";
 import {
   AGENT_CHATTINESS_LEVELS,
@@ -22,6 +23,7 @@ const UpdateSettingsSchema = z.object({
   chattiness: z.enum(AGENT_CHATTINESS_LEVELS).optional(),
   subagents: z.boolean().optional(),
   preferSubagents: z.boolean().optional(),
+  journal: z.boolean().optional(),
 });
 
 const AvatarSchema = z.object({
@@ -40,6 +42,7 @@ const CreateAgentSchema = z.object({
   env: z.string().max(128).nullable().optional(),
   tool_groups: z.array(z.string().max(100)).max(50).optional(),
   skip_base_prompt: z.boolean().optional(),
+  journal: z.boolean().optional(),
 });
 
 const UpdateAgentSchema = z.object({
@@ -52,6 +55,7 @@ const UpdateAgentSchema = z.object({
   env: z.string().max(128).nullable().optional(),
   tool_groups: z.array(z.string().max(100)).max(50).optional(),
   skip_base_prompt: z.boolean().optional(),
+  journal: z.boolean().optional(),
   chat_id: z.string().max(128).nullable().optional(),
 });
 
@@ -101,7 +105,28 @@ export function agentRoutes(store: AgentStore, opts: { avatarDir?: string } = {}
     if (!parsed.success) {
       return c.json({ error: "Invalid settings payload", details: parsed.error.flatten() }, 400);
     }
-    return c.json(writeAgentSettings(parsed.data));
+    const before = readAgentSettings();
+    const saved = writeAgentSettings(parsed.data);
+    // Rye's "Remember recent chats" just turned on: its backfill starts soon.
+    if (saved.journal && !before.journal) journalService()?.turnedOn(RYE_OWNER);
+    return c.json(saved);
+  });
+
+  // The journal (docs/design/journal.md): `owner` is "rye" or an agent's id. Reading never creates journal.db.
+  r.get("/journal", (c) => {
+    const owner = c.req.query("owner") || RYE_OWNER;
+    const service = journalService();
+    if (!service) return c.json({ on: false, lines: 0, summaries: 0, pending: 0, running: false, sweeps: 0, available: false });
+    return c.json({ ...service.status(owner), available: true });
+  });
+
+  r.post("/journal/rebuild", async (c) => {
+    if (!c.req.header("content-type")?.includes("application/json")) return c.json({ error: "Send JSON" }, 415);
+    const body = (await c.req.json().catch(() => ({}))) as { owner?: unknown };
+    const owner = typeof body.owner === "string" && body.owner ? body.owner : RYE_OWNER;
+    const service = journalService();
+    if (!service) return c.json({ error: "The journal isn't running" }, 404);
+    return c.json({ dropped: service.rebuild(owner), ...service.status(owner) });
   });
 
   r.get("/:id", (c) => {
@@ -136,8 +161,11 @@ export function agentRoutes(store: AgentStore, opts: { avatarDir?: string } = {}
     if (!parsed.success) {
       return c.json({ error: "Invalid agent payload", details: parsed.error.flatten() }, 400);
     }
+    const wasOn = store.get(c.req.param("id"))?.journal === true;
     const updated = store.update(c.req.param("id"), parsed.data);
     if (!updated) return c.json({ error: "Agent not found" }, 404);
+    // The agent's "Remember recent chats" just turned on: its backfill starts soon.
+    if (updated.journal && !wasOn) journalService()?.turnedOn(updated.id);
     prune();
     return c.json(updated);
   });

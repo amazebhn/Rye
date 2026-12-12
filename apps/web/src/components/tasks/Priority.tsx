@@ -53,6 +53,7 @@ export function PriorityPicker({ priority, onChange }: { priority: TaskPriority;
       align="left"
       triggerClassName={`task-field-button${none ? " is-empty" : ""}`}
       menuClassName="task-assignee-menu"
+      gap={4}
       trigger={
         <>
           <PriorityIcon priority={priority} size={14} />

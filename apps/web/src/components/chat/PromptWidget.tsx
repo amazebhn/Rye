@@ -19,9 +19,6 @@ const APPROVAL_COPY: Record<string, { title: string; detail?: string }> = {
   "Allow once": { title: "Allow once", detail: "This request only" },
   "Allow this tool for this session": { title: "Allow this tool", detail: "For this session" },
   "Allow read-only tools from this server for this session": { title: "Allow read-only tools", detail: "From this server · this session" },
-  // PII mode's choice for a server that would be sent tokens (agent-core mcp/approval.ts).
-  "Allow with real values (this chat)": { title: "Allow with real values", detail: "This server · this chat only" },
-  "Allow with tokens": { title: "Allow with tokens", detail: "It can’t look the masked values up" },
   Deny: { title: "Deny", detail: "Block this request" },
   "Add MCP server": { title: "Add MCP server" },
   Cancel: { title: "Cancel" },
@@ -31,14 +28,17 @@ const APPROVAL_COPY: Record<string, { title: string; detail?: string }> = {
 const SUBAGENT_WAIT_TIP =
   "Only this subagent waits; the rest of the run carries on. If it isn’t answered before the subagent’s time runs out, it’s withdrawn.";
 
-const PII_MARK: Record<PromptPiiMark, { label: string; tip: string }> = {
+/** PII mode's shield, from the tool's policy in Settings → Tools (`change`: the pill's link, for an MCP server). */
+const PII_MARK: Record<PromptPiiMark, { label: string; tip: string; change: (server: string) => string }> = {
   tokens: {
     label: "Tokens",
-    tip: "PII mode: this tool runs outside this machine and is sent tokens in place of the personal data in its arguments, unless you allow real values.",
+    tip: "PII mode: this tool runs outside this machine and is sent tokens in place of the personal data in its arguments.",
+    change: (server) => `To send ${server} real values, choose “Real values” for it in Settings → Tools.`,
   },
   real: {
     label: "Real values",
-    tip: "PII mode: you let this server have the real values in this chat.",
+    tip: "PII mode: this tool is sent the real values of the personal data in its arguments.",
+    change: (server) => `Change what ${server} is sent in Settings → Tools.`,
   },
 };
 
@@ -146,13 +146,30 @@ export default function PromptWidget({ prompt, onAnswer }: Props) {
       <div className="prompt-kicker">
         {approval ? <ShieldAlert size={13} aria-hidden="true" /> : <MessageCircleQuestion size={13} aria-hidden="true" />}
         {kicker}
-        {pii && (
-          <span className={`prompt-pii prompt-pii--${prompt.pii}`} title={pii.tip}>
-            <ShieldCheck size={12} aria-hidden="true" />
-            {pii.label}
-            <span className="attach-sr-only">: {pii.tip}</span>
-          </span>
-        )}
+        {pii &&
+          (mcpServer ? (
+            // An MCP server's pill opens its switch in Settings → Tools, where what it is sent is chosen.
+            <a
+              className={`prompt-pii prompt-pii--${prompt.pii}`}
+              href={toolPath(prompt.tool!)}
+              title={`${pii.tip} ${pii.change(mcpServer)}`}
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+                e.preventDefault();
+                openAppPath(toolPath(prompt.tool!));
+              }}
+            >
+              <ShieldCheck size={12} aria-hidden="true" />
+              {pii.label}
+              <span className="attach-sr-only">: {pii.tip} {pii.change(mcpServer)}</span>
+            </a>
+          ) : (
+            <span className={`prompt-pii prompt-pii--${prompt.pii}`} title={pii.tip}>
+              <ShieldCheck size={12} aria-hidden="true" />
+              {pii.label}
+              <span className="attach-sr-only">: {pii.tip}</span>
+            </span>
+          ))}
       </div>
       {prompt.subagent && (
         <p className="prompt-subagent" title={`${prompt.subagent.task}\n\n${SUBAGENT_WAIT_TIP}`}>
@@ -216,21 +233,6 @@ export default function PromptWidget({ prompt, onAnswer }: Props) {
       )}
       {prompt.live && !prompt.subagent && (
         <p className="prompt-live-note">The agent is waiting on this step; if it isn’t answered in time, it’s denied.</p>
-      )}
-      {mcpServer && prompt.pii && (
-        <p className="prompt-pii-link">
-          Trust {mcpServer} in every chat:{" "}
-          <a
-            href={toolPath(prompt.tool!)}
-            onClick={(e) => {
-              if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
-              e.preventDefault();
-              openAppPath(toolPath(prompt.tool!));
-            }}
-          >
-            Real values in Settings → Tools
-          </a>
-        </p>
       )}
       {!approval && (
         <div className="prompt-answer-row">

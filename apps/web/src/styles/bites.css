@@ -105,8 +105,6 @@
 .bite-card-icon-btn:hover,
 .bite-card-icon-btn.active { background: var(--main-surface); color: var(--main-fg); }
 .bite-card-icon-btn:focus-visible { outline: none; box-shadow: var(--focus-ring); }
-/* The card's ⋯ menu opens over it, in the menus' layer. */
-.bite-card .code-menu-pop { z-index: 500; }
 .bite-card-menu { min-width: 220px; }
 
 /* The ⓘ: the bite's type, where the answer came from, how long it took, the description (infoRows). Inside the card

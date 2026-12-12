@@ -59,14 +59,57 @@ export function loudness(samples: Float32Array): number {
   return samples.length ? Math.sqrt(sum / samples.length) : 0;
 }
 
+/** The recording from sample `from` on, as chunks (the chunk it falls in cut there). `ends[i]` is where chunk i ends. */
+export function chunksFrom(chunks: Float32Array[], ends: number[], from: number): Float32Array[] {
+  if (from <= 0) return chunks;
+  const out: Float32Array[] = [];
+  for (let i = 0; i < chunks.length; i++) {
+    if (ends[i] <= from) continue;
+    const start = ends[i] - chunks[i].length;
+    out.push(start >= from ? chunks[i] : chunks[i].subarray(from - start));
+  }
+  return out;
+}
+
+/** Loudest chunk ending after sample `from`. */
+export function peakFrom(levels: number[], ends: number[], from: number): number {
+  let peak = 0;
+  for (let i = ends.length - 1; i >= 0 && ends[i] > from; i--) peak = Math.max(peak, levels[i]);
+  return peak;
+}
+
+/** Below this a chunk is a pause between words. */
+export const QUIET_LEVEL = 0.012;
+/** How far back from a cut a pause is looked for. */
+export const QUIET_SEARCH_SAMPLES = Math.round(0.4 * TARGET_RATE);
+
+/**
+ * Where to start a new dictation segment whose words were last heard up to sample `at`: the latest pause (a quiet
+ * chunk's end) at or before `at`, no more than `within` samples back, so a word cut in half at `at` is heard whole
+ * again; `at` itself when there is no pause that close. (A word heard on both sides is dropped by `dropRepeat`.)
+ */
+export function quietCut(levels: number[], ends: number[], at: number, within = QUIET_SEARCH_SAMPLES, quiet = QUIET_LEVEL): number {
+  for (let i = ends.length - 1; i >= 0; i--) {
+    if (ends[i] > at) continue;
+    if (ends[i] < at - within) break;
+    if (levels[i] < quiet) return ends[i];
+  }
+  return at;
+}
+
 export interface Capture {
   /** Recent loudness values, newest last; read by the waveform on each frame. */
   levels: number[];
-  /** Loudest moment so far, to tell a silent recording from speech. */
-  peak: () => number;
-  seconds: () => number;
-  /** Everything recorded so far. */
-  wav: () => Blob;
+  /** Loudest moment so far (from sample `from` on), to tell a silent recording from speech. */
+  peak: (from?: number) => number;
+  /** Seconds recorded (from sample `from` on). */
+  seconds: (from?: number) => number;
+  /** Samples recorded so far, at TARGET_RATE: where the audio sent now ends. */
+  samples: () => number;
+  /** Everything recorded so far (from sample `from` on). */
+  wav: (from?: number) => Blob;
+  /** Where a new segment should start, for words heard up to sample `at` (`quietCut`). */
+  cutNear: (at: number) => number;
   stop: () => void;
 }
 
@@ -85,6 +128,9 @@ export async function startCapture(): Promise<Capture> {
 
   const chunks: Float32Array[] = [];
   const levels: number[] = [];
+  // Per chunk, for dictation's segments: where it ends (in samples) and how loud it was.
+  const ends: number[] = [];
+  const chunkLevels: number[] = [];
   let samples = 0;
   let peak = 0;
   processor.onaudioprocess = (event) => {
@@ -96,6 +142,8 @@ export async function startCapture(): Promise<Capture> {
     const chunk = downsample(new Float32Array(input), ctx.sampleRate);
     chunks.push(chunk);
     samples += chunk.length;
+    ends.push(samples);
+    chunkLevels.push(level);
   };
   source.connect(processor);
   processor.connect(mute);
@@ -103,9 +151,11 @@ export async function startCapture(): Promise<Capture> {
 
   return {
     levels,
-    peak: () => peak,
-    seconds: () => samples / TARGET_RATE,
-    wav: () => encodeWav(chunks),
+    peak: (from = 0) => (from <= 0 ? peak : peakFrom(chunkLevels, ends, from)),
+    seconds: (from = 0) => Math.max(0, samples - from) / TARGET_RATE,
+    samples: () => samples,
+    wav: (from = 0) => encodeWav(chunksFrom(chunks, ends, from)),
+    cutNear: (at) => quietCut(chunkLevels, ends, at),
     stop: () => {
       processor.onaudioprocess = null;
       source.disconnect();

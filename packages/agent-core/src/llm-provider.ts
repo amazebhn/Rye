@@ -16,6 +16,7 @@ import { copilotApiFor, copilotReasoningEfforts } from "./copilot-models.js";
 import { CLAUDE_SDK_API, CLAUDE_WEB_TOOLS, claudeAgentSdkApi } from "./harness/claude-sdk.js";
 import { ollamaModelSeesImages, ollamaModelThinks } from "./embeddings/models.js";
 import { guardModels } from "./pii/guard.js";
+import { withOllamaResidency } from "./ollama/models.js";
 
 const OLLAMA_CACHE_MS = 60_000;
 let ollamaCache: { baseUrl: string; models: string[]; at: number } | null = null;
@@ -121,8 +122,11 @@ const perRequestKeyAuth = (name: string): ProviderAuth => ({
  * It is wrapped by PII mode's guard (pii/guard.ts): a call made for a chat in PII mode has its
  * text tokenized on the way out and restored on the way back, whoever the caller is. Outside PII
  * mode the wrapper passes every call straight through.
+ *
+ * Below the guard, `withOllamaResidency` (ollama/models.ts) counts Ollama calls in flight, lets the server unload idle
+ * helper models before a chat model's call, and gives helper calls their keep-alive (AGENTS.md, "Ollama helper models").
  */
-export const models = guardModels(createModels());
+export const models = guardModels(withOllamaResidency(createModels()));
 models.setProvider(
   createProvider({
     id: "github-copilot",

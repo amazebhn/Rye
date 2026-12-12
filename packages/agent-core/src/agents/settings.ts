@@ -29,6 +29,14 @@ export const AgentCollaborationSettingsSchema = z.object({
    * named it "prefer"; it was briefly "encourage".)
    */
   preferSubagents: z.boolean().default(true),
+  /**
+   * "Remember recent chats" for Rye itself (docs/design/journal.md): a line per chat Rye answered in, written in the
+   * background, and a glimpse of them on the first message of a chat. On by default (the user, 2026-12-12); agents
+   * have their own switch. **Stored only when turned off**, as `rememberChats: false` in the file (`fileJournal`): an
+   * install with no file, or a file without it, is on. Not stored as `journal`, because for a day the default was
+   * off and every save wrote `journal: false`, which would have kept those installs off.
+   */
+  journal: z.boolean().default(true),
 });
 
 export type AgentCollaborationSettings = z.infer<typeof AgentCollaborationSettingsSchema>;
@@ -39,6 +47,7 @@ export const DEFAULT_AGENT_SETTINGS: AgentCollaborationSettings = {
   chattiness: "low",
   subagents: true,
   preferSubagents: true,
+  journal: true,
 };
 
 /**
@@ -87,10 +96,15 @@ export function readAgentSettings(filePath = SETTINGS_FILE): AgentCollaborationS
     if (!existsSync(filePath)) return { ...DEFAULT_AGENT_SETTINGS };
     const raw = JSON.parse(readFileSync(filePath, "utf8")) as unknown;
     const parsed = AgentCollaborationSettingsSchema.safeParse(raw);
-    return parsed.success ? parsed.data : { ...DEFAULT_AGENT_SETTINGS };
+    return parsed.success ? { ...parsed.data, journal: fileJournal(raw) } : { ...DEFAULT_AGENT_SETTINGS };
   } catch {
     return { ...DEFAULT_AGENT_SETTINGS };
   }
+}
+
+/** Rye's journal switch as stored: on unless the file says `rememberChats: false` (an old `journal` key is ignored). */
+function fileJournal(raw: unknown): boolean {
+  return !(raw && typeof raw === "object" && (raw as { rememberChats?: unknown }).rememberChats === false);
 }
 
 export function writeAgentSettings(
@@ -100,6 +114,8 @@ export function writeAgentSettings(
   const current = readAgentSettings(filePath);
   const next = AgentCollaborationSettingsSchema.parse({ ...current, ...patch });
   mkdirSync(dirname(filePath), { recursive: true });
-  writeFileSync(filePath, JSON.stringify(next, null, 2), "utf8");
+  // The journal's switch is written only when off, under its own key (see `journal` in the schema).
+  const { journal, ...rest } = next;
+  writeFileSync(filePath, JSON.stringify(journal ? rest : { ...rest, rememberChats: false }, null, 2), "utf8");
   return next;
 }

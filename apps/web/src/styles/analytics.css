@@ -191,8 +191,10 @@
 
 /* Three-dot menu */
 
+/* RowMenu: the faint ⋯ on a list's rows and cards, opening the app's menu (CodeMenu, portalled out of the list). */
 .sop-menu-wrap {
   position: relative;
+  display: inline-flex;
   flex-shrink: 0;
 }
 
@@ -204,54 +206,22 @@
   transition: opacity 0.1s, background 0.1s;
 }
 
+/* Shown while its row is hovered, while it has keyboard focus, and while its menu is open (the menu isn't inside the
+   row, so the row stops being hovered once the pointer is on it). */
 .sop-card:hover .sop-menu-btn,
-.sop-table-row:hover .sop-menu-btn {
+.sop-table-row:hover .sop-menu-btn,
+.sop-menu-btn:focus-visible,
+.sop-menu-btn.active {
   opacity: 1;
 }
 
-.sop-menu-btn:hover {
+.sop-menu-btn:hover,
+.sop-menu-btn.active {
   background: var(--color-surface-alt);
   color: var(--color-fg-muted);
 }
 
-.sop-menu-dropdown {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 3px);
-  z-index: 200;
-  background: var(--color-surface-alt);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  padding: 3px;
-  min-width: 130px;
-  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.10);
-}
-
-.sop-menu-item {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 6px 9px;
-  background: none;
-  border: none;
-  border-radius: var(--radius-xs);
-  cursor: pointer;
-  font-size: 12px;
-  font-family: inherit;
-  color: var(--color-fg-muted);
-  text-align: left;
-  transition: background 0.1s, color 0.1s;
-}
-
-.sop-menu-item:hover {
-  background: var(--color-surface);
-  color: var(--color-fg);
-}
-
-.sop-menu-item--danger:hover {
-  color: var(--color-danger);
-}
+.row-menu.code-menu-pop { width: 190px; }
 
 /* Inline rename input */
 

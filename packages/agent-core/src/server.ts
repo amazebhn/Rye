@@ -51,6 +51,8 @@ import { ResultExportError, saveResultAsArtifact } from "./tools/artifacts.js";
 import { markdownToDocx } from "./artifacts/docx.js";
 import { getLinkPreview, LinkPreviewError } from "./link-preview/preview.js";
 import { isSessionRunning, markSessionDeleted, markSessionRunning } from "./session/lifecycle.js";
+import { RYE_OWNER, enableJournal } from "./journal/service.js";
+import { readUserProfile, userTimeZone } from "./profile/store.js";
 import {
   cancelMcpOAuth,
   completeMcpOAuth,
@@ -88,6 +90,7 @@ import { toolGroupReport } from "./tools/availability.js";
 import { discoverRepos } from "./tools/code-search.js";
 import { enableKnowledgeMap, knowledgeMap } from "./relations/attach.js";
 import { beginRunPii, enablePii, piiService, withPiiForSession } from "./pii/service.js";
+import { enableOllamaResidency, residencyStatus } from "./ollama/residency.js";
 import { piiRoutes } from "./pii/routes.js";
 import { PiiMigration } from "./pii/migrate.js";
 import { investigationLog } from "./history/log.js";
@@ -95,7 +98,7 @@ import { existsSync as fileExists } from "node:fs";
 import { join as joinPath } from "node:path";
 import { setModelTransportForTests } from "./pii/guard.js";
 import { FAKE_PII_MODEL_ENV, echoModel } from "./pii/fake-model.js";
-import { defaultToolPolicy, toolPolicyOf } from "@rye/shared";
+import { defaultToolPolicy, formatTaskRef, toolPolicyOf } from "@rye/shared";
 import { goalStore } from "./agent/goal.js";
 import { autoTierProvider, DATA_DIR, getSettings, settingsForEnv, settings, CONFIG_FILE, getEffectiveSettings, getActiveEnv, getGlobalActiveEnv, setActiveEnv, setRuntimeModel, MODEL_TIERS, MODEL_SETTINGS_FILE, ModelOverridesSchema, readModelOverrides, writeModelOverrides } from "./config.js";
 import type { LlmProvider, ModelOverrides } from "./config.js";
@@ -154,6 +157,24 @@ setAgentStore(agentStore);
 // Shared chat history store instance
 const chatStore = new ChatStore();
 setChatStore(chatStore);
+
+// The journal (journal/service.ts, docs/design/journal.md): a line per chat for Rye and agents whose "Remember recent
+// chats" is on (the default: only turning it off is stored), and a glimpse of them on a chat's first message. With
+// every switch turned off it makes no file and no call. Only the server builds and starts it; tests inject their own.
+const journal = enableJournal({
+  dataDir: DATA_DIR,
+  chats: chatStore,
+  owners: () => {
+    const on = new Set<string>();
+    if (readAgentSettings().journal) on.add(RYE_OWNER);
+    // A low-context agent never gets the glimpse (agent/loop.ts), so its journal would only cost model calls.
+    for (const a of agentStore.list()) if (a.journal !== false && !a.skip_base_prompt) on.add(a.id);
+    return on;
+  },
+  agentName: (id) => agentStore.get(id)?.name,
+  timeZone: () => userTimeZone(readUserProfile()),
+  isRunning: isSessionRunning,
+});
 
 // The knowledge map (relations.db): tables, keys and joins learned from the SQL tools. Only the server turns it
 // on, so tests and scripts calling the SQL tools never write to the data directory.
@@ -853,6 +874,8 @@ app.delete("/chat/history/:id", (c) => {
   if (sessionId) clearSession(sessionId);
   // PII mode: a deleted chat's switch, tokens and values go with it.
   if (sessionId) piiService()?.forget(sessionId);
+  // The journal's line for it goes too (its tokens would mean nothing once the vault rows are gone).
+  journal.forget(id);
   const removed = chatStore.remove(id);
   return c.json({ status: removed ? "deleted" : "not_found", id, deleted_results: deletedResults });
 });
@@ -1133,7 +1156,24 @@ app.route("/knowledge/", knowledgeRoutes(knowledgeStore));
 // Every /code/ route answers 404 until [code] lists a repo (code/routes.ts).
 app.route("/code/", codeRoutes({ runner: () => codeService.runner(), enabled: () => codeService.enabled() }));
 app.route("/agents/", agentRoutes(agentStore));
-app.route("/speech/", speechRoutes());
+// Dictation's vocabulary prompt (speech/vocabulary.ts): spellings the local transcriber is given with each recording.
+// Names only, read at most every 10 s; it never leaves this machine.
+app.route(
+  "/speech/",
+  speechRoutes({
+    vocabulary: () => ({
+      glossary: memoryStore.all().filter((m) => m.kind === "acronym" || m.kind === "term").slice(0, 80),
+      agents: agentStore.list().map((a) => a.name),
+      connections: listConnections(getSettings()).connections.map((conn) => conn.name),
+      tasks: tasksService
+        .list({ status: "open" })
+        .tasks.slice()
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .slice(0, 5)
+        .map((t) => formatTaskRef(t)),
+    }),
+  }),
+);
 // The user's name, for greetings and the system prompt.
 app.route("/profile/", profileRoutes());
 // PII mode: its settings (Settings → Privacy) and each chat's switch (the chat's ⋯ menu). Names only: connections
@@ -2045,6 +2085,12 @@ async function modelSettingsPayload() {
       tool_threshold: cfg.decision.tool_threshold,
     },
     retrieval: await retrievalPayload(cfg, overrides),
+    // Ollama helper models: their keep-alive and memory pressure (ollama/residency.ts), shown on Settings → Models
+    // when Ollama is in use. Nothing is read from the system outside the server process that manages it.
+    ollama_memory: {
+      ...(await residencyStatus(cfg)),
+      in_use: cfg.llm_provider.includes("ollama") || cfg.decision.provider === "ollama" || cfg.rerank.provider === "ollama",
+    },
     // Installed Ollama models that fit what isn't set up yet (the decision model, the embedding model, the reranker),
     // offered on the Models and Search pages with one click; never applied by themselves.
     suggestions: suggestLocalModels({
@@ -2116,11 +2162,17 @@ if (import.meta.main) {
   const { host, port } = settings;
   // Fire and forget: MCP tools appear as soon as each server handshakes.
   void initMcp();
+  // Ollama helper models (ollama/residency.ts): unloaded when memory is tight or a chat model needs the room, and the
+  // decision model's warm-up waits for memory to ease. Only here, so tests never read memory or unload a model.
+  enableOllamaResidency({ warm: warmOllamaDecisionModel });
   warmOllamaDecisionModel(getSettings());
   // Closes code-session turns a restart cut off; does nothing for a Rye that never used code sessions.
   codeService.start();
   // Reminders: picks up tasks.db if there is one; does nothing for a Rye that never made a task.
   tasksService.start();
+  // The journal's sweep: with every "Remember recent chats" turned off it reads the settings and does nothing else.
+  // On (the default), an existing install's first sweeps backfill each owner's latest 50 chats, gently (service.ts).
+  journal.start();
   console.log(`Rye agent listening on http://${host}:${port}`);
   Bun.serve({
     fetch: app.fetch,

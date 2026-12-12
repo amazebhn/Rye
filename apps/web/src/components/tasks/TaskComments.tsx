@@ -120,15 +120,15 @@ function Comment({ task, comment, onChanged, now, timeZone }: { task: Task; comm
           {comment.editedAt !== null && <span className="task-comment-edited">edited</span>}
           {!editing && (
             <span className="task-comment-menu">
-              <CodeMenu label="Comment actions" title="More" align="right" triggerClassName="board-card-more" trigger={<MoreHorizontal size={15} aria-hidden="true" />}>
+              <CodeMenu label="Comment actions" title="More" align="right" gap={4} menuClassName="task-comment-pop" triggerClassName="board-card-more" trigger={<MoreHorizontal size={15} aria-hidden="true" />}>
                 {(close) => (
                   <>
                     {mine && (
-                      <button type="button" className="sidebar-dropdown-item" onClick={() => { close(); setConfirming(false); setEditing(true); }}>
+                      <button type="button" role="menuitem" className="sidebar-dropdown-item" onClick={() => { close(); setConfirming(false); setEditing(true); }}>
                         Edit
                       </button>
                     )}
-                    <button type="button" className="sidebar-dropdown-item" onClick={() => { close(); setConfirming(true); }}>
+                    <button type="button" role="menuitem" className="sidebar-dropdown-item" onClick={() => { close(); setConfirming(true); }}>
                       Delete…
                     </button>
                   </>

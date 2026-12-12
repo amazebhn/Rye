@@ -7,6 +7,7 @@
 
 import { getSettings } from "../config.js";
 import { copilotFetch } from "../copilot-models.js";
+import { keepAliveFor, trackOllamaCall } from "../ollama/residency.js";
 import { piiActive } from "../pii/service.js";
 
 export type EmbeddingProvider = "ollama" | "copilot" | "none";
@@ -107,15 +108,19 @@ async function embedViaOllama(texts: string[], kind: "document" | "query" = "doc
   }
   // A large model takes a while over a batch (and longer still to load), so the allowance grows with the batch.
   const timeout = Math.min(EMBED_TIMEOUT_MS + texts.length * 3000, 180_000);
+  // The helper keep-alive ([ollama] helper_keep_alive), unless the embedding model is also a chat model.
+  const keepAlive = keepAliveFor(cfg, model);
 
   // Prefer the modern /api/embed batch endpoint; fall back to legacy /api/embeddings.
   try {
-    const res = await fetch(`${baseUrl}/api/embed`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model, input: texts }),
-      signal: AbortSignal.timeout(timeout),
-    });
+    const res = await trackOllamaCall(model, "embedding", () =>
+      fetch(`${baseUrl}/api/embed`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model, input: texts, ...keepAlive }),
+        signal: AbortSignal.timeout(timeout),
+      }),
+    );
     if (res.ok) {
       const data = (await res.json()) as { embeddings?: number[][] };
       if (Array.isArray(data.embeddings) && data.embeddings.length === texts.length) {
@@ -130,12 +135,14 @@ async function embedViaOllama(texts: string[], kind: "document" | "query" = "doc
   try {
     const vectors: number[][] = [];
     for (const prompt of texts) {
-      const res = await fetch(`${baseUrl}/api/embeddings`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model, prompt }),
-        signal: AbortSignal.timeout(EMBED_TIMEOUT_MS),
-      });
+      const res = await trackOllamaCall(model, "embedding", () =>
+        fetch(`${baseUrl}/api/embeddings`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model, prompt, ...keepAlive }),
+          signal: AbortSignal.timeout(EMBED_TIMEOUT_MS),
+        }),
+      );
       if (!res.ok) return null;
       const data = (await res.json()) as { embedding?: number[] };
       if (!Array.isArray(data.embedding) || data.embedding.length === 0) return null;

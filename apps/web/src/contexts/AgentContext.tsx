@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useCallback, useMemo, useEffect } from "react";
+import React, { createContext, useContext, useState, useCallback, useMemo, useEffect, useRef } from "react";
 import type { AgentAvatar, AgentRecord } from "../utils/types";
 import { useSyncRefresh } from "../utils/sync";
 
@@ -12,6 +12,8 @@ export interface AgentInput {
   env?: string | null;
   tool_groups?: string[];
   skip_base_prompt?: boolean;
+  /** "Remember recent chats" (the journal). */
+  journal?: boolean;
 }
 
 export type AgentChattiness = "off" | "low" | "medium" | "high";
@@ -24,6 +26,8 @@ export interface AgentCollaborationSettings {
   subagents: boolean;
   /** One line in the system prompt telling the agent to prefer subagents for work with independent parts. */
   preferSubagents: boolean;
+  /** "Remember recent chats" for Rye: a line per chat it answered in, and a glimpse of them when a chat starts. */
+  journal: boolean;
 }
 
 const DEFAULT_SETTINGS: AgentCollaborationSettings = {
@@ -32,6 +36,7 @@ const DEFAULT_SETTINGS: AgentCollaborationSettings = {
   chattiness: "low",
   subagents: true,
   preferSubagents: true,
+  journal: true,
 };
 
 interface AgentNavHandlers {
@@ -108,19 +113,30 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const loadAgents = useCallback(async (silent: boolean) => {
-    if (!silent) setAgentsLoading(true);
+  // A failed load never empties the list: the server may be restarting (`bun --watch` reloads it on every save), and
+  // an empty list read as "all my agents are gone". The list on screen stays and the load is tried again a few times.
+  const retryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const loadAgents = useCallback(async (silent: boolean, attempt = 0): Promise<void> => {
+    if (!silent && attempt === 0) setAgentsLoading(true);
+    let failed = false;
     try {
       const res = await fetch("/agents/");
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = (await res.json()) as AgentRecord[];
-      setAgents(Array.isArray(data) ? data : []);
+      const data = (await res.json()) as unknown;
+      if (!Array.isArray(data)) throw new Error("Not a list");
+      setAgents(data as AgentRecord[]);
     } catch {
-      if (!silent) setAgents([]);
+      failed = true;
+      if (attempt < 5) {
+        if (retryRef.current) clearTimeout(retryRef.current);
+        retryRef.current = setTimeout(() => void loadAgents(true, attempt + 1), 1000 * 2 ** attempt);
+      }
     } finally {
-      if (!silent) setAgentsLoading(false);
+      // Loading ends with the first answer, or once the retries are spent (a retry that succeeds ends it too).
+      if (!failed || attempt >= 5) setAgentsLoading(false);
     }
   }, []);
+  useEffect(() => () => { if (retryRef.current) clearTimeout(retryRef.current); }, []);
 
   const refreshAgents = useCallback(async () => {
     await Promise.all([loadAgents(false), loadSettings()]);

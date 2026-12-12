@@ -25,8 +25,6 @@ const APPROVAL_OPTIONS = new Set([
   "Allow once",
   "Allow this tool for this session",
   "Allow read-only tools from this server for this session",
-  "Allow with real values (this chat)",
-  "Allow with tokens",
   "Deny",
   "Add MCP server",
   "Cancel",

@@ -35,6 +35,11 @@ export interface AgentDefinition {
   tool_groups: string[];
   /** Leave Rye's base system prompt out of this agent's turns; its instructions and tool definitions still apply. */
   skip_base_prompt: boolean;
+  /**
+   * "Remember recent chats": the agent keeps a journal of the chats it answered in (docs/design/journal.md). On by
+   * default (only turning it off is stored); never for an agent with `skip_base_prompt`, which gets no glimpse.
+   */
+  journal?: boolean;
   chat_id: string | null;
   created_at: string;
   updated_at: string;
@@ -50,6 +55,7 @@ export interface CreateAgentInput {
   env?: string | null;
   tool_groups?: string[];
   skip_base_prompt?: boolean;
+  journal?: boolean;
 }
 
 export interface UpdateAgentInput {
@@ -62,6 +68,7 @@ export interface UpdateAgentInput {
   env?: string | null;
   tool_groups?: string[];
   skip_base_prompt?: boolean;
+  journal?: boolean;
   chat_id?: string | null;
 }
 
@@ -122,6 +129,11 @@ export class AgentStore {
     if (!columns.some((c) => c.name === "skip_base_prompt")) {
       this.db.exec("ALTER TABLE agents ADD COLUMN skip_base_prompt INTEGER NOT NULL DEFAULT 0");
     }
+    // "Remember recent chats" is on by default, so only turning it off is stored (1 = off). A `journal` column some
+    // development databases have, from the day it was off by default, is left alone and never read.
+    if (!columns.some((c) => c.name === "journal_off")) {
+      this.db.exec("ALTER TABLE agents ADD COLUMN journal_off INTEGER NOT NULL DEFAULT 0");
+    }
   }
 
   list(): AgentDefinition[] {
@@ -171,9 +183,9 @@ export class AgentStore {
     const toolGroups = (input.tool_groups ?? []).map((g) => g.trim()).filter(Boolean);
 
     this.db.run(
-      `INSERT INTO agents (id, slug, name, description, instructions, avatar_kind, avatar_value, model, env, tool_groups, skip_base_prompt)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, slug, name, description, instructions, avatar.kind, avatar.value, model, env, JSON.stringify(toolGroups), input.skip_base_prompt ? 1 : 0],
+      `INSERT INTO agents (id, slug, name, description, instructions, avatar_kind, avatar_value, model, env, tool_groups, skip_base_prompt, journal_off)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, slug, name, description, instructions, avatar.kind, avatar.value, model, env, JSON.stringify(toolGroups), input.skip_base_prompt ? 1 : 0, input.journal === false ? 1 : 0],
     );
     return this.get(id)!;
   }
@@ -195,14 +207,15 @@ export class AgentStore {
         : existing.tool_groups;
     const skipBasePrompt = input.skip_base_prompt ?? existing.skip_base_prompt;
     const chatId = input.chat_id !== undefined ? input.chat_id : existing.chat_id;
+    const journal = input.journal ?? existing.journal !== false;
 
     this.db.run(
       `UPDATE agents
        SET slug = ?, name = ?, description = ?, instructions = ?,
            avatar_kind = ?, avatar_value = ?, model = ?, env = ?,
-           tool_groups = ?, skip_base_prompt = ?, chat_id = ?, updated_at = datetime('now')
+           tool_groups = ?, skip_base_prompt = ?, journal_off = ?, chat_id = ?, updated_at = datetime('now')
        WHERE id = ?`,
-      [slug, name, description, instructions, avatar.kind, avatar.value, model, env, JSON.stringify(toolGroups), skipBasePrompt ? 1 : 0, chatId, id],
+      [slug, name, description, instructions, avatar.kind, avatar.value, model, env, JSON.stringify(toolGroups), skipBasePrompt ? 1 : 0, journal ? 0 : 1, chatId, id],
     );
     return this.get(id);
   }
@@ -252,6 +265,7 @@ export class AgentStore {
       // The SQL group was called "mysql" when MySQL was the only engine; agents saved then mean the same group.
       tool_groups: [...new Set((JSON.parse((row.tool_groups as string) || "[]") as string[]).map((g) => (g === "mysql" ? "sql" : g)))],
       skip_base_prompt: Boolean(row.skip_base_prompt),
+      journal: !row.journal_off,
       chat_id: (row.chat_id as string | null) ?? null,
       created_at: row.created_at as string,
       updated_at: row.updated_at as string,

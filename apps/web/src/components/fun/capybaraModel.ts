@@ -363,6 +363,9 @@ export const capybara: Animal = {
   build,
   treat: SPROUT,
   mouth: 0.76,
+  // Its head is ahead of its middle; sitting up tips its body back past it (measured 2026-12-11: 2.6, -1.5 and 3.0
+  // CSS px at 71 px a unit).
+  centre: { stand: 0.037, sit: -0.021, loaf: 0.042 },
   napChance: 0.22,
   stride: (2 * REACH) / DUTY,
   cadence: 1.1,

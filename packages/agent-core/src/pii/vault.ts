@@ -141,6 +141,8 @@ export class PiiVaultDb {
         updated_at INTEGER NOT NULL,
         PRIMARY KEY (connection, database, tbl, col)
       );
+      -- Unused: real values for an MCP server per chat, from an approval choice that was removed (2026-12-11).
+      -- Kept so the schema stays additive; a deleted chat's rows still go with it (forget).
       CREATE TABLE IF NOT EXISTS pii_grants (
         session_id TEXT NOT NULL,
         server TEXT NOT NULL,
@@ -207,17 +209,6 @@ export class PiiVaultDb {
       this.db.query("DELETE FROM pii_grants WHERE session_id = ?").run(sessionId);
       this.db.query("DELETE FROM pii_sessions WHERE session_id = ?").run(sessionId);
     })();
-  }
-
-  // --- real values for an MCP server, granted by the user for one chat ---
-
-  grants(sessionId: string): string[] {
-    return (this.db.query("SELECT server FROM pii_grants WHERE session_id = ? ORDER BY server").all(sessionId) as Array<{ server: string }>).map((r) => r.server);
-  }
-
-  grant(sessionId: string, server: string): void {
-    this.ensureSession(sessionId);
-    this.db.query("INSERT OR IGNORE INTO pii_grants (session_id, server, granted_at) VALUES (?, ?, ?)").run(sessionId, server, Date.now());
   }
 
   /** One of a chat's entries by its number, its value decrypted; null when the chat or the number is gone. */
