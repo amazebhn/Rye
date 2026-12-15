@@ -17,6 +17,8 @@ interface TableFrameProps {
   initialFullscreen?: boolean;
   fullscreenOnly?: boolean;
   onFullscreenClose?: () => void;
+  /** One more action after Download, beside the table only (a reply's "Pin to board"). */
+  extraAction?: React.ReactNode;
 }
 
 export default function TableFrame({
@@ -30,6 +32,7 @@ export default function TableFrame({
   initialFullscreen = false,
   fullscreenOnly = false,
   onFullscreenClose,
+  extraAction,
 }: TableFrameProps) {
   const [fullscreen, setFullscreen] = useState(initialFullscreen);
   const [copied, setCopied] = useState(false);
@@ -87,6 +90,7 @@ export default function TableFrame({
           <Download size={15} />
         </button>
       )}
+      {!inFullscreen && extraAction}
     </div>
   );
 

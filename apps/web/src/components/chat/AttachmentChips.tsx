@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from "react";
-import { BookOpen, FileText, Files, Kanban, LoaderCircle, ScanText, TextQuote, TriangleAlert, Wrench, X } from "lucide-react";
+import { BookOpen, FileText, Files, Kanban, LoaderCircle, ScanText, StickyNote, TextQuote, TriangleAlert, Wrench, X } from "lucide-react";
 import { useKeepInView } from "../../utils/keepInView";
 import {
   FAN_CARD,
@@ -353,6 +353,16 @@ function refView(ref: ContextRef, onRemoveRef?: (key: string) => void): RefView 
     };
   }
   if (ref.type === "sop") return { ...base, icon: <BookOpen size={14} />, label: ref.title, ariaLabel: `SOP: ${ref.title}`, title: `SOP to follow: ${ref.title}` };
+  if (ref.type === "board_card") {
+    // A card selected on the board: "c7 EU churn doubled".
+    return {
+      ...base,
+      icon: <StickyNote size={14} />,
+      label: <><span className="attachment-task-number">c{ref.card}</span> {ref.title}</>,
+      ariaLabel: `Board card c${ref.card} ${ref.title}`,
+      title: `Card c${ref.card}: ${ref.title}`,
+    };
+  }
   if (ref.type === "bite") {
     // A value asked about from a bite's card: the value in the code face, then what it is.
     return { ...base, icon: <ScanText size={14} />, label: ref.value, detail: ref.name, code: true, ariaLabel: `${ref.name}: ${ref.value}`, title: `Asking about ${ref.value} (${ref.name})` };

@@ -10,7 +10,7 @@ export type RefKind = "sop" | "tool" | "task";
 
 export interface RefOption {
   /** An SOP, a tool or a task (quotes come from text selections, not from these lists). */
-  ref: Exclude<ContextRef, { type: "quote" }>;
+  ref: Exclude<ContextRef, { type: "quote" } | { type: "board_card" }>;
   label: string;
   /** A tool's code name (searchable, not shown), or a task's number, shown faint before its title. */
   sub?: string;

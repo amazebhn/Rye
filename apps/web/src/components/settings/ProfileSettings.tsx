@@ -1,6 +1,24 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { saveProfile, useUserProfile, type TimeFormat, type Tone, type UserProfile } from "../../utils/profile";
 import { systemTimeZone, timeZones } from "../../utils/clock";
+import SelectMenu, { type SelectOption } from "../shared/SelectMenu";
+
+/**
+ * The time zone menu's rows: Automatic, then each zone under its region ("London" under "Europe"), shown on the
+ * trigger in full ("Europe/London") and found by either.
+ */
+function timeZoneOptions(zones: string[], here: string): SelectOption[] {
+  const spaced = (z: string) => z.replace(/_/g, " ");
+  return [
+    { value: "", label: `Automatic (${spaced(here)})` },
+    ...zones.map((z) => {
+      const slash = z.indexOf("/");
+      return slash < 0
+        ? { value: z, label: spaced(z), group: "Other" }
+        : { value: z, label: spaced(z.slice(slash + 1)), triggerLabel: spaced(z), group: z.slice(0, slash), keywords: z };
+    }),
+  ];
+}
 
 type SaveStatus = "idle" | "saving" | "saved";
 
@@ -72,6 +90,7 @@ export default function ProfileSettings({ onStatus }: { onStatus: (status: SaveS
   const tone = TONES.find((t) => t.key === profile.tone) ?? TONES[0];
   // A zone saved on another computer that this browser doesn't list still shows, as itself.
   const zoneList = profile.timeZone && !zones.includes(profile.timeZone) ? [profile.timeZone, ...zones] : zones;
+  const zoneOptions = useMemo(() => timeZoneOptions(zoneList, here), [zoneList, here]);
 
   return (
     <>
@@ -109,23 +128,21 @@ export default function ProfileSettings({ onStatus }: { onStatus: (status: SaveS
         </div>
         <div className="settings-task-list">
           <div className="settings-task">
-            <label className="settings-task-text" htmlFor="settings-time-zone">
-              <span className="settings-task-name">Time zone</span>
+            <div className="settings-task-text">
+              <span className="settings-task-name" id="settings-time-zone-label">Time zone</span>
               <span className="settings-task-desc">Automatic uses this computer's: {here.replace(/_/g, " ")}.</span>
-            </label>
+            </div>
             <div className="settings-decision-control">
-              <select
+              <SelectMenu
                 id="settings-time-zone"
-                className="settings-select"
                 value={profile.timeZone}
                 disabled={disabled}
-                onChange={(e) => void save({ timeZone: e.target.value })}
-              >
-                <option value="">Automatic ({here.replace(/_/g, " ")})</option>
-                {zoneList.map((z) => (
-                  <option key={z} value={z}>{z.replace(/_/g, " ")}</option>
-                ))}
-              </select>
+                onChange={(v) => void save({ timeZone: v })}
+                label="Time zone"
+                labelledBy="settings-time-zone-label"
+                findPlaceholder="Find a time zone"
+                options={zoneOptions}
+              />
             </div>
           </div>
           <div className="settings-task">
@@ -161,22 +178,21 @@ export default function ProfileSettings({ onStatus }: { onStatus: (status: SaveS
         </div>
         <div className="settings-task-list">
           <div className="settings-task">
-            <label className="settings-task-text" htmlFor="settings-tone">
-              <span className="settings-task-name">Tone</span>
+            <div className="settings-task-text">
+              <span className="settings-task-name" id="settings-tone-label">Tone</span>
               <span className="settings-task-desc">{tone.desc}</span>
-            </label>
+            </div>
             <div className="settings-decision-control">
-              <select
+              <SelectMenu<Tone>
                 id="settings-tone"
-                className="settings-select"
                 value={profile.tone}
                 disabled={disabled}
-                onChange={(e) => void save({ tone: e.target.value as Tone })}
-              >
-                {TONES.map((t) => (
-                  <option key={t.key} value={t.key}>{t.name}</option>
-                ))}
-              </select>
+                onChange={(v) => void save({ tone: v })}
+                label="Tone"
+                labelledBy="settings-tone-label"
+                menuClassName="settings-tone-menu"
+                options={TONES.map((t) => ({ value: t.key, label: t.name, description: t.desc }))}
+              />
             </div>
           </div>
           <div className="settings-task settings-task--stacked">

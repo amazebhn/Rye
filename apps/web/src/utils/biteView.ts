@@ -322,12 +322,17 @@ export function lookupTable(bite: Pick<BiteView, "lookups" | "columns">, index: 
  * table) and how long it took, how many rows matched, and the description. Moved out of the card's head and foot
  * (the user: "if anything just a little i icon or smth can show the table, time taken, and bite type").
  */
-export function infoRows(bite: Pick<BiteView, "name" | "description" | "recognizer" | "lookups" | "columns">, state: CardState): Array<{ label: string; value: string }> {
+export function infoRows(
+  bite: Pick<BiteView, "name" | "description" | "recognizer" | "lookups" | "columns">,
+  state: CardState,
+  checked?: { at: number; now: number; refreshing?: boolean },
+): Array<{ label: string; value: string }> {
   const rows: Array<{ label: string; value: string }> = [{ label: "Type", value: `${bite.name} · ${kindLine(bite)}` }];
   const result = state.kind === "found" || state.kind === "empty" ? state.result : null;
   if (result) {
     rows.push({ label: "From", value: [result.connection, result.database, lookupTable(bite, result.lookup)].filter(Boolean).join(" · ") });
     rows.push({ label: "Took", value: `${result.ms.toLocaleString()} ms` });
+    if (checked) rows.push({ label: "Checked", value: `${checkedAgo(checked.at, checked.now)}${checked.refreshing ? " (checking again…)" : ""}` });
     if (result.rows.length > 1 || result.more) rows.push({ label: "Matches", value: result.more ? `More than ${result.rows.length}; the first ${result.rows.length} shown` : String(result.rows.length) });
   } else if (bite.lookups.length > 0 && state.kind !== "ip") {
     const first = bite.lookups[0];
@@ -339,6 +344,119 @@ export function infoRows(bite: Pick<BiteView, "name" | "description" | "recogniz
   }
   if (bite.description) rows.push({ label: "About", value: bite.description });
   return rows;
+}
+
+/** How long ago an answer was looked up, for the ⓘ's "Checked" row. */
+export function checkedAgo(at: number, now: number): string {
+  const s = Math.max(0, Math.round((now - at) / 1000));
+  if (s < 45) return "just now";
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  return `${h} h ago`;
+}
+
+// ── The tab's lookup cache ───────────────────────────────────────────────────
+
+/*
+ * Hovering a value shows its answer from the tab's cache whenever it has one (utils/bitesApi.ts). An answer is
+ * "fresh" for 5 minutes: shown and nothing asked. After that it is "stale" until 30 minutes: shown at once, and asked
+ * again in the background (stale-while-revalidate). Older than that it is a "miss": not shown, asked again.
+ *
+ * Why 5 minutes: a reply is read over minutes, and a value is hovered again and again while reading it; the record
+ * behind an identifier (a customer, an order) changes on the scale of hours, the card says when it was checked (the
+ * ⓘ), and "Look up again" always asks afresh. A minute (the server's own cache) would ask again on nearly every
+ * re-read; much longer would keep a stale answer looking current. 30 minutes bounds how old an answer is ever shown
+ * without saying so.
+ *
+ * A failure that may pass (timeout, a failed query) is kept 30 seconds and never shown stale: hovering again right
+ * away doesn't hammer a slow database, and a minute later it is tried again. "Busy" (the server's own limit) is never
+ * kept. An answer that won't change by asking again (no connection here, refused, unknown) is kept like a result.
+ */
+export const LOOKUP_FRESH_MS = 5 * 60_000;
+export const LOOKUP_KEEP_MS = 30 * 60_000;
+export const LOOKUP_ERROR_MS = 30_000;
+/** Answers kept in a tab; the oldest written is dropped past it. */
+export const LOOKUP_CACHE_MAX = 300;
+
+export type LookupAnswer = { result: BiteLookupResult } | { error: BiteLookupError };
+
+export interface LookupEntry {
+  /** When the answer arrived. */
+  at: number;
+  /** When its request was made: a later request's answer replaces an earlier one's, never the other way round. */
+  requestedAt: number;
+  answer: LookupAnswer;
+}
+
+/**
+ * The cache's key: the environment, the definitions version (an edited bite never shows an older definition's
+ * answer, so nothing needs clearing when definitions change), the bite, which lookup ("*": the card's, the first
+ * that finds a row; a number: that lookup alone, the expanded view's) and the value.
+ */
+export function lookupCacheKey(k: { env: string | null; version: number; bite: number; lookup?: number; value: string }): string {
+  return [k.env ?? "", k.version, k.bite, k.lookup ?? "*", k.value].join("\u0000");
+}
+
+/** Errors that asking again won't change. */
+export function isLastingError(code: BiteLookupError["code"]): boolean {
+  return code === "no_connection" || code === "refused" || code === "unknown" || code === "no_lookup";
+}
+
+/** Whether an answer is kept at all: "busy" is the server's limit, not an answer. */
+export function keepsAnswer(answer: LookupAnswer): boolean {
+  return !("error" in answer) || answer.error.code !== "busy";
+}
+
+export type Freshness = "miss" | "fresh" | "stale";
+
+/** How a cached answer stands now (see above). */
+export function lookupFreshness(entry: Pick<LookupEntry, "at" | "answer"> | undefined, now: number): Freshness {
+  if (!entry) return "miss";
+  const age = now - entry.at;
+  if ("error" in entry.answer && !isLastingError(entry.answer.error.code)) return age < LOOKUP_ERROR_MS ? "fresh" : "miss";
+  if (age < LOOKUP_FRESH_MS) return "fresh";
+  return age < LOOKUP_KEEP_MS ? "stale" : "miss";
+}
+
+/** What a card does with what the cache holds: show it, and whether to ask (a request already going counts). */
+export function lookupPlan(freshness: Freshness, pending: boolean): { show: boolean; ask: boolean } {
+  return { show: freshness !== "miss", ask: freshness !== "fresh" && !pending };
+}
+
+/** Whether an answer from a request made at `requestedAt` may replace what is cached (a forced, later one wins). */
+export function replacesEntry(existing: Pick<LookupEntry, "requestedAt"> | undefined, requestedAt: number): boolean {
+  return !existing || existing.requestedAt <= requestedAt;
+}
+
+/**
+ * Which waiting request to drop when the queue is full: the oldest no open card or view is waiting for (it would
+ * only have filled the cache), else the oldest.
+ */
+export function waitingToDrop(waiting: Array<{ watched: boolean }>): number {
+  const i = waiting.findIndex((w) => !w.watched);
+  return i === -1 ? 0 : i;
+}
+
+// ── The expanded view ────────────────────────────────────────────────────────
+
+/**
+ * Every field of an answer for the expanded view: the lookup's configured fields first, in their order and with
+ * their labels, then every other column the answer has, by its name.
+ */
+export function allFields(bite: Pick<BiteView, "lookups">, result: Pick<BiteLookupResult, "lookup" | "columns">): CardField[] {
+  const configured = (bite.lookups[result.lookup]?.fields ?? []).filter((f) => result.columns.includes(f.column));
+  const named = new Set(configured.map((f) => f.column));
+  const rest = result.columns.filter((c) => !named.has(c)).map((c) => ({ column: c, label: c }));
+  return layoutFields([...configured, ...rest]).fields;
+}
+
+/**
+ * The card's answer ("*": the first lookup that found a row) stands in for that one lookup's own answer in the
+ * expanded view, so opening it doesn't ask again for what the card already shows.
+ */
+export function answerForLookup(any: LookupAnswer | undefined, index: number): LookupAnswer | undefined {
+  return any && "result" in any && any.result.lookup === index && any.result.rows.length > 0 ? any : undefined;
 }
 
 /** The card's words for a lookup that found nothing, or failed. */

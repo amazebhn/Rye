@@ -4,7 +4,7 @@ import { ArrowLeft, CornerDownLeft, Search } from "lucide-react";
 import type { AgentRecord, ChatRecord } from "../../utils/types";
 import { useIsMobile } from "../../utils/viewport";
 import { queryTerms, useAgentSection, useChatSection, useNewChatSection, useNotesSection, type OptionProps, type SearchSection } from "./searchSections";
-import { useTasksSection } from "./searchSections";
+import { useBoardsSection, useTasksSection } from "./searchSections";
 import { composeDraft, composeKeyAction, readStoredTab, rememberedTab, searchTabs, storeTab, tabForKey, tabKeyAction, type SearchTabId } from "./searchTabs";
 
 interface Props {
@@ -96,6 +96,8 @@ export default function ChatSearchModal({ chats, chatsLoading = false, agentName
   const agentSection = useAgentSection({ query: q, terms, full: tab === "agents", onOpenAgent });
   // Tasks match in the browser too, so they sit with the agents, above what has to be fetched.
   const tasksSection = useTasksSection({ query: q, terms, full: tab === "tasks" });
+  // Boards too (their titles; a board's cards are read on its page).
+  const boardsSection = useBoardsSection({ query: q, terms, full: tab === "boards" });
   // Before a query: "Needs attention" (chats waiting on you), then "Recent".
   const chatSections = useChatSection({ query: q, terms, full: tab === "chats", chats, agentName, onOpen, runningChatIds });
   // After the chats, so notes arriving a moment later don't push the chat results down.
@@ -118,6 +120,7 @@ export default function ChatSearchModal({ chats, chatsLoading = false, agentName
     ...(onNewChat && !q ? [newChat] : []),
     agentSection,
     tasksSection,
+    boardsSection,
     ...chatSections,
     notesSection,
     ...(onNewChat && q ? [newChat] : []),
@@ -316,9 +319,10 @@ export default function ChatSearchModal({ chats, chatsLoading = false, agentName
     chats: chatsLoading ? "Loading chats…" : "No conversations yet.",
     notes: "Type to search your notes.",
     tasks: "No open tasks.",
+    boards: "No boards yet.",
     agents: "No agents yet.",
   };
-  const kindWord: Record<SearchTabId, string> = { all: "Nothing", chats: "No chats", notes: "No notes", tasks: "No tasks", agents: "No agents" };
+  const kindWord: Record<SearchTabId, string> = { all: "Nothing", chats: "No chats", notes: "No notes", tasks: "No tasks", boards: "No boards", agents: "No agents" };
   const empty = !q
     ? emptyBefore[tab]
     : waiting ? "Searching…" : errors[0] ?? `${kindWord[tab]} ${tab === "all" ? "matches" : "match"} "${q}".`;

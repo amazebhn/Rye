@@ -95,12 +95,25 @@ export interface BiteContextRef {
  * a task (typing "#" or "T-" in the composer, or the + menu's "Use a task"), a quote (text selected in
  * a reply, a diff or a document; see utils/contextRefs.ts), or a bite's value (its card's "Ask about this").
  */
+/**
+ * A card on a board, selected on the board's page into its chat's composer (docs/design/board.md): the server is sent
+ * the board and the card's number, puts the card's text in the turn's context, and lets the board's agent change or
+ * remove that card even when the user made it. `title` is the chip's.
+ */
+export interface BoardCardContextRef {
+  type: "board_card";
+  board: string;
+  card: number;
+  title: string;
+}
+
 export type ContextRef =
   | { type: "sop"; id: number; title: string }
   | { type: "tool"; name: string; group?: string }
   | TaskContextRef
   | QuoteContextRef
-  | BiteContextRef;
+  | BiteContextRef
+  | BoardCardContextRef;
 
 /** The reference for a task, as its chip and the server need it. */
 export const taskRef = (task: { id: number; number: number; title: string }): TaskContextRef => ({ type: "task", id: task.id, number: task.number, title: task.title });
@@ -126,6 +139,7 @@ export const refKey = (ref: ContextRef): string => {
   if (ref.type === "tool") return `tool:${ref.name}`;
   if (ref.type === "task") return `task:${ref.id}`;
   if (ref.type === "bite") return `bite:${ref.bite}:${ref.value}`;
+  if (ref.type === "board_card") return `board_card:${ref.board}:${ref.card}`;
   const { source } = ref;
   const where = [source.kind, source.path ?? source.label, source.side ?? "", source.lines ? `${source.lines.start}-${source.lines.end}` : ""].join(":");
   return `quote:${where}:${hashText(ref.text)}`;
@@ -137,6 +151,7 @@ export const refForServer = (ref: ContextRef) => {
   if (ref.type === "tool") return { type: "tool", name: ref.name };
   if (ref.type === "task") return { type: "task", id: ref.id };
   if (ref.type === "bite") return { type: "bite", bite: ref.bite, value: ref.value };
+  if (ref.type === "board_card") return { type: "board_card", board: ref.board, card: ref.card };
   return { type: "quote", text: capQuoteText(ref.text), source: ref.source };
 };
 
@@ -170,7 +185,9 @@ export const refLabel = (ref: ContextRef): string =>
         ? `T-${ref.number} ${ref.title}`
         : ref.type === "bite"
           ? `${ref.value} (${ref.name})`
-          : quoteTitle(ref);
+          : ref.type === "board_card"
+            ? `c${ref.card} ${ref.title}`
+            : quoteTitle(ref);
 
 /** The refs of composer attachments that finished uploading. */
 export const readyRefs = (items: PendingAttachment[]): AttachmentRef[] =>
@@ -209,6 +226,7 @@ const STACK_NAMES: Record<StackGroup, [string, string]> = {
   task: ["task", "tasks"],
   quote: ["quote", "quotes"],
   bite: ["value", "values"],
+  board_card: ["card", "cards"],
 };
 export const stackLabel = (group: StackGroup, n: number) => `${n} ${STACK_NAMES[group][n === 1 ? 0 : 1]}`;
 

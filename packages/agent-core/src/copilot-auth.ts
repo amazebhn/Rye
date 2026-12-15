@@ -14,50 +14,86 @@ import { join } from "node:path";
 // OAuth token discovery
 // ---------------------------------------------------------------------------
 
-function copilotConfigDir(): string {
-  const xdg = process.env.XDG_CONFIG_HOME;
+/** Where VS Code's and copilot.vim's Copilot sign-in files are: `$XDG_CONFIG_HOME/github-copilot`, else `~/.config/github-copilot`. */
+export function copilotConfigDir(env: Record<string, string | undefined> = process.env, home: string = homedir()): string {
+  const xdg = env.XDG_CONFIG_HOME;
   if (xdg) return join(xdg, "github-copilot");
-  return join(homedir(), ".config", "github-copilot");
+  return join(home, ".config", "github-copilot");
 }
 
-function* candidateTokens(): Generator<string> {
-  const dir = copilotConfigDir();
+/** One Copilot sign-in found in those files: its OAuth token, and who it is when the file says (hosts.json and apps.json do). */
+export interface CopilotSignInEntry {
+  token: string;
+  /** The GitHub login the file names (`user`), when it does. */
+  login?: string;
+  /** "github.com", or an Enterprise host. */
+  host: string;
+  file: "oauth.json" | "hosts.json" | "apps.json";
+}
 
-  // Newer VS Code Copilot writes here: { "https://github.com/login/oauth": [{ accessToken, ... }] }
+const stringField = (o: Record<string, unknown>, ...keys: string[]): string | undefined => {
+  for (const k of keys) {
+    const v = o[k];
+    if (typeof v === "string" && v.trim()) return v.trim();
+  }
+  return undefined;
+};
+
+/**
+ * Every Copilot sign-in in those files, in the order the token exchange tries them. Formats:
+ * - `oauth.json` (newer VS Code): `{ "https://github.com/login/oauth": [{ accessToken, … }] }`; no login is known to be
+ *   in it, so `user`/`login` are read only if present.
+ * - `hosts.json` (copilot.vim) and `apps.json` (newer copilot.vim, Neovim plugins): `{ "<host>[:<app id>]": { user, oauth_token, … } }`.
+ */
+export function* copilotSignIns(dir: string = copilotConfigDir(), read: (path: string) => string = (p) => readFileSync(p, "utf-8")): Generator<CopilotSignInEntry> {
   try {
-    const raw = readFileSync(join(dir, "oauth.json"), "utf-8");
-    const data = JSON.parse(raw) as Record<string, Array<Record<string, unknown>>>;
-    for (const entries of Object.values(data)) {
+    const data = JSON.parse(read(join(dir, "oauth.json"))) as Record<string, unknown>;
+    for (const [key, entries] of Object.entries(data)) {
       if (!Array.isArray(entries)) continue;
+      let host = "github.com";
+      try {
+        host = new URL(key).host || host;
+      } catch {
+        // not a URL key: github.com
+      }
       for (const entry of entries) {
-        const tok = entry?.["accessToken"];
-        if (typeof tok === "string" && tok) yield tok;
+        if (!entry || typeof entry !== "object") continue;
+        const e = entry as Record<string, unknown>;
+        const tok = e["accessToken"];
+        const login = stringField(e, "user", "login");
+        if (typeof tok === "string" && tok) yield { token: tok, host, file: "oauth.json", ...(login ? { login } : {}) };
       }
     }
   } catch {
     // file missing or unreadable — fall through to legacy locations
   }
 
-  // Legacy locations: { "<host>": { oauth_token, ... } }
-  for (const filename of ["hosts.json", "apps.json"]) {
+  for (const file of ["hosts.json", "apps.json"] as const) {
     try {
-      const raw = readFileSync(join(dir, filename), "utf-8");
-      const data = JSON.parse(raw) as Record<string, unknown>;
-      for (const [host, value] of Object.entries(data)) {
-        if (
-          host.includes("github") &&
-          typeof value === "object" &&
-          value !== null &&
-          "oauth_token" in value &&
-          typeof (value as Record<string, unknown>).oauth_token === "string"
-        ) {
-          yield (value as Record<string, string>).oauth_token;
-        }
+      const data = JSON.parse(read(join(dir, file))) as Record<string, unknown>;
+      for (const [key, value] of Object.entries(data)) {
+        if (!key.includes("github") || typeof value !== "object" || value === null) continue;
+        const v = value as Record<string, unknown>;
+        if (typeof v.oauth_token !== "string") continue;
+        const login = stringField(v, "user", "login");
+        yield { token: v.oauth_token, host: key.split(":")[0] || "github.com", file, ...(login ? { login } : {}) };
       }
     } catch {
       // try next file
     }
   }
+}
+
+function* candidateTokens(): Generator<string> {
+  for (const entry of copilotSignIns()) yield entry.token;
+}
+
+/**
+ * Whether a Copilot sign-in from VS Code or copilot.vim is on this computer: its files are read, nothing is exchanged
+ * or sent (setup's check, setup/checks.ts). Whether it still works is only known when a model is asked.
+ */
+export function hasCopilotSignIn(): boolean {
+  return !candidateTokens().next().done;
 }
 
 // ---------------------------------------------------------------------------

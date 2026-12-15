@@ -2,7 +2,7 @@
  * The Christmas string's bulbs, as pixel sprites at the drawn-pixel scale (one character a drawn pixel, "." empty).
  * Plain data, no React, so the plan (wire.ts) and its test read the same sizes ChristmasLights draws. The user liked
  * the string and asked to try other bulbs ("we could try diff bulb"): `BULB_STYLE` in wire.ts is the one shipped, and
- * in development `localStorage["rye-season-bulb"]` tries another (SeasonalDecoration).
+ * a click on a bulb hangs the next style, kept per browser in `localStorage["rye-season-bulb"]` (prefs.ts).
  *
  * Marks: S the cap, s a darker ridge on it, B the glass, D its shaded side, F a paler core (light seen through the
  * glass), W a glint or highlight streak. Each bulb's first `capRows` rows are its cap; the rest is glass, which
@@ -10,7 +10,16 @@
  */
 
 export type BulbStyle = "mini" | "c7" | "c9" | "vintage" | "globe";
-export const BULB_STYLES: readonly BulbStyle[] = ["mini", "c7", "c9", "vintage", "globe"];
+/**
+ * Every style, in the order a click on the string cycles through them (`nextBulbStyle`): the shipped default
+ * (`BULB_STYLE`, c9) first, then vintage, globe, C7 and mini, then round again.
+ */
+export const BULB_STYLES: readonly BulbStyle[] = ["c9", "vintage", "globe", "c7", "mini"];
+
+/** The style after `style` in `BULB_STYLES`, back to the first after the last. */
+export function nextBulbStyle(style: BulbStyle): BulbStyle {
+  return BULB_STYLES[(BULB_STYLES.indexOf(style) + 1) % BULB_STYLES.length];
+}
 
 export interface BulbSpec {
   /** What the user is shown. */

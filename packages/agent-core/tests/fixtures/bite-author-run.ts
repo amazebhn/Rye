@@ -37,9 +37,25 @@ const { BitesService } = await import("../../src/bites/service.js");
 const { setBiteToolService } = await import("../../src/tools/bites.js");
 
 const calls: Array<{ system: string; tools: string[] }> = [];
+/** The third run's scripted tool call (an ordinary chat saving a bite), made once. */
+const SAVE = {
+  name: "Order number",
+  recognizer: { kind: "shape", prefixes: ["ORD-"], parts: [{ chars: "upper", min: 2, max: 2 }, { chars: "digit", min: 6, max: 6 }] },
+  lookups: [{ connection: "shop", sql: "SELECT status FROM orders WHERE order_no = :value" }],
+  samples: ["ORD-AB123456"],
+};
+const results: string[] = [];
 setModelTransportForTests((model, context) => {
   const tools = (context.tools ?? []).map((t) => t.name);
   if (tools.length > 0) calls.push({ system: context.systemPrompt ?? "", tools });
+  const toolResult = context.messages.findLast((m) => m.role === "toolResult");
+  if (toolResult && toolResult.role === "toolResult") {
+    const text = toolResult.content.map((c) => (c.type === "text" ? c.text : "")).join("");
+    if (!results.includes(text)) results.push(text);
+  }
+  const asked = context.messages.findLast((m) => m.role === "user");
+  const wantsSave = typeof asked?.content === "string" ? asked.content.includes("make order numbers a bite") : JSON.stringify(asked?.content ?? "").includes("make order numbers a bite");
+  if (wantsSave && !toolResult && tools.includes("save_bite_tool")) return scriptedReply(model, { toolCalls: [{ name: "save_bite_tool", arguments: SAVE }] });
   return scriptedReply(model, { text: "Done." });
 });
 let queries = 0;
@@ -66,6 +82,13 @@ await drain(runAgent("bite-author-session", "Order numbers like ORD-AB123456", s
 const author = calls.splice(0);
 await drain(runAgent("ordinary-session", "hello there", sops, memory));
 const ordinary = calls.splice(0);
+// An ordinary chat (Rye, no agent) where the user asks for a bite: the keyword loads `bites`, and the save lands.
+await drain(runAgent("bite-chat-session", "please make order numbers a bite", sops, memory));
+const asked = calls.splice(0);
+const { BiteStore } = await import("../../src/bites/store.js");
+const store = new BiteStore(join(DATA_DIR, "bites.db"));
+const saved = store.list().map((b) => ({ name: b.name, source: b.source, sourceRef: b.sourceRef }));
+store.close();
 
-writeFileSync(out, JSON.stringify({ author, ordinary, queries }));
+writeFileSync(out, JSON.stringify({ author, ordinary, asked, saved, results, queries }));
 process.exit(0);

@@ -11,6 +11,7 @@ import { taskCommand } from "./commands/task.js";
 import { noteCommand } from "./commands/note.js";
 import { sopCommand } from "./commands/sop.js";
 import { configCommand } from "./commands/config.js";
+import { doctorCommand } from "./commands/doctor.js";
 import { setUrlFlag } from "./config.js";
 
 program
@@ -27,5 +28,6 @@ program.addCommand(noteCommand);
 program.addCommand(chatsCommand);
 program.addCommand(sopCommand);
 program.addCommand(configCommand);
+program.addCommand(doctorCommand);
 
 await program.parseAsync();

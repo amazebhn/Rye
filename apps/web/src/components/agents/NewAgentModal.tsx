@@ -1,5 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronRight, Pencil, Upload } from "lucide-react";
+// The creator prompt ("Generate with AI"'s system prompt suffix) lives in @rye/shared, so the creator-prompt
+// benchmark (agent-core bench/creator/) sends exactly the same text.
+import { AGENT_AI_SYSTEM_SUFFIX } from "@rye/shared";
 import type { AgentAvatar as AgentAvatarType, AgentRecord } from "../../utils/types";
 import { useAgents, type AgentInput } from "../../contexts/AgentContext";
 import { useSops } from "../../contexts/SopContext";
@@ -48,17 +51,6 @@ const AGENT_SUGGESTIONS = [
   "An AWS infrastructure & ECS triage agent focused on logs and target health",
   "A payments & billing domain expert that helps debug failed transactions",
 ];
-
-const AGENT_AI_SYSTEM_SUFFIX = [
-  "You are in AGENT CREATION MODE.",
-  "",
-  "STRICT RULES — follow exactly:",
-  "1. When you understand the user's agent requirements, call save_agent_tool WITHOUT an id field to create the new agent.",
-  "2. Pick a clear name, concise lowercase slug (no '@'), one-line description, rich Markdown instructions, matching avatar_gradient, and relevant tool_groups.",
-  "3. NEVER dump the full agent instructions as chat text instead of calling save_agent_tool.",
-  "4. After calling save_agent_tool, write ONE brief sentence confirming what was created.",
-  "5. Do not ask for confirmation before calling save_agent_tool — call it as soon as you have enough detail.",
-].join("\n");
 
 interface Props {
   /** When provided, opens directly in edit mode for this agent (skipping the mode picker). */

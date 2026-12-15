@@ -143,7 +143,10 @@ export interface PolicyConfig {
   deny: string[];
 }
 
-/** One `[[code.repos]]` entry. Code sessions run only on repos listed here (not on `code_search.repos`). */
+/**
+ * A repo code sessions may work in: a `[[repos]]` entry with `sessions = true`, or an older `[[code.repos]]` one, as
+ * repos.ts `sessionRepos` resolves them. Being read by code search (`search`) never allows a session.
+ */
 export interface CodeRepoConfig {
   /** Unique name, shown in the picker. */
   name: string;

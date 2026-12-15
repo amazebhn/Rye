@@ -6,8 +6,8 @@ const field = (value: string, start: number | null = value.length, end: number |
 
 describe("search dialog type tabs", () => {
   test("All first, then each kind; Notes only where notes can be opened", () => {
-    expect(tabs.map((t) => t.id)).toEqual(["all", "chats", "notes", "tasks", "agents"]);
-    expect(searchTabs({ notes: false }).map((t) => t.id)).toEqual(["all", "chats", "tasks", "agents"]);
+    expect(tabs.map((t) => t.id)).toEqual(["all", "chats", "notes", "tasks", "boards", "agents"]);
+    expect(searchTabs({ notes: false }).map((t) => t.id)).toEqual(["all", "chats", "tasks", "boards", "agents"]);
   });
 
   test("an empty field: the arrows always change the type, stopping at the ends", () => {

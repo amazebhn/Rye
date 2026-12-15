@@ -3,7 +3,7 @@ import { useEffect, useRef } from "react";
 // Cross-tab sync: tabs announce server-side changes over a BroadcastChannel and
 // refetch on focus, so other tabs stay current without a reload.
 
-export type SyncTopic = "chats" | "sops" | "skills" | "memory" | "agents" | "env" | "settings" | "profile" | "usage" | "artifacts" | "code" | "notes" | "tasks" | "pii" | "bites";
+export type SyncTopic = "chats" | "sops" | "skills" | "memory" | "agents" | "env" | "settings" | "profile" | "usage" | "artifacts" | "code" | "notes" | "tasks" | "pii" | "bites" | "boards" | "setup";
 
 export type SyncMessage =
   | { kind: "changed"; topic: SyncTopic }
@@ -75,6 +75,10 @@ const MUTATION_TOPICS: [RegExp, SyncTopic][] = [
   [/^\/pii\//, "pii"],
   // Bites' definitions. Not a lookup, a test or a try: they read and change nothing (and run on every hover).
   [/^\/bites\/(?!lookup$|test$|[^/]+\/lookups\/try$)/, "bites"],
+  // Boards: every write (a card, a move, a pin, a board made or deleted). Deleting or restoring one changes its chat too.
+  [/^\/boards\//, "boards"],
+  // Setup: its state, downloads started or cancelled, "Use it", kits. The settings a "Use it" changes are the models'.
+  [/^\/setup\//, "setup"],
 ];
 
 /** Announces every successful API mutation, so each call site doesn't have to. */

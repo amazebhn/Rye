@@ -225,7 +225,7 @@ export interface GitBranchesArgs {
 function reposNamed(repo: string | undefined): RepoRef[] | { error: string } {
   const all = discoverRepos();
   const r = String(repo ?? "").trim();
-  if (!r) return all.length > 0 ? all : { error: "No repositories configured. Add entries to code_search.repos in config.toml." };
+  if (!r) return all.length > 0 ? all : { error: "No repositories configured. Add [[repos]] entries (name, path) to config.toml." };
   const named = all.filter((x) => x.name === r);
   if (named.length > 0) return named;
   if (isAbsolute(r)) {

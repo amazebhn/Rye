@@ -1,0 +1,3 @@
+Make the agent's instructions thorough, with examples (roughly 500 to 900 words).
+
+Use these sections: Role (what it does, for whom), Priorities (what matters most, in order), Workflow (how it approaches a request, step by step), Output (exactly what a reply contains, its format and length), Guardrails (what it must not do, including everything the user said to avoid), and Examples. In Examples, give at least two short worked examples: a request and an excellent reply, and one mistake to avoid with why it's wrong. Cover edge cases: what to do when the request is unclear, when there is nothing to report, and when a constraint can't be met.

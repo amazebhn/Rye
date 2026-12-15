@@ -111,6 +111,8 @@ export interface BiteView extends Omit<Bite, "lookups"> {
   lookups: Array<BiteLookup & { available: boolean }>;
   /** Whether it underlines in this environment: on, and a lookup's connection is here (or it needs none). */
   underline: boolean;
+  /** For a bite the agent made in a chat (`source` "agent", `sourceRef` "session:<id>"): that chat, while it exists. */
+  madeIn?: { chatId: string; title: string } | null;
 }
 
 export interface BitesConnection {

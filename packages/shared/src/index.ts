@@ -17,6 +17,9 @@ export * from "./pii";
 export * from "./checks";
 export * from "./bites";
 export * from "./slash";
+export * from "./boards";
+export * from "./authoring-prompts";
+export * from "./setup";
 
 export interface ChatMessage {
   role: "user" | "assistant" | "tool";

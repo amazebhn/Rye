@@ -17,13 +17,11 @@ import { Type } from "typebox";
 import type { CodeRunner } from "../code/runner.js";
 import type { CodeConfig } from "../code/types.js";
 import { getSettings } from "../config.js";
+import { codeConfigOf, sessionsAllowed } from "../repos.js";
 
 // The same rule as `codeSessionsEnabled` in code/service.ts (not imported, so the tool registry
 // doesn't load the code engines).
-const codeSessionsEnabled = () => {
-  const code = getSettings().code;
-  return code.enabled && code.repos.length > 0;
-};
+const codeSessionsEnabled = () => sessionsAllowed(getSettings());
 
 export const START_CODE_SESSION_TOOL_NAME = "start_code_session_tool";
 export const CODE_SESSION_STATUS_TOOL_NAME = "code_session_status_tool";
@@ -60,7 +58,7 @@ export const codeTools: Tool[] = [
       "Use it when the user wants code changed (implement, fix in code, refactor, open a branch or PR). Nothing starts until the user approves the prompt Rye shows, so call it once and stop; " +
       "the user's answer arrives as the next message. `task` must be a self-contained brief (the coding agent doesn't see this chat): what to change, where, why, and how to check it.",
     parameters: Type.Object({
-      repo: Type.String({ description: "A repository allowed for code sessions ([[code.repos]] name)." }),
+      repo: Type.String({ description: "A repository allowed for code sessions ([[repos]] name)." }),
       task: Type.String({ description: "The complete, self-contained brief for the coding agent." }),
       base: Type.Optional(Type.String({ description: "Base branch; default the repo's configured base." })),
       title: Type.Optional(Type.String({ description: "A short title for the session's chat." })),
@@ -88,11 +86,11 @@ const str = (v: unknown, max: number): string | undefined => (typeof v === "stri
 
 /** Validate a proposal and remember it for the user's answer. */
 export function prepareCodeSessionStart(sessionId: string, args: Record<string, unknown>): { ok: true; question: string } | { ok: false; error: string } {
-  if (!codeToolsEnabled()) return { ok: false, error: "Code sessions aren't set up here ([code] with [[code.repos]] in config.toml)." };
+  if (!codeToolsEnabled()) return { ok: false, error: "Code sessions aren't set up here (a [[repos]] entry with sessions = true in config.toml)." };
   const repoName = str(args.repo, 64);
   const task = str(args.task, 100_000);
   if (!repoName || !task) return { ok: false, error: "start_code_session_tool needs `repo` and `task`." };
-  const config = service?.config?.() ?? getSettings().code;
+  const config = service?.config?.() ?? codeConfigOf(getSettings());
   const repo = config.repos.find((r) => r.name === repoName);
   if (!repo) return { ok: false, error: `"${repoName}" isn't allowed for code sessions. Allowed: ${config.repos.map((r) => r.name).join(", ") || "none"}.` };
   const base = str(args.base, 200) ?? repo.base;

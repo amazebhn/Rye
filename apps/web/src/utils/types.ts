@@ -150,6 +150,11 @@ export interface ChatRecord {
   /** Server-owned: the chat a code session was started from (`start_code_session_tool`). */
   parentChatId?: string;
   /**
+   * Server-owned: the board this chat is docked in (docs/design/board.md). It is shown on the board's page, not in the
+   * sidebar's Chats; a save sends it back but the server never takes it from a client.
+   */
+  boardId?: string;
+  /**
    * The chat's messages have not been fetched yet: `messages` is empty only because it is unknown.
    * A partial chat must never be saved with its `messages` (that would erase them on the server)
    * and must never be sent into; see chatSaveBody and the guards in App.tsx.

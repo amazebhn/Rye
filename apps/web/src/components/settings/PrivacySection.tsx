@@ -18,6 +18,7 @@ import {
 import { savePiiSettings, usePiiOverview, type PiiEnvironment } from "../../utils/pii";
 import { openAppPath, settingsPath } from "../../utils/routes";
 import PiiExistingChats from "./PiiExistingChats";
+import SelectMenu from "../shared/SelectMenu";
 
 type SaveStatus = "idle" | "saving" | "saved";
 
@@ -329,14 +330,21 @@ function PatternsSection({ settings, environments, disabled, save }: PartProps) 
       <div className="settings-task-list">
         {environments.length > 1 && (
           <div className="settings-task">
-            <label className="settings-task-text" htmlFor="settings-pii-pattern-env">
-              <span className="settings-task-name">Environment</span>
+            <div className="settings-task-text">
+              <span className="settings-task-name" id="settings-pii-pattern-env-label">Environment</span>
               <span className="settings-task-desc">Patterns in the default environment apply in every environment.</span>
-            </label>
+            </div>
             <div className="settings-decision-control">
-              <select id="settings-pii-pattern-env" className="settings-select" value={envKey} disabled={disabled} onChange={(e) => { setEnv(e.target.value); setProblem(null); }}>
-                {environments.map((e) => <option key={e.key} value={e.key}>{e.name}</option>)}
-              </select>
+              <SelectMenu
+                id="settings-pii-pattern-env"
+                value={envKey}
+                disabled={disabled}
+                onChange={(v) => { setEnv(v); setProblem(null); }}
+                label="Environment"
+                labelledBy="settings-pii-pattern-env-label"
+                findPlaceholder="Find an environment"
+                options={environments.map((e) => ({ value: e.key, label: e.name }))}
+              />
             </div>
           </div>
         )}
@@ -430,38 +438,54 @@ function ColumnsSection({ settings, environments, columns, disabled, save }: Par
           const id = `settings-pii-col-${c.connection}-${key}`;
           return (
             <div className="settings-task settings-privacy-item" key={`${c.connection}:${key}`}>
-              <label className="settings-task-text" htmlFor={id}>
-                <span className="settings-task-name settings-privacy-column">{c.table}.{c.column}</span>
+              <div className="settings-task-text">
+                <span className="settings-task-name settings-privacy-column" id={`${id}-label`}>{c.table}.{c.column}</span>
                 <span className="settings-task-desc">
                   {c.connection}{c.database ? ` · ${c.database}` : ""}
                   {c.detected !== "none" ? ` · found by its ${c.reason === "name" ? "name" : "values"}` : " · set by you"}
                 </span>
-              </label>
+              </div>
               <div className="settings-decision-control">
-                <select
+                <SelectMenu<PiiColumnClass | "">
                   id={id}
-                  className="settings-select settings-privacy-select"
+                  className="settings-privacy-select"
+                  findAt={PII_COLUMN_CLASSES.length}
                   value={c.override ?? ""}
                   disabled={disabled}
-                  onChange={(e) => void setOverride(c.connection, key, e.target.value === "" ? undefined : (e.target.value as PiiColumnClass))}
-                >
-                  {c.detected !== "none" && <option value="">{PII_COLUMN_LABELS[c.detected]} (as found)</option>}
-                  {c.detected === "none" && <option value="">Not personal data (as found)</option>}
-                  {PII_COLUMN_CLASSES.filter((k) => k !== c.detected).map((k) => <option key={k} value={k}>{PII_COLUMN_LABELS[k]}</option>)}
-                </select>
+                  onChange={(v) => void setOverride(c.connection, key, v === "" ? undefined : v)}
+                  label={`${c.table}.${c.column}`}
+                  labelledBy={`${id}-label`}
+                  options={[
+                    { value: "", label: `${c.detected !== "none" ? PII_COLUMN_LABELS[c.detected] : "Not personal data"} (as found)` },
+                    ...PII_COLUMN_CLASSES.filter((k) => k !== c.detected).map((k) => ({ value: k, label: PII_COLUMN_LABELS[k] })),
+                  ]}
+                />
               </div>
             </div>
           );
         })}
         <form className="settings-task settings-privacy-add" onSubmit={(e) => void add(e)}>
-          <select className="settings-select settings-privacy-add-conn" value={chosen} aria-label="Connection" disabled={disabled || connections.length === 0} onChange={(e) => setConnection(e.target.value)}>
-            {connections.length === 0 && <option value="">No connections</option>}
-            {connections.map((c) => <option key={c} value={c}>{c}</option>)}
-          </select>
+          <SelectMenu
+            className="settings-privacy-add-conn"
+            align="left"
+            value={chosen}
+            label="Connection"
+            placeholder="No connections"
+            disabled={disabled || connections.length === 0}
+            onChange={setConnection}
+            findPlaceholder="Find a connection"
+            options={connections.map((c) => ({ value: c, label: c }))}
+          />
           <input className="form-input settings-privacy-add-pattern" value={path} maxLength={200} placeholder="table.column" aria-label="Column, as table.column" spellCheck={false} autoCapitalize="off" autoCorrect="off" disabled={disabled || connections.length === 0} onChange={(e) => setPath(e.target.value)} />
-          <select className="settings-select settings-privacy-select" value={cls} aria-label="What the column holds" disabled={disabled || connections.length === 0} onChange={(e) => setCls(e.target.value as PiiColumnClass)}>
-            {PII_COLUMN_CLASSES.map((k) => <option key={k} value={k}>{PII_COLUMN_LABELS[k]}</option>)}
-          </select>
+          <SelectMenu<PiiColumnClass>
+            className="settings-privacy-select"
+            findAt={PII_COLUMN_CLASSES.length}
+            value={cls}
+            label="What the column holds"
+            disabled={disabled || connections.length === 0}
+            onChange={setCls}
+            options={PII_COLUMN_CLASSES.map((k) => ({ value: k, label: PII_COLUMN_LABELS[k] }))}
+          />
           <button type="submit" className="btn btn--sm btn--ghost" disabled={disabled || !chosen || !path.trim()}>
             <Plus size={13} aria-hidden="true" /> Add
           </button>

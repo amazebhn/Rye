@@ -27,6 +27,7 @@ import {
 } from "@rye/shared";
 import Modal, { ModalCancelButton } from "../shared/Modal";
 import RowMenu from "../shared/RowMenu";
+import SelectMenu from "../shared/SelectMenu";
 import ListPageHeader, { type ListView } from "../shared/ListPageHeader";
 import CreateResourceModal from "../authoring/CreateResourceModal";
 import AiEditorSheet from "../authoring/AiEditorSheet";
@@ -35,6 +36,7 @@ import {
   createBite,
   deleteBite,
   onBiteIntent,
+  refreshBites,
   reloadBites,
   searchBiteCatalog,
   takeBiteIntent,
@@ -45,6 +47,7 @@ import {
   type BiteIntent,
 } from "../../utils/bitesApi";
 import { biteSummaryLine, formatCell } from "../../utils/biteView";
+import { openAppPath } from "../../utils/routes";
 import "../../styles/bites.css";
 
 /*
@@ -189,6 +192,10 @@ export default function BitesSection() {
   // waits for the list, which may not have arrived when the page opens.
   // Taken in an effect, not a state initializer: React may run an initializer twice, and taking is a side effect.
   const [intent, setIntent] = useState<BiteIntent | null>(null);
+  // Read afresh on opening: a bite saved from a chat a moment ago names its chat once that chat is stored.
+  useEffect(() => {
+    void refreshBites();
+  }, []);
   useEffect(() => {
     const take = () => {
       const i = takeBiteIntent();
@@ -350,6 +357,8 @@ function summary(bite: BiteView): string {
   parts.push(bite.lookups.length === 0 ? "No lookup" : `${bite.lookups.length} ${bite.lookups.length === 1 ? "lookup" : "lookups"}`);
   if (bite.enabled && !bite.underline) parts.push("not in this environment");
   if (!bite.enabled) parts.push("off");
+  // Saved by the agent from a chat (the editor names the chat).
+  if (bite.madeIn) parts.push("by Rye");
   return parts.join(" · ");
 }
 
@@ -499,6 +508,8 @@ function BiteEditor({ bite, onAi, onClose }: { bite: BiteView; onAi: () => void;
   const form = useBiteDraft(bite);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // From the list as it is now: the chat is named once the list read after it was stored arrives.
+  const madeIn = (list?.bites.find((b) => b.id === bite.id) ?? bite).madeIn;
 
   async function submit() {
     setSaving(true);
@@ -539,8 +550,30 @@ function BiteEditor({ bite, onAi, onClose }: { bite: BiteView; onAi: () => void;
         </>
       }
     >
+      {madeIn && <MadeIn chat={madeIn} onOpen={onClose} />}
       <BiteForm form={form} biteId={bite.id} connections={list?.connections ?? []} error={error} onSubmit={() => void submit()} />
     </Modal>
+  );
+}
+
+/** "Made by Rye in <chat>": a bite the agent saved in a chat (save_bite_tool), linking back to that chat. */
+function MadeIn({ chat, onOpen }: { chat: { chatId: string; title: string }; onOpen: () => void }) {
+  const href = `/c/${encodeURIComponent(chat.chatId)}`;
+  return (
+    <p className="bites-made-in">
+      <Sparkles size={12} aria-hidden="true" /> Made by Rye in{" "}
+      <a
+        href={href}
+        onClick={(e) => {
+          if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+          e.preventDefault();
+          onOpen();
+          openAppPath(href);
+        }}
+      >
+        {chat.title}
+      </a>
+    </p>
   );
 }
 
@@ -597,9 +630,14 @@ function BiteForm({ form, biteId, connections: connectionList, error, onSubmit }
                     <input className="form-input bites-num" type="number" min={1} max={64} aria-label={`Part ${i + 1}: at least`} value={p.min} onChange={(e) => set("parts", draft.parts.map((q, j) => (j === i ? { ...p, min: Number(e.target.value), max: Math.max(Number(e.target.value), p.max) } : q)))} />
                     <span className="bites-part-to">to</span>
                     <input className="form-input bites-num" type="number" min={1} max={64} aria-label={`Part ${i + 1}: at most`} value={p.max} onChange={(e) => set("parts", draft.parts.map((q, j) => (j === i ? { ...p, max: Number(e.target.value) } : q)))} />
-                    <select className="settings-select bites-part-chars" aria-label={`Part ${i + 1}: characters`} value={p.chars} onChange={(e) => set("parts", draft.parts.map((q, j) => (j === i ? { ...p, chars: e.target.value as ShapeChars } : q)))}>
-                      {SHAPE_CHARS.map((c) => <option key={c} value={c}>{SHAPE_CHAR_LABELS[c][1]}</option>)}
-                    </select>
+                    <SelectMenu<ShapeChars>
+                      className="bites-part-chars"
+                      align="left"
+                      label={`Part ${i + 1}: characters`}
+                      value={p.chars}
+                      onChange={(v) => set("parts", draft.parts.map((q, j) => (j === i ? { ...p, chars: v } : q)))}
+                      options={SHAPE_CHARS.map((c) => ({ value: c, label: SHAPE_CHAR_LABELS[c][1] }))}
+                    />
                   </>
                 )}
                 <button type="button" className="icon-btn faint" aria-label={`Remove part ${i + 1}`} title="Remove" disabled={draft.parts.length === 1} onClick={() => set("parts", draft.parts.filter((_, j) => j !== i))}>
@@ -617,10 +655,17 @@ function BiteForm({ form, biteId, connections: connectionList, error, onSubmit }
 
       {draft.kind === "builtin" && (
         <>
-          <label className="form-label" htmlFor="bite-builtin">Type</label>
-          <select id="bite-builtin" className="settings-select bites-select" value={draft.builtin} onChange={(e) => set("builtin", e.target.value as BiteBuiltinType)}>
-            {BITE_BUILTIN_TYPES.map((t) => <option key={t} value={t}>{BITE_BUILTIN_LABELS[t]}</option>)}
-          </select>
+          <span className="form-label" id="bite-builtin-label">Type</span>
+          <SelectMenu<BiteBuiltinType>
+            id="bite-builtin"
+            className="bites-select"
+            align="left"
+            value={draft.builtin}
+            onChange={(v) => set("builtin", v)}
+            label="Type"
+            labelledBy="bite-builtin-label"
+            options={BITE_BUILTIN_TYPES.map((t) => ({ value: t, label: BITE_BUILTIN_LABELS[t] }))}
+          />
           {isIp && <p className="bites-hint">An IP address isn't looked up in a database: its card links out to {IP_LOOKUP_SITE}, opened only when you click it. IPs are underlined in tables, code and your messages, not in reply prose (version numbers look the same).</p>}
         </>
       )}
@@ -638,13 +683,20 @@ function BiteForm({ form, biteId, connections: connectionList, error, onSubmit }
             <input type="checkbox" checked={draft.ignoreCase} onChange={(e) => set("ignoreCase", e.target.checked)} />
             <span>Any case</span>
           </label>
-          <label className="bites-check">
-            <span>Check digit</span>
-            <select className="settings-select" value={draft.check} onChange={(e) => set("check", e.target.value as BiteCheck | "")}>
-              <option value="">None</option>
-              {(Object.keys(BITE_CHECK_LABELS) as BiteCheck[]).map((c) => <option key={c} value={c}>{BITE_CHECK_LABELS[c]}</option>)}
-            </select>
-          </label>
+          <div className="bites-check">
+            <span id="bite-check-label">Check digit</span>
+            <SelectMenu<BiteCheck | "">
+              align="left"
+              value={draft.check}
+              onChange={(v) => set("check", v)}
+              label="Check digit"
+              labelledBy="bite-check-label"
+              options={[
+                { value: "", label: "None" },
+                ...(Object.keys(BITE_CHECK_LABELS) as BiteCheck[]).map((c) => ({ value: c, label: BITE_CHECK_LABELS[c] })),
+              ]}
+            />
+          </div>
         </div>
       )}
 
@@ -855,10 +907,15 @@ function ConnectionSelect({ value, connections, label, onChange }: { value: stri
   // A connection only another environment has is kept as an option.
   const names = value && !connections.includes(value) ? [value, ...connections] : connections;
   return (
-    <select className="settings-select bites-select" aria-label={label} value={value} onChange={(e) => onChange(e.target.value)}>
-      {names.length === 0 && <option value="">No connections</option>}
-      {names.map((n) => <option key={n} value={n}>{n}{connections.includes(n) ? "" : " (not in this environment)"}</option>)}
-    </select>
+    <SelectMenu
+      align="left"
+      label={label}
+      value={value}
+      onChange={onChange}
+      placeholder="No connections"
+      findPlaceholder="Find a connection"
+      options={names.map((n) => ({ value: n, label: n, detail: connections.includes(n) ? undefined : "not in this environment" }))}
+    />
   );
 }
 

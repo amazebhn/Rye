@@ -37,6 +37,16 @@ function code(path: string): string {
     .replace(/(^|[^:])\/\/.*$/gm, "$1");
 }
 
+/** `code(path)` with every run of whitespace removed, so a check of a line survives a formatter wrapping it. */
+function squeezed(path: string): string {
+  return code(path).replace(/\s+/g, "");
+}
+
+/** Text to look for in `squeezed` code. */
+function bare(text: string): string {
+  return text.replace(/\s+/g, "");
+}
+
 function count(pattern: RegExp): Record<string, number> {
   const found: Record<string, number> = {};
   for (const file of sourceFiles()) {
@@ -84,21 +94,22 @@ describe("every model call goes through the guard, and is listed", () => {
     expect(Object.keys(count(/\b(openAICompletionsApi|openAIResponsesApi|claudeAgentSdkApi)\s*\(/g)).sort()).toEqual(["harness/claude-sdk.ts", "llm-provider.ts"]);
     // The test stand-in below the guard is installed by the server (behind RYE_PII_FAKE_MODEL=1) and nowhere else in src.
     expect(Object.keys(count(/\bsetModelTransportForTests\s*\(/g)).sort()).toEqual(["pii/guard.ts", "server.ts"]);
-    expect(code(join(SRC, "server.ts"))).toContain('if (process.env[FAKE_PII_MODEL_ENV] === "1") setModelTransportForTests(echoModel);');
+    expect(squeezed(join(SRC, "server.ts"))).toContain(bare('if (process.env[FAKE_PII_MODEL_ENV] === "1") setModelTransportForTests(echoModel);'));
   });
 
   test("the calls made for a chat outside its run are wrapped, and a run decides its scope before anything is sent", () => {
-    const server = code(join(SRC, "server.ts"));
+    // Whitespace is squeezed out (`squeezed`), so these hold however a formatter wraps the lines.
+    const server = squeezed(join(SRC, "server.ts"));
     expect(server).toMatch(/withPiiForSession\([^)]*session_id[\s\S]{0,120}generateChatTitle\(/);
     // POST /chat/: the scope is decided before the routing model is asked.
-    expect(server.indexOf("beginRunPii(sessionId")).toBeGreaterThan(-1);
-    expect(server.indexOf("beginRunPii(sessionId")).toBeLessThan(server.indexOf("pickAutoRoutedAgent({"));
+    expect(server.indexOf(bare("beginRunPii(sessionId"))).toBeGreaterThan(-1);
+    expect(server.indexOf(bare("beginRunPii(sessionId"))).toBeLessThan(server.indexOf(bare("pickAutoRoutedAgent({")));
     // runAgent decides it too (a background run has no request to do it), before its first turn.
-    const loop = code(join(SRC, "agent/loop.ts"));
-    expect(loop.indexOf("pii = beginRunPii(sessionId)")).toBeGreaterThan(-1);
-    expect(loop.indexOf("pii = beginRunPii(sessionId)")).toBeLessThan(loop.indexOf("runAgentTurn(pool, goals, ...args)"));
+    const loop = squeezed(join(SRC, "agent/loop.ts"));
+    expect(loop.indexOf(bare("pii = beginRunPii(sessionId)"))).toBeGreaterThan(-1);
+    expect(loop.indexOf(bare("pii = beginRunPii(sessionId)"))).toBeLessThan(loop.indexOf(bare("runAgentTurn(pool, goals, ...args)")));
     // And the session file is written through the tokenizer.
-    expect(loop).toContain("withoutImages(piiForStorage(sessionId, messages))");
+    expect(loop).toContain(bare("withoutImages(piiForStorage(sessionId, messages))"));
   });
 });
 
@@ -112,11 +123,16 @@ describe("every other outbound request is listed", () => {
     "decision/ollama.ts": "local: the Ollama decision model",
     "chat/describe-image.ts": "local: a local vision model describes an attached image",
     "ollama/residency.ts": "local, no user text: Ollama's loaded models and sizes, unloading idle helpers, setting a helper's keep-alive",
+    "setup/ollama.ts": "no user text: setup's checks read Ollama's version, model list and capabilities",
+    "setup/pull.ts": "no user text: setup downloads a model it recommends (/api/pull with the model's name)",
+    "setup/server.ts": "no user text: the test-only fake start (RYE_SETUP_FAKE_START) posts to the stub Ollama",
+    "setup/providers.ts": "no user text: GitHub's GET /user with the user's own GitHub token (to api.github.com only, 3 s, cached), to name the account a bare token belongs to",
     "decision/clef.ts": "guarded: reached only through decide() (decision/index.ts), which tokenizes the state and the questions in PII mode",
     "embeddings/index.ts": "guarded: Ollama first; the Copilot fallback is skipped in PII mode (piiActive)",
     "embeddings/rerank.ts": "guarded: Ollama is local; a rerank server that isn't on this machine is skipped in PII mode (piiActive, isThisMachine)",
     "tools/jira.ts": "tool: the jira group's policy is outbound, so its arguments are tokens",
     "link-preview/preview.ts": "user's browser: fetches a link the web app asks to preview; not part of any model request (phase 2: skip in PII chats)",
+    "boards/link-preview.ts": "no chat text: reads the page at an address the user added to a board (never one an agent chose); only that address leaves, in PII mode too (the user's own link, to its own host, as opening it would); public hosts only, nothing to a model",
     "copilot-auth.ts": "no user text: exchanges the Copilot token",
     "copilot-models.ts": "no user text itself: the Copilot request helper; its callers are the model catalog and embeddings (above)",
     "server.ts": "no user text: the connector status checks (Jira, Bitbucket, Ollama reachability)",

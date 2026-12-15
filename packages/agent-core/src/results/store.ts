@@ -22,7 +22,14 @@ export function setResultsRoot(dir: string): void {
 
 export const RESULT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const RETENTION_MS = RESULT_RETENTION_MS;
-const MAX_RESULTS = 200;
+/**
+ * Results kept per chat (session), newest first. Per chat, not across every chat: since every tool output too long
+ * to show whole became a stored text result (fitResult), one busy chat made 200 in a day, and a store-wide cap of
+ * 200 deleted every other chat's results, which then vanished from their Artifacts panels.
+ */
+export const MAX_RESULTS_PER_SESSION = 200;
+/** A backstop on the whole store's size, far above what a week of use makes. */
+const MAX_RESULTS_STORED = 5000;
 
 /** Results at or below this size stay inline — a reference would cost more than it saves. */
 export const INLINE_ROW_LIMIT = 20;
@@ -49,7 +56,7 @@ export interface StoredResultSummary {
   kind: "table" | "text";
   columns: string[];
   rowCount: number;
-  /** When retention pruning removes it (it can go sooner if MAX_RESULTS newer ones arrive). */
+  /** When retention pruning removes it (it can go sooner if its chat stores MAX_RESULTS_PER_SESSION newer ones). */
   expiresAt: number;
 }
 
@@ -113,13 +120,26 @@ function prune() {
       .filter((f) => f.endsWith(".json"))
       .map((f) => {
         const p = join(RESULTS_DIR, f);
-        return { path: p, mtime: statSync(p).mtimeMs };
+        return { file: f, path: p, mtime: statSync(p).mtimeMs };
       })
       .sort((a, b) => b.mtime - a.mtime);
 
     const cutoff = Date.now() - RETENTION_MS;
+    const perSession = new Map<string, number>();
     entries.forEach((entry, i) => {
-      if (entry.mtime < cutoff || i >= MAX_RESULTS) rmSync(entry.path, { force: true });
+      // The owner comes from the summary cache, so each file is parsed once, not on every prune.
+      let owner = "";
+      try {
+        owner = readSummary(entry.file).sessionId ?? "";
+      } catch {
+        // Unreadable: counted with the results that have no chat.
+      }
+      const rank = perSession.get(owner) ?? 0;
+      perSession.set(owner, rank + 1);
+      if (entry.mtime < cutoff || rank >= MAX_RESULTS_PER_SESSION || i >= MAX_RESULTS_STORED) {
+        rmSync(entry.path, { force: true });
+        summaryCache.delete(entry.path);
+      }
     });
   } catch {
     // Pruning is best-effort.
@@ -178,7 +198,7 @@ export function listResults(sessionId: string): StoredResultSummary[] {
       })
       .filter((result): result is StoredResultSummary => result !== null)
       .sort((a, b) => b.createdAt - a.createdAt)
-      .slice(0, MAX_RESULTS);
+      .slice(0, MAX_RESULTS_PER_SESSION);
   } catch {
     return [];
   }

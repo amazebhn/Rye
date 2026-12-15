@@ -123,10 +123,10 @@ function parseArgs(argv: string[]) {
 
 // ── Config for a throwaway server ────────────────────────────────────────────
 
-type Toml = Record<string, unknown>;
+export type Toml = Record<string, unknown>;
 
-/** A small TOML writer: tables, arrays of tables, strings, numbers, booleans, arrays of those. */
-function toToml(obj: Toml, prefix = ""): string {
+/** A small TOML writer: tables, arrays of tables, strings, numbers, booleans, arrays of those. (Also used by bench/creator/.) */
+export function toToml(obj: Toml, prefix = ""): string {
   const scalar = (v: unknown): string => (typeof v === "string" ? JSON.stringify(v) : Array.isArray(v) ? `[${v.map(scalar).join(", ")}]` : String(v));
   const isTable = (v: unknown) => v !== null && typeof v === "object" && !Array.isArray(v);
   const isTableArray = (v: unknown) => Array.isArray(v) && v.length > 0 && v.every(isTable);
@@ -211,7 +211,7 @@ function benchConfig(mode: string, decision: boolean, tier: Tier): string {
  * freeing it and picking the next could give the same port twice; the server's two listeners then collided
  * and a 3-run benchmark died at chat 104.)
  */
-function freePorts(n: number): number[] {
+export function freePorts(n: number): number[] {
   const held = Array.from({ length: n }, () => Bun.serve({ port: 0, fetch: () => new Response() }));
   const ports = held.map((s) => s.port as number);
   for (const s of held) s.stop(true);
@@ -274,7 +274,7 @@ interface Server {
  * (bench/.snapshots/, ignored by git) so module resolution walks up to the same node_modules as the real
  * code, the package's and the workspace's.
  */
-function snapshotAgentCore(): string {
+export function snapshotAgentCore(): string {
   const parent = join(AGENT_CORE, "bench", ".snapshots");
   mkdirSync(parent, { recursive: true });
   const dir = mkdtempSync(join(parent, "code-"));

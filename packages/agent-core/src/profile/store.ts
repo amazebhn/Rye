@@ -7,10 +7,12 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
+import { backgroundLine, ROLE_MAX } from "@rye/shared";
 import { DATA_DIR } from "../config.js";
 
 export const USER_NAME_MAX = 60;
 export const TONE_NOTE_MAX = 300;
+export { ROLE_MAX };
 
 /** One line of plain text: control characters and runs of whitespace become single spaces. */
 export function cleanUserName(value: string): string {
@@ -62,11 +64,22 @@ export const UserProfileSchema = z.object({
     .transform((v) => v.replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, " ").replace(/\s*\n\s*/g, " ").trim())
     .pipe(z.string().max(TONE_NOTE_MAX, `Keep it to ${TONE_NOTE_MAX} characters or fewer`))
     .default(""),
+  /** What the user does ("Data analyst", or their own words), one line (setup's About you, onboarding.md §5.13). */
+  role: z
+    .string()
+    .transform(cleanUserName)
+    .pipe(z.string().max(ROLE_MAX, `Keep it to ${ROLE_MAX} characters or fewer`))
+    .default(""),
+  /** How technical the user is: "" for not said. */
+  background: z.enum(["", "code", "sql", "none"]).default(""),
 });
 
 export type UserProfile = z.infer<typeof UserProfileSchema>;
 
-export const EMPTY_PROFILE: UserProfile = { name: "", timeZone: "", timeFormat: "auto", tone: "default", toneNote: "" };
+export const EMPTY_PROFILE: UserProfile = { name: "", timeZone: "", timeFormat: "auto", tone: "default", toneNote: "", role: "", background: "" };
+
+// The sentence about role and background is shared with the web app, which shows it under setup's About you.
+export { backgroundLine };
 
 export const USER_PROFILE_FILE = join(DATA_DIR, "user-profile.json");
 
@@ -100,6 +113,8 @@ export function userPromptLine(profile: Partial<UserProfile>): string {
   const lines: string[] = [];
   const name = cleanUserName(profile.name ?? "").slice(0, USER_NAME_MAX);
   if (name) lines.push(`The user's name is ${name}.`);
+  const background = backgroundLine(profile);
+  if (background) lines.push(background);
   const tone = TONE_LINES[(profile.tone ?? "default") as Tone] ?? "";
   if (tone) lines.push(tone);
   const note = (profile.toneNote ?? "").replace(/\s+/g, " ").trim().slice(0, TONE_NOTE_MAX);

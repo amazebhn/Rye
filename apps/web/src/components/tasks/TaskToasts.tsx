@@ -1,4 +1,4 @@
-import React, { useEffect, useSyncExternalStore } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { Bell, CircleAlert, CircleCheck, ListPlus, MessageCircleQuestion, Trash2, X } from "lucide-react";
 import { isClosed, type TaskReminder, type TaskRunNotice } from "@rye/shared";
 import { notifyReminders, notifyServerRun, type ReminderNotice } from "../../utils/notifications";
@@ -18,6 +18,63 @@ import { clockLabel, currentTasks, dayLabel, followTaskEvents, onRunNotice as on
  *
  * More than three reminders at once (the computer was asleep) are one notice, not a stack.
  */
+
+/**
+ * Lift the notices above a chat composer only when one is really under them: a docked composer (not Home's or a
+ * compact one) that is drawn, has size, and spans the notices' column. The lift is its top edge plus a 12px gap,
+ * set as `--task-toast-bottom` on the region; with none, the CSS default (the corner) applies. It used to be a
+ * fixed 152px whenever such a composer existed anywhere in the page, hidden or off to the side, which left a
+ * notice floating halfway up a page with no composer under it. Measured only while a notice shows.
+ */
+function useComposerClearance(regionRef: React.RefObject<HTMLDivElement>, active: boolean) {
+  useLayoutEffect(() => {
+    const region = regionRef.current;
+    if (!region || !active) return;
+    let frame = 0;
+    let last = "";
+    const watched = new Set<Element>();
+    const resize = new ResizeObserver(() => schedule());
+    function measure() {
+      const box = region!.getBoundingClientRect();
+      let lift = 0;
+      for (const el of document.querySelectorAll(".input-bar-wrap:not(.input-bar-wrap--hero):not(.input-bar-wrap--compact)")) {
+        if (!watched.has(el)) {
+          watched.add(el);
+          resize.observe(el);
+        }
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) continue;
+        if (rect.right <= box.left || rect.left >= box.right) continue;
+        if (rect.top >= window.innerHeight || rect.bottom <= 0) continue;
+        if ((el as HTMLElement).closest("[hidden], [inert], .chat-search-overlay")) continue;
+        lift = Math.max(lift, Math.round(window.innerHeight - rect.top + 12));
+      }
+      const value = lift > 0 ? `${lift}px` : "";
+      if (value === last) return;
+      last = value;
+      if (value) region!.style.setProperty("--task-toast-bottom", value);
+      else region!.style.removeProperty("--task-toast-bottom");
+    }
+    function schedule() {
+      if (frame) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = 0;
+        measure();
+      });
+    }
+    measure();
+    const mutations = new MutationObserver(schedule);
+    mutations.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "hidden", "style"] });
+    window.addEventListener("resize", schedule);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      resize.disconnect();
+      mutations.disconnect();
+      window.removeEventListener("resize", schedule);
+      region.style.removeProperty("--task-toast-bottom");
+    };
+  }, [regionRef, active]);
+}
 
 interface ToastAction {
   label: string;
@@ -201,8 +258,10 @@ export default function TaskToasts() {
     }
   }), []);
   const visible = shown.slice(-MAX_SHOWN);
+  const regionRef = useRef<HTMLDivElement>(null);
+  useComposerClearance(regionRef, visible.length > 0);
   return (
-    <div className="task-toast-region" role="status" aria-live="polite">
+    <div ref={regionRef} className="task-toast-region" role="status" aria-live="polite">
       {visible.map((toast) => (
         <div key={toast.key} className="folder-toast task-toast" role="group" aria-label={toast.title}>
           {React.createElement(ICONS[toast.icon], { size: 16, className: "folder-toast-icon", "aria-hidden": true })}

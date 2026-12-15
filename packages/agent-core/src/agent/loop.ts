@@ -35,6 +35,7 @@ import {
   LOAD_TOOLS_TOOL_NAME,
   SQL_GROUP,
   BITE_AUTHORING_GROUP,
+  BOARD_GROUP,
   forgetToolGroups,
   formatGroupList,
   getRememberedToolGroups,
@@ -75,6 +76,7 @@ import {
   stripTurnContext,
 } from "./turn-context.js";
 import { RYE_OWNER, journalForTurn } from "../journal/service.js";
+import { boardForTurn, boardOfSession } from "../boards/agent.js";
 import type { AgentDefinition } from "../agents/store.js";
 import { turnModelFor } from "../agents/turns.js";
 import { readAgentSettings, subagentReminder } from "../agents/settings.js";
@@ -866,7 +868,8 @@ async function* runAgentTurn(
   /** SOPs and tools the user pointed this message at. */
   refs?: ContextRef[],
   /** `voice`: the message came from voice mode; the turn context asks for a reply that reads well aloud. */
-  turnOptions?: { voice?: boolean },
+  // `intro`: setup's note for a chat's first turn after "Start chatting" (setup/intro.ts), in this turn's context only.
+  turnOptions?: { voice?: boolean; intro?: string },
 ): AsyncGenerator<AgentEvent> {
   const settings = getSettings();
   // In PII mode the log gets tokens, like everything else that isn't the user's own view (piiLogged).
@@ -925,7 +928,9 @@ async function* runAgentTurn(
   // Only core tools plus the selected groups are sent; the agent can load more with load_tools_tool.
   // Selection may call the decision model, so it runs alongside the SOP search.
   // Hidden groups (the bite authoring chat's) exist only for a low-context run, which gets exactly its own groups.
-  const toolGroups = getToolGroups({ hidden: agent?.skip_base_prompt === true });
+  // A board's chat (boards/agent.ts) also gets the hidden `board` group; every other chat's groups are unchanged.
+  const onBoard = agent?.skip_base_prompt === true || systemPromptSuffix ? null : boardOfSession(sessionId);
+  const toolGroups = getToolGroups({ hidden: agent?.skip_base_prompt === true, include: onBoard ? [BOARD_GROUP] : [] });
   const optionalGroups = toolGroups.filter((g) => g.id !== CORE_GROUP);
   // A low-context agent (skip_base_prompt) gets only its own instructions and exactly the tool groups
   // chosen for it: no automatic core group, no group selection, no on-demand loading.
@@ -1017,6 +1022,12 @@ async function* runAgentTurn(
     sessionId,
   });
   for (const g of journalGroups) enabledGroups.add(g);
+  // A board's chat: its outline (whole on the first turn, then what changed) and the board tools, every turn.
+  const boardTurn = onBoard
+    ? boardForTurn({ sessionId, lean: leanAgent, authoring: Boolean(systemPromptSuffix), history, refs: refs ?? [] })
+    : null;
+  if (boardTurn) for (const g of boardTurn.groups) enabledGroups.add(g);
+  if (boardTurn?.note) log("info", `attaching the board's ${boardTurn.note.startsWith("Board outline") ? "outline" : "changes"} (~${Math.ceil(boardTurn.note.length / 4)} tokens)`);
   if (journal) log("info", `attaching the journal's glimpse (~${Math.ceil(journal.length / 4)} tokens) and the ${journalGroups.join(", ")} tools`);
   log("info", `tool groups: ${[...(leanAgent ? [] : [CORE_GROUP]), ...enabledGroups].join(", ") || "none"}${leanAgent ? " (low-context agent)" : ""}`);
   // The tools were picked by keyword because the decision model couldn't be asked: the reply's details say so, since
@@ -1167,9 +1178,11 @@ async function* runAgentTurn(
   const activeGoal = goals.active(sessionId);
   const turnContext = buildTurnContext({
     notes: [
+      ...(turnOptions?.intro ? [turnOptions.intro] : []),
       ...(activeGoal ? [goalNote(activeGoal)] : []),
       ...(earlierSpeakers ? [earlierSpeakers] : []),
       ...(journal ? [journal] : []),
+      ...(boardTurn?.note ? [boardTurn.note] : []),
       ...(mcpConfigDecision ? [`**MCP configuration result:** ${mcpConfigDecision}\nReport this result clearly to the user.`] : []),
       ...(codeStart ? [codeStart.note] : []),
       ...(attached.note ? [attached.note] : []),
@@ -1973,6 +1986,7 @@ async function* runAgentTurn(
             maxResultChars: resultCharLimit(model.contextWindow),
             callId: block.id,
             asked: userMessage.slice(0, 500),
+            ...(leanAgent ? { exactGroups: [...enabledGroups] } : {}),
           }),
           timeout,
         ]));

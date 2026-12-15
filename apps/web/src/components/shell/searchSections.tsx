@@ -9,7 +9,9 @@ import { ChatStatusMarks, useCodeActivityByChat } from "./ChatStatus";
 import { clockOptions } from "../../utils/clock";
 import { Circle, CircleCheck } from "lucide-react";
 import { formatTaskRef, groupTasks, isClosed, parseTaskRef, taskIsLate, taskWhen, type Task } from "@rye/shared";
-import { openAppPath, taskPath } from "../../utils/routes";
+import { boardPath, openAppPath, taskPath } from "../../utils/routes";
+import { LayoutDashboard } from "lucide-react";
+import { useBoards } from "../../utils/boardsApi";
 import { searchTasksWithComments, useSearchTaskComments, useTasks, whenLabelFull, type TaskCommentMatch } from "../../utils/tasksApi";
 import { findQuery, type SearchTabId } from "./searchTabs";
 
@@ -539,6 +541,38 @@ export function useTasksSection({ query: q, terms, full }: SearchInput): SearchS
           </div>
         );
       }),
+  };
+}
+
+// ── Boards (matched in the browser) ──────────────────────────────────────
+
+const BOARD_LIMIT = { all: 6, full: 50 };
+
+/** Boards whose title holds every word; under its own tab before a query, every board, newest first. */
+export function useBoardsSection({ query: q, terms, full }: SearchInput): SearchSection {
+  const { boards } = useBoards();
+  const limit = full ? BOARD_LIMIT.full : BOARD_LIMIT.all;
+  const found = useMemo(() => {
+    if (!boards) return [];
+    if (!q) return full ? boards : [];
+    return boards.filter((b) => terms.every((t) => b.title.toLowerCase().includes(t)));
+  }, [boards, q, terms, full]);
+  const matches = found.slice(0, limit);
+  return {
+    id: "boards",
+    label: "Boards",
+    tab: "boards",
+    more: moreLine(found.length - matches.length, "board", "boards", "boards", full, limit),
+    summary: q && matches.length > 0 ? `${matches.length} ${matches.length === 1 ? "board" : "boards"}` : undefined,
+    options: matches.map((b) => ({ key: `board:${b.id}`, open: () => openAppPath(boardPath(b.id)) })),
+    render: (optionProps) =>
+      matches.map((b) => (
+        <div key={b.id} {...optionProps(`board:${b.id}`)} data-kind="chat">
+          <LayoutDashboard size={15} aria-hidden="true" />
+          <span className="chat-search-title-text"><Highlighted text={b.title} terms={terms} /></span>
+          <span className="chat-search-when">{b.cardCount} card{b.cardCount === 1 ? "" : "s"}</span>
+        </div>
+      )),
   };
 }
 

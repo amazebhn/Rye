@@ -8,18 +8,23 @@ import { Type } from "typebox";
 import { getTools } from "./index.js";
 import { getCustomToolDefs } from "./custom.js";
 import { parseToolName } from "../mcp/client.js";
+import { BITES_GROUP } from "./bites.js";
 
 export const CORE_GROUP = "core";
 export const SUBAGENTS_GROUP = "subagents";
 export const SQL_GROUP = "sql";
 export const BITE_AUTHORING_GROUP = "bite_authoring";
+/** A board's chat only (tools/boards.ts, boards/agent.ts): hidden, added by the loop when the chat has a board. */
+export const BOARD_GROUP = "board";
+/** Bites from any chat (tools/bites.ts); the authoring chat has it too, beside its hidden group. */
+export { BITES_GROUP };
 /**
  * Groups only a dedicated chat loads, by giving a low-context run exactly that group (the bite authoring chat,
  * bites/authoring.ts). `getToolGroups()` leaves them out unless asked, so they are never in the group list every
  * prompt carries (load_tools_tool's description, "More tools"), never picked by keyword or the decision model, and
  * never loadable from another chat. That keeps every other chat's prompt exactly as it was.
  */
-export const HIDDEN_GROUPS: ReadonlySet<string> = new Set([BITE_AUTHORING_GROUP]);
+export const HIDDEN_GROUPS: ReadonlySet<string> = new Set([BITE_AUTHORING_GROUP, BOARD_GROUP]);
 
 /**
  * Groups that come along with another: an investigation (SQL, code, AWS) gets the investigation log's tools,
@@ -125,8 +130,12 @@ const STATIC_GROUPS: Array<{ id: string; description: string; tools: string[] }>
     description: "the user's tasks, todos and reminders: list, read, add, change, complete",
     tools: ["list_tasks_tool", "read_task_tool", "create_task_tool", "update_task_tool", "complete_task_tool"],
   },
-  // Hidden (HIDDEN_GROUPS): only the bite authoring chat has it (bites/authoring.ts).
-  { id: BITE_AUTHORING_GROUP, description: "define bites: identifiers Rye underlines", tools: ["read_bite_tool", "save_bite_tool", "bite_catalog_tool"] },
+  // Bites (tools/bites.ts): any chat may list, read and (when the user asks) save them.
+  { id: BITES_GROUP, description: "identifiers Rye underlines in chats: list, read, create, edit", tools: ["list_bites_tool", "read_bite_tool", "save_bite_tool"] },
+  // Hidden (HIDDEN_GROUPS): only the bite authoring chat has it, together with `bites` (bites/authoring.ts).
+  { id: BITE_AUTHORING_GROUP, description: "find where a bite's values live", tools: ["bite_catalog_tool"] },
+  // Hidden (HIDDEN_GROUPS): only a board's own chat has it (agent/loop.ts asks for it with `include`).
+  { id: BOARD_GROUP, description: "read and change this chat's board", tools: ["board_read_tool", "board_edit_tool"] },
   {
     id: "artifacts",
     description: "save downloadable files for the user: handoff docs, reports, Markdown, CSV exports, Word, JSON",
@@ -180,11 +189,14 @@ export function buildToolGroups(allTools: Tool[], customToolNames: Set<string> =
 
 /**
  * Groups for the live tool registry (built-ins, installed custom tools, connected MCP servers). Hidden groups
- * (`HIDDEN_GROUPS`) only with `hidden: true`, which only a low-context run asks for.
+ * (`HIDDEN_GROUPS`) only with `hidden: true`, which only a low-context run asks for, or named in `include` (a board's
+ * chat asks for `board`).
  */
-export function getToolGroups(opts: { hidden?: boolean } = {}): ToolGroup[] {
+export function getToolGroups(opts: { hidden?: boolean; include?: readonly string[] } = {}): ToolGroup[] {
   const groups = buildToolGroups(getTools(), new Set(getCustomToolDefs().map((t) => t.name)));
-  return opts.hidden ? groups : groups.filter((g) => !HIDDEN_GROUPS.has(g.id));
+  if (opts.hidden) return groups;
+  const include = new Set(opts.include ?? []);
+  return groups.filter((g) => !HIDDEN_GROUPS.has(g.id) || include.has(g.id));
 }
 
 /** "mysql (MySQL queries, …), aws (…)" — every group except core and the hidden ones. */
@@ -361,6 +373,8 @@ const KEYWORD_RULES: Record<string, RegExp[]> = {
   ],
   // The Tasks page: todos, reminders ("remind me to…"), things to do later, and a task named by its number ("T-12").
   tasks: [/\b(tasks?|to-?dos?|remind(s|ed|er|ers)?|schedul(e|es|ed|ing))\b/i, /(?<![\w-])T-\d{1,7}\b/],
+  // Bites: "make order numbers a bite", "stop underlining these", "add a lookup card".
+  [BITES_GROUP]: [/\b(bites?|underlin(e|es|ed|ing)|hover ?cards?|lookup cards?)\b/i],
   artifacts: [
     /\b(artifacts?|documents?|docx|word docs?|markdown|csv|spreadsheets?|exports?|downloadable|handoffs?|hand[- ]offs?|write[- ]?ups?)\b/i,
     /\b(md|json|text|txt|word)\s+files?\b/i,

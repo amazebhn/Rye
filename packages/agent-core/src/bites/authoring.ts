@@ -4,8 +4,9 @@
  * `system_prompt_suffix` and run on the `extraction` task model ("SOP & Skill capture").
  *
  * **It is narrow.** Unlike those chats it isn't Rye's general loop with its core tools: `POST /chat/` runs it as a
- * low-context run (`skip_base_prompt`) with exactly the hidden `bite_authoring` group (tools/bites.ts): read and save
- * a bite, and search the catalog's table and column names. No SQL tool, no memory, no Rye base prompt. It never runs
+ * low-context run (`skip_base_prompt`) with exactly the hidden `bite_authoring` group (search the catalog's table and
+ * column names) and the ordinary `bites` group (list, read and save a bite; tools/bites.ts, which any chat may load).
+ * No SQL tool, no memory, no Rye base prompt. It never runs
  * a lookup or a sampling query (the user: "no sample queries").
  *
  * The web app names the mode in the suffix's first line ("You are in BITE CREATION MODE." / "… EDITING MODE." with
@@ -15,7 +16,7 @@
 
 import type { AgentDefinition } from "../agents/store.js";
 import { BITE_AUTHORING_GROUP } from "../tools/groups.js";
-import { BITE_AUTHOR_ID } from "../tools/bites.js";
+import { BITE_AUTHOR_ID, BITE_RECOGNIZER_HELP, BITES_GROUP } from "../tools/bites.js";
 
 export { BITE_AUTHOR_ID };
 
@@ -26,10 +27,9 @@ export const BITE_AUTHOR_INSTRUCTIONS = [
   "",
   "A bite has: a name; a one-line description; a recognizer (how a value is spotted); the columns that hold such values; and up to 5 lookups (one SELECT each, with :value where the value goes, and the columns its card shows).",
   "",
-  "Recognizers, best first:",
-  "- shape: prefixes (e.g. ['ORD-']) then parts, each {chars: digit|upper|lower|alpha|alnum|hex, min, max} or {literal: '-'}; optionally check: luhn|mod97 and ignoreCase. A shape too generic to be an identifier (a bare short number, letters only) is refused: add a prefix or a check.",
-  "- builtin: type email, uuid, ip, card, iban or phone. An IP bite has no lookups (its card links to an IP lookup site).",
-  "- regex: one whole value, only when a shape can't say it.",
+  BITE_RECOGNIZER_HELP,
+  "",
+  "These instructions are the bites guide: don't call guide_tool.",
   "",
   "Rules:",
   "1. Work from what the user tells you and their example values. Ask one short question when something essential is missing (what it looks like, or which table holds it); otherwise save.",
@@ -52,7 +52,8 @@ export function authoringAgentFor(suffix: string | undefined | null): AgentDefin
     avatar: { kind: "gradient", value: "ocean" },
     model: null,
     env: null,
-    tool_groups: [BITE_AUTHORING_GROUP],
+    // The catalog (hidden, its own) and the ordinary bite tools (list, read, save).
+    tool_groups: [BITE_AUTHORING_GROUP, BITES_GROUP],
     skip_base_prompt: true,
     chat_id: null,
     created_at: at,

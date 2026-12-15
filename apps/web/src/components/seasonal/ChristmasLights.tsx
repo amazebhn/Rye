@@ -2,7 +2,7 @@ import React, { useMemo } from "react";
 import { BULB_STYLES, BULBS, type BulbSpec, type BulbStyle } from "./bulbs";
 import { spread, Sprite } from "./pixel";
 import {
-  BAUBLE_COLS, GARLAND_BELOW, HALO, HOLLY_COLS, HOLLY_ROWS, hollyRise, wireY,
+  BAUBLE_COLS, bulbHitBoxes, GARLAND_BELOW, HALO, HOLLY_COLS, HOLLY_ROWS, hollyRise, wireY,
   type Bauble, type Light, type StringLayout, type StringPlan,
 } from "./wire";
 
@@ -16,6 +16,9 @@ import {
  * Nothing moves position. Each light's glow brightens and dims slowly on its own beat, and now and then one dims
  * almost out and comes back; a few specks of tinsel catch the light (seasonal.css: opacity only). Under reduced motion
  * every light is lit and still.
+ *
+ * A click on a bulb hangs the next bulb style (the user: "What if the bulb styles just cycle when I click the strand
+ * and we just save it locally"); the swap is instant. Only the bulbs take the pointer, nothing else in the layer.
  */
 
 // The bulbs are sprites in bulbs.ts (the mini bulb the user chose over round fairy lights, and the other styles to
@@ -237,9 +240,17 @@ function BaubleOn({ b, px, className = "" }: { b: Bauble; px: number; className?
   );
 }
 
-export default function ChristmasLights({ layout, px, away }: { layout: StringLayout; px: number; away: boolean }) {
+export default function ChristmasLights({ layout, px, away, onCycle }: {
+  layout: StringLayout;
+  px: number;
+  away: boolean;
+  /** A click on a bulb: hang the next bulb style (prefs.ts). */
+  onCycle?: () => void;
+}) {
   const { plan, floating } = layout;
+  const hint = `Bulbs: ${BULBS[plan.bulb].label} · click for another`;
   const garland = useMemo(() => garlandRows(plan), [plan]);
+  const hits = useMemo(() => bulbHitBoxes(plan, px), [plan, px]);
   if (plan.cols < 40) return null;
   return (
     <div className="seasonal-lights">
@@ -250,7 +261,9 @@ export default function ChristmasLights({ layout, px, away }: { layout: StringLa
         ))}
       </span>
       {plan.baubles.map((b) => <BaubleOn key={`b${b.centre}`} b={b} px={px} />)}
-      {floating.map((b, i) => <BaubleOn key={`f${i}`} b={b} px={px} className={` is-floating${away ? " is-away" : ""}`} />)}
+      {/* Keyed by place: one that moves to another gap (the edge settled elsewhere, other bulbs hung) is a new one
+          and fades in there (seasonal.css), rather than jumping. */}
+      {floating.map((b) => <BaubleOn key={`f${b.centre}`} b={b} px={px} className={` is-floating${away ? " is-away" : ""}`} />)}
       {plan.lights.flatMap((l) => leadRuns(l).map(([x, y, rows]) => (
         <span key={`w${l.attach}-${x}`} className="seasonal-thread" style={{ left: x * px, top: y * px, width: px, height: rows * px }} />
       )))}
@@ -292,6 +305,23 @@ export default function ChristmasLights({ layout, px, away }: { layout: StringLa
           <Sprite rows={HOLLY} classes={HOLLY_CLASSES} px={px} />
         </span>
       ))}
+      {onCycle && hits.map((box, i) => {
+        // The only things in the layer that take the pointer (seasonal.css): a small box round each bulb, never above
+        // the header's rule (`bulbHitBoxes`), so the holly and the gaps between bulbs stay click-through. Decoration,
+        // so out of the tab order; Settings → Advanced → Seasonal decorations picks a style too.
+        return (
+          <span
+            key={`c${plan.lights[i].centre}`}
+            className="seasonal-bulb-hit"
+            title={hint}
+            style={{ left: box.left, top: box.top, width: box.width, height: box.height }}
+            onClick={(e) => {
+              e.stopPropagation();
+              onCycle();
+            }}
+          />
+        );
+      })}
     </div>
   );
 }

@@ -12,6 +12,7 @@ import {
   GitBranch,
   Globe,
   MessageCircleQuestion,
+  ScanText,
   Search,
   SquareTerminal,
   Ticket,
@@ -19,7 +20,8 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react";
-import { codeToolSummary, isToolError, toolDetail, toolLabel, type CodeToolSummary } from "../../utils/toolLabel";
+import { codeToolSummary, isToolError, savedBite, toolDetail, toolLabel, type CodeToolSummary } from "../../utils/toolLabel";
+import { openBiteEditor } from "../../utils/bitesApi";
 import ResultTable from "../results/ResultTable";
 import { ARTIFACT_MARKER_ALL } from "../artifacts/ArtifactCard";
 import { CODE_SESSION_MARKER_ALL } from "../code/CodeSessionCard";
@@ -79,6 +81,7 @@ function toolIcon(name: string): LucideIcon {
   if (/search|symbol|list_repos/.test(name)) return Search;
   if (/sop|skill|artifact|stack_trace|log_to_source/.test(name)) return FileText;
   if (/memor|remember|forget/.test(name)) return Brain;
+  if (/_bites?_tool$/.test(name)) return ScanText;
   if (name === "ask_user_tool") return MessageCircleQuestion;
   if (name === "spawn_subagents_tool" || name === "subagent_results_tool") return Workflow;
   return Wrench;
@@ -181,6 +184,28 @@ function ToolResult({ tc, sessionId, onNewChat }: ResultProps) {
   );
 }
 
+/**
+ * A bite the agent saved (save_bite_tool): what it recognises and how its samples did, without the definition's
+ * JSON, and the way to its editor, where the lookup can be tried.
+ */
+function SavedBiteResult({ tc, id }: { tc: ToolCall; id: number }) {
+  const lines = (tc.result ?? "").split("\n").slice(1).filter((l) => l.trim());
+  return (
+    <div className="tool-result tool-result--bite">
+      {lines.length > 0 && (
+        <div className="tool-bite-lines">
+          {lines.map((line, i) => (
+            <p key={i} className={i === 0 ? "tool-bite-line tool-bite-line--first" : "tool-bite-line"}>{line}</p>
+          ))}
+        </div>
+      )}
+      <button type="button" className="btn btn--sm btn--ghost tool-result-action tool-bite-open" onClick={() => openBiteEditor({ kind: "edit", id })}>
+        <ScanText size={13} aria-hidden="true" /> Open in Settings → Bites
+      </button>
+    </div>
+  );
+}
+
 interface Props extends ResultProps {
   status: ToolStatus;
 }
@@ -196,6 +221,15 @@ export function ToolDetails({ tc, sessionId, status, onNewChat, className = "too
     return (
       <div className={className}>
         <SubagentList tc={tc} status={status} sessionId={sessionId} snapshot={tc.name === SUBAGENT_RESULTS_TOOL} />
+      </div>
+    );
+  }
+  // A bite saved from the chat: a compact result and its editor, instead of the definition's raw arguments.
+  const bite = tc.name === "save_bite_tool" ? savedBite(tc.result) : null;
+  if (bite) {
+    return (
+      <div className={className}>
+        <SavedBiteResult tc={tc} id={bite.id} />
       </div>
     );
   }

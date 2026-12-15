@@ -1,11 +1,10 @@
 import React, { lazy, Suspense, useLayoutEffect, useRef, useState } from "react";
 import { useIsMobile } from "../../utils/viewport";
-import { bulbStyleFrom, type BulbStyle } from "./bulbs";
 import ChristmasLights from "./ChristmasLights";
 import HalloweenBats, { BAT_ROWS } from "./HalloweenBats";
 import NewYearConfetti, { CONFETTI_DEPTH, useConfettiBurst } from "./NewYearConfetti";
 import { useDrawnPixel } from "./pixel";
-import { useSeason, useSeasonalOn } from "./prefs";
+import { cycleBulbStyle, useBulbStyle, useSeason, useSeasonalOn } from "./prefs";
 import type { SeasonId } from "./seasons";
 import { batPlaces, hollyRise, layoutString } from "./wire";
 
@@ -27,22 +26,10 @@ function previewSeed(): number | undefined {
 }
 
 /**
- * Development only: `localStorage["rye-season-bulb"] = "c9"` (or "mini", "c7", "vintage", "globe") hangs other bulbs
- * on the string (bulbs.ts; `BULB_STYLE` is the one shipped), so the user can try each. Ignored in a build.
- */
-function previewBulb(): BulbStyle | undefined {
-  if (!import.meta.env.DEV) return undefined;
-  try {
-    return bulbStyleFrom(localStorage.getItem("rye-season-bulb"));
-  } catch {
-    return undefined;
-  }
-}
-
-/**
  * Today's seasonal decoration, hanging under the top bar it is mounted in (ChatHeader): nothing when the setting is
- * off or no season is up. One absolutely placed layer under the bar's rule that takes no pointer and is never laid
- * out, so the bar and the page under it don't move; not printed (print.css), and still and lit under reduced motion.
+ * off or no season is up. One absolutely placed layer under the bar's rule that takes no pointer (but for the
+ * Christmas string's bulbs, whose click hangs the next bulb style: ChristmasLights) and is never laid out, so the bar
+ * and the page under it don't move; not printed (print.css), and still and lit under reduced motion.
  * Christmas and New Year add a very light snow (SeasonalSnow), under the same switch.
  */
 export default function SeasonalDecoration() {
@@ -108,10 +95,11 @@ function Layer({ id }: { id: SeasonId }) {
   const phone = useIsMobile();
   const burst = useConfettiBurst(id === "newyear");
   const { edges, leftMoving } = useSettledEdges(ref);
+  const bulb = useBulbStyle();
 
   const width = edges ? edges.right - edges.left : 0;
   const string = edges && id !== "halloween"
-    ? layoutString(edges.left, edges.right, px, phone, { seed: previewSeed(), bulb: previewBulb() })
+    ? layoutString(edges.left, edges.right, px, phone, { seed: previewSeed(), bulb })
     : null;
   const rows = id === "halloween" ? BAT_ROWS : string && string.plan.cols >= 40 ? string.rows : 0;
   // The holly's leaves rise above the rule, over the header: the layer starts that much higher (seasonal.css) and
@@ -146,7 +134,7 @@ function Layer({ id }: { id: SeasonId }) {
         <div className="seasonal-scene" style={scene}>
           {id === "halloween"
             ? width / px >= 40 && <HalloweenBats places={batPlaces(edges.left, edges.right, px, phone)} origin={origin} px={px} away={leftMoving} />
-            : string && <ChristmasLights layout={string} px={px} away={leftMoving} />}
+            : string && <ChristmasLights layout={string} px={px} away={leftMoving} onCycle={() => cycleBulbStyle(bulb)} />}
           {burst && <NewYearConfetti width={sceneWidth} px={px} />}
         </div>
       )}

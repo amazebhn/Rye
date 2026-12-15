@@ -17,6 +17,7 @@ import {
 } from "recharts";
 import { BarChart3, Table2 } from "lucide-react";
 import { MAX_POINTS, formatValue, parseChartSpec, plotRows, type ChartRow, type ChartSpec } from "../../utils/chartSpec";
+import PinToBoardMenu, { standaloneChart } from "../board/PinToBoard";
 
 /** The chat session a reply belongs to, so a chart can load a stored result (res_…) by id. */
 export const ChartSessionContext = createContext<string>("");
@@ -191,7 +192,7 @@ function DataTable({ spec, rows }: { spec: ChartSpec; rows: ChartRow[] }) {
 export default function ChartBlock({ source }: { source: string }) {
   const parsed = useMemo(() => parseChartSpec(source), [source]);
   if (!parsed.ok) return <ChartFallback source={source} error={parsed.error} />;
-  return <ChartFigure spec={parsed.spec} />;
+  return <ChartFigure spec={parsed.spec} source={source} />;
 }
 
 // While a reply streams the JSON is incomplete; show a quiet placeholder instead of flashing the raw text.
@@ -211,7 +212,7 @@ function ChartFallback({ source, error }: { source: string; error: string }) {
   );
 }
 
-function ChartFigure({ spec }: { spec: ChartSpec }) {
+function ChartFigure({ spec, source }: { spec: ChartSpec; source: string }) {
   const sessionId = useContext(ChartSessionContext);
   const { rows: sourceRows, total, error } = useRows(spec, sessionId);
   const [view, setView] = useState<"chart" | "table">("chart");
@@ -233,6 +234,13 @@ function ChartFigure({ spec }: { spec: ChartSpec }) {
             <Table2 size={13} aria-hidden="true" />
           </button>
         </span>
+        {/* In a chat that isn't a board's own (BoardPinContext): the chart, with its rows inline, as a board card. */}
+        <PinToBoardMenu
+          className="chart-block-pin"
+          size={13}
+          name={spec.title ?? "Chart"}
+          build={async () => ({ card: { kind: "chart", title: spec.title ?? spec.y.join(", "), data: { chart: await standaloneChart(source, sessionId) } } })}
+        />
       </figcaption>
       {error ? (
         <div className="chart-block-note">{error}</div>

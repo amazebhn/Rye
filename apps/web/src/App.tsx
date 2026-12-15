@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo } from "react";
 import { mergePiiStats, type GoalState, type PendingPrompt, type SSEEvent } from "@rye/shared";
 import { rememberChatPii, useChatPii } from "./utils/pii";
 
@@ -8,6 +8,7 @@ import { isPermissionPrompt } from "./utils/approval";
 import { addPendingCall, startCall, withoutPendingCalls } from "./utils/pendingCalls";
 import { applySubagentUpdate, settleSubagents } from "./utils/subagents";
 import { onSyncMessage, publish, useSyncRefresh } from "./utils/sync";
+import { FIRST_MESSAGE_KEY } from "./utils/setupApi";
 import { useSops } from "./contexts/SopContext";
 import { useSkills } from "./contexts/SkillContext";
 import { useMemories } from "./contexts/MemoryContext";
@@ -16,6 +17,7 @@ import { useEnv } from "./contexts/EnvContext";
 import Sidebar from "./components/shell/Sidebar";
 import { SidebarControlContext, type SidebarControl } from "./components/shell/SidebarButton";
 import { useIsMobile } from "./utils/viewport";
+import { focusComposerAtEnd } from "./utils/focusComposer";
 import ChatSearchModal from "./components/shell/ChatSearch";
 import ChatHeader from "./components/chat/ChatHeader";
 import MessageList from "./components/chat/MessageList";
@@ -31,11 +33,15 @@ import HomeToday from "./components/tasks/HomeToday";
 import TaskToasts, { showTaskToast } from "./components/tasks/TaskToasts";
 import { TaskSourceContext } from "./components/tasks/addAsTask";
 import TaskChatBadge from "./components/tasks/TaskChatBadge";
+import BoardDock, { BoardChatBadge } from "./components/board/BoardDock";
+import { BoardPickHost, BoardPinContext } from "./components/board/PinToBoard";
+import { createBoard } from "./utils/boardsApi";
+import { cardLabel, type BoardCard } from "@rye/shared";
 import { onRunChatChanged, settleServerRun, useServerRunningChats } from "./utils/tasksApi";
 import AgentPanel from "./components/agents/AgentPanel";
 import SettingsPanel, { type SettingsTab } from "./components/settings/SettingsPanel";
 import { ChatExamples, ChatHero } from "./components/chat/ChatHome";
-import ArtifactsPanel, { readArtifactsPinned, rememberArtifactsPinned, useCanPinArtifacts, type ArtifactsView } from "./components/artifacts/ArtifactsPanel";
+import ArtifactsPanel, { readArtifactsPinned, rememberArtifactsPinned, useCanPinArtifacts, type ArtifactsDockMotion, type ArtifactsView } from "./components/artifacts/ArtifactsPanel";
 import { ArtifactsPanelContext, opensMaximized, type ArtifactItem, type ArtifactsPanelControl } from "./components/artifacts/ArtifactsPanelContext";
 import ArtifactViewer from "./components/artifacts/ArtifactViewer";
 import { useChatArtifacts } from "./components/artifacts/useChatArtifacts";
@@ -49,8 +55,9 @@ import { notifyRunEnd, useNotifications } from "./utils/notifications";
 import { useChatFolders } from "./components/shell/useChatFolders";
 import { MAX_ATTACHMENTS, addAndUpload, readyRefs, refForServer, refKey, refLabel, sentAsPending, type AttachmentRef, type ContextRef, type PendingAttachment } from "./utils/attachments";
 import { ADD_CONTEXT_EVENT, type AddContextDetail } from "./utils/contextRefs";
-import { setBitesEnv } from "./utils/bitesApi";
-import { NOTES_PATH, notePagePath, PANEL_PATHS, parseAppPath, redirectMovedPath, settingsPath, sopPath, type AppRoute } from "./utils/routes";
+import { reloadBites, setBitesEnv } from "./utils/bitesApi";
+import { savedBite } from "./utils/toolLabel";
+import { NOTES_PATH, boardPath, notePagePath, PANEL_PATHS, parseAppPath, redirectMovedPath, settingsPath, sopPath, type AppRoute } from "./utils/routes";
 import { markNoteOpened } from "./utils/sidebarNotes";
 import type { ToolFocus } from "./components/settings/ToolsSection";
 import type { VoiceComposerState, VoiceRunObserver } from "./voice/types";
@@ -181,25 +188,6 @@ function isEmptyChatPath(pathname: string): boolean {
   return pathname === "/" || pathname === NEW_CHAT_PATH;
 }
 
-/**
- * Focus the chat's composer (not Quick chat's) with the caret at the end of its text, once the page has drawn it:
- * after ⌘K's Tab, so what was typed in search can be written on at once.
- */
-function focusComposerAtEnd() {
-  requestAnimationFrame(() => requestAnimationFrame(() => {
-    const el = Array.from(document.querySelectorAll<HTMLElement>(".chat-input")).find((input) => !input.closest(".quick-chat, .chat-search-dialog"));
-    if (!el) return;
-    el.focus({ preventScroll: true });
-    const selection = window.getSelection();
-    if (!selection) return;
-    const range = document.createRange();
-    range.selectNodeContents(el);
-    range.collapse(false);
-    selection.removeAllRanges();
-    selection.addRange(range);
-  }));
-}
-
 function chatPath(chatId: string | undefined): string {
   if (chatId) return `/c/${encodeURIComponent(chatId)}`;
   // No chat yet: stay on whichever of the two empty pages is showing.
@@ -222,6 +210,7 @@ function panelForRoute(route: AppRoute): Panel | undefined {
   if (route.kind === "sop") return "sops";
   if (route.kind === "panel") return route.panel;
   if (route.kind === "notes") return "notes";
+  if (route.kind === "board") return "board";
   return undefined;
 }
 
@@ -285,7 +274,8 @@ interface ChatRun {
 }
 
 // Skills are managed in Settings (its "skills" page), not in a panel of their own.
-type Panel = "home" | "chat" | "sops" | "memory" | "notes" | "tasks" | "agents" | "settings";
+// "board" is one board's page, whose docked chat is the open chat (docs/design/board.md); boards have no list page.
+type Panel = "home" | "chat" | "sops" | "memory" | "notes" | "tasks" | "board" | "agents" | "settings";
 
 function markLastPaused(msgs: RenderMessage[]): RenderMessage[] {
   return msgs.map((m, i, arr) => (i === arr.length - 1 ? { ...m, paused: true } : m));
@@ -309,6 +299,29 @@ export default function App() {
   const chatFolders = useChatFolders(chats, setChats);
   const { suggestFolder } = chatFolders;
   const [chatsHydrated, setChatsHydrated] = useState(false);
+  // Setup's "Start chatting" (components/setup/FirstRun.tsx) leaves its first message in sessionStorage and opens /new;
+  // it is sent once the chat list is in, with `intro: true` on that one request (the server adds what is set up).
+  const introNextRef = useRef(false);
+  const takeIntro = (newChat: boolean) => {
+    const intro = introNextRef.current && newChat;
+    introNextRef.current = false;
+    return intro;
+  };
+  useEffect(() => {
+    if (!chatsHydrated) return;
+    let first: string | null = null;
+    try {
+      first = window.sessionStorage.getItem(FIRST_MESSAGE_KEY);
+      window.sessionStorage.removeItem(FIRST_MESSAGE_KEY);
+    } catch {
+      first = null;
+    }
+    if (!first?.trim() || !isEmptyChatPath(window.location.pathname)) return;
+    introNextRef.current = true;
+    void sendMessage(first);
+    // Once, after the chat list arrives.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatsHydrated]);
   // Track whether the initial GET succeeded so we never PUT an empty list on a fetch failure.
   const chatsFetchOk = useRef(false);
   // Last state successfully handed to the server, keyed by chat id.
@@ -516,6 +529,8 @@ export default function App() {
   // Phone width: the sidebar is a drawer over the content with its own open state, so the desktop
   // column's expanded/collapsed state survives resizing between the two. Presentation only.
   const isMobile = useIsMobile();
+  const isMobileRef = useRef(isMobile);
+  isMobileRef.current = isMobile;
   const companion = useCompanion();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const drawerOpenRef = useRef(false);
@@ -582,6 +597,14 @@ export default function App() {
   // sessionId is undefined only while the panel is pinned on a chat without a session (it shows the empty state).
   const [artifactsPanel, setArtifactsPanel] = useState<{ sessionId: string | undefined; view: ArtifactsView } | null>(null);
   const [activePanel, setActivePanel] = useState<Panel>(() => panelForRoute(routeNow()) ?? "chat");
+  // The board on screen (`/boards/<id>`) and its docked chat, which is the open chat while the board shows.
+  const [boardId, setBoardId] = useState<string | null>(() => {
+    const route = routeNow();
+    return route.kind === "board" ? route.id : null;
+  });
+  const [boardChatId, setBoardChatId] = useState<string | null>(null);
+  // The conversation is on screen: a chat's page, or a board's docked chat.
+  const showsChat = activePanel === "chat" || (activePanel === "board" && !!boardChatId);
   // A note opened here counts as recent work for the sidebar's notes (Settings → General → Sidebar), edited or not.
   useEffect(() => {
     if (activePanel === "notes" && notePath) markNoteOpened(notePath);
@@ -616,6 +639,11 @@ export default function App() {
       setSopId(null);
     } else if (route.kind === "notes") {
       setNotePath(route.path);
+    } else if (route.kind === "board") {
+      setBoardId((current) => {
+        if (current !== route.id) setBoardChatId(null);
+        return route.id;
+      });
     }
     return true;
   }, []);
@@ -632,6 +660,9 @@ export default function App() {
   // The chat a reply's "Add as task" links back to. Only a stored chat can be linked to.
   const activeChatTitle = activeChat?.title;
   const taskSource = useMemo(() => (activeChat?.id ? { chatId: activeChat.id, title: activeChatTitle } : null), [activeChat?.id, activeChatTitle]);
+  // Pinning to a board: from any stored chat but a board's own (its agent edits the board itself).
+  const activeBoardId = activeChat?.boardId;
+  const pinSource = useMemo(() => (activeChat?.id && !activeBoardId ? { chatId: activeChat.id, chatTitle: activeChatTitle } : null), [activeChat?.id, activeChatTitle, activeBoardId]);
   const activeRun = activeChatId ? runs[activeChatId] : undefined;
   // Another tab owns this chat's run; show it as busy here but never mirror its stream.
   const remoteRunning = Boolean(activeChatId && !activeRun?.running && remoteRunningIds.has(activeChatId));
@@ -711,29 +742,47 @@ export default function App() {
   const canPinArtifacts = useCanPinArtifacts();
   const [artifactsPinPref, setArtifactsPinPref] = useState(readArtifactsPinned);
   const artifactsPinned = artifactsPinPref && canPinArtifacts && !isMobile;
-  const toggleArtifactsPin = useCallback(() => {
-    setArtifactsPinPref((was) => {
-      rememberArtifactsPinned(!was);
-      return !was;
-    });
-  }, []);
-  // A pinned panel slides shut (artifacts.css, .is-leaving) before it unmounts; a floating one just goes.
-  const [artifactsLeaving, setArtifactsLeaving] = useState(false);
+  // The docked column moves like the left sidebar (artifacts.css): it slides open (`in`) and shut (`out`, then it is
+  // unmounted), a floating card being pinned stays put while the chat eases narrower (`pin`), and an unpinned one
+  // floats at once while a spacer gives the column's room back to the chat (`unpin`). Each is cleared when its
+  // animation ends; none under reduced motion.
+  const [dockMotion, setDockMotion] = useState<ArtifactsDockMotion | "unpin" | null>(null);
   const artifactsLeaveTimer = useRef<number | null>(null);
+  const artifactsOpen = artifactsPanel !== null;
+  const toggleArtifactsPin = useCallback(() => {
+    const next = !artifactsPinPref;
+    rememberArtifactsPinned(next);
+    setArtifactsPinPref(next);
+    if (artifactsOpen && !reducedMotion()) setDockMotion(next ? "pin" : "unpin");
+  }, [artifactsPinPref, artifactsOpen]);
+  // Opened while pinned (from closed, not when it follows another chat): it slides open. Set before paint, so its
+  // first frame is already the start of the slide.
+  const artifactsWasOpen = useRef(artifactsOpen);
+  useLayoutEffect(() => {
+    if (artifactsOpen && !artifactsWasOpen.current && artifactsPinned && !reducedMotion()) setDockMotion("in");
+    artifactsWasOpen.current = artifactsOpen;
+  }, [artifactsOpen, artifactsPinned]);
+  const closeArtifactsNow = useCallback(() => {
+    if (artifactsLeaveTimer.current !== null) window.clearTimeout(artifactsLeaveTimer.current);
+    artifactsLeaveTimer.current = null;
+    setDockMotion(null);
+    setArtifactsPanel(null);
+  }, []);
   const dismissArtifacts = useCallback(() => {
-    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    if (!artifactsPinned || reduced) {
-      setArtifactsPanel(null);
+    if (!artifactsPinned || reducedMotion()) {
+      closeArtifactsNow();
       return;
     }
     if (artifactsLeaveTimer.current !== null) return;
-    setArtifactsLeaving(true);
-    artifactsLeaveTimer.current = window.setTimeout(() => {
-      artifactsLeaveTimer.current = null;
-      setArtifactsLeaving(false);
-      setArtifactsPanel(null);
-    }, 140);
-  }, [artifactsPinned]);
+    setDockMotion("out");
+    // Unmounted when the slide ends (endDockMotion); this is only a backstop for an animationend that never comes
+    // (a hidden tab).
+    artifactsLeaveTimer.current = window.setTimeout(closeArtifactsNow, 1000);
+  }, [artifactsPinned, closeArtifactsNow]);
+  const endDockMotion = useCallback((motion: ArtifactsDockMotion | "unpin") => {
+    if (motion === "out") closeArtifactsNow();
+    else setDockMotion((m) => (m === motion ? null : m));
+  }, [closeArtifactsNow]);
   useEffect(() => () => {
     if (artifactsLeaveTimer.current !== null) window.clearTimeout(artifactsLeaveTimer.current);
   }, []);
@@ -741,7 +790,9 @@ export default function App() {
   // chat has nothing (checked once its lists arrive), and a new chat closes it. Pinned: it stays docked and shows
   // whatever the open chat has, even nothing, so the chat beside it never changes width on its own.
   const artifactsFollowRef = useRef<string | null>(null);
-  useEffect(() => {
+  // Before paint: the panel is drawn only for the chat on show, so a docked one would otherwise vanish for a frame on
+  // a chat switch, the chat jumping wide and back.
+  useLayoutEffect(() => {
     if (!artifactsPanel || artifactsPanel.sessionId === displaySessionId) return;
     if (artifactsPinned) {
       setArtifactsPanel({ sessionId: displaySessionId, view: { kind: "list" } });
@@ -777,8 +828,8 @@ export default function App() {
   }, [displaySessionId]);
   // It belongs to the chat on screen: another chat or page (Back, a notification, a deleted chat) closes it.
   useEffect(() => {
-    if (artifactViewer && (artifactViewer.sessionId !== displaySessionId || activePanel !== "chat")) setArtifactViewer(null);
-  }, [artifactViewer, displaySessionId, activePanel]);
+    if (artifactViewer && (artifactViewer.sessionId !== displaySessionId || !showsChat)) setArtifactViewer(null);
+  }, [artifactViewer, displaySessionId, showsChat]);
   const artifactsControl = useMemo<ArtifactsPanelControl | null>(
     () => (displaySessionId
       ? {
@@ -824,7 +875,7 @@ export default function App() {
   );
   // Stable across token updates, so presence is only announced when the set changes.
   const runningKey = [...runningChatIds].sort().join("\n");
-  const chatOnScreen = activePanel === "chat" ? activeChatId : undefined;
+  const chatOnScreen = showsChat ? activeChatId : undefined;
   // Desktop notifications and the tab title count skip the chat on screen and clear once it is seen.
   useNotifications(chatOnScreen);
   const pickerEnvKey =
@@ -834,10 +885,10 @@ export default function App() {
 
   // Opening a chat clears its unread flag.
   useEffect(() => {
-    if (activePanel !== "chat" || !activeChat?.unread) return;
+    if (!showsChat || !activeChat?.unread) return;
     const id = activeChat.id;
     setChats((prev) => prev.map((c) => (c.id === id ? { ...c, unread: undefined } : c)));
-  }, [activePanel, activeChat?.id, activeChat?.unread]);
+  }, [showsChat, activeChat?.id, activeChat?.unread]);
 
   useEffect(() => {
     try {
@@ -1068,11 +1119,11 @@ export default function App() {
         const dirty = local !== persistedRef.current.get(local.id) && local !== before.get(local.id);
         // An older server copy means our own save hasn't landed yet.
         if (runsRef.current.has(local.id) || dirty || fresh.updatedAt < local.updatedAt) {
-          // Folder fields are server-owned, so they follow the server even when the local record wins.
-          if (local.folderId === fresh.folderId && local.folderSuggestionDismissed === fresh.folderSuggestionDismissed) {
+          // Folder fields and the board are server-owned, so they follow the server even when the local record wins.
+          if (local.folderId === fresh.folderId && local.folderSuggestionDismissed === fresh.folderSuggestionDismissed && local.boardId === fresh.boardId) {
             next.push(local);
           } else {
-            next.push({ ...local, folderId: fresh.folderId, folderSuggestionDismissed: fresh.folderSuggestionDismissed });
+            next.push({ ...local, folderId: fresh.folderId, folderSuggestionDismissed: fresh.folderSuggestionDismissed, boardId: fresh.boardId });
             changed = true;
           }
         } else if (
@@ -1157,7 +1208,7 @@ export default function App() {
   const chatFind = useChatFind({
     chatId: activeChatId,
     messages: displayMessages,
-    available: activePanel === "chat" && !KindView && !searchOpen && displayMessages.length > 0,
+    available: showsChat && !KindView && !searchOpen && displayMessages.length > 0,
     // Search found the message by another form of a word: no literal match there, so show the message as before.
     onMissing: (index) => {
       if (activeChatId) setFocusMessage({ chatId: activeChatId, index, token: Date.now() });
@@ -1360,6 +1411,52 @@ export default function App() {
     setChats((prev) => (prev.some((c) => c.id === chatId) ? prev : normalizeChats([placeholder, ...prev])));
     switchToChat(placeholder);
   }
+  /**
+   * A board's page shows its docked chat (BoardFrame's `onChat`): that chat becomes the open chat without leaving the
+   * board's address. A chat the list doesn't have yet (a board made a moment ago) is read first.
+   */
+  async function showBoardChat(chatId: string | null) {
+    setBoardChatId(chatId);
+    if (!chatId) return;
+    if (!chatsRef.current.some((c) => c.id === chatId)) await refreshChats();
+    const found = chatsRef.current.find((c) => c.id === chatId) ?? remoteRef.current.get(chatId);
+    if (!found) return;
+    setActiveChatId(chatId);
+    setPendingContext(undefined);
+    setSelectedModel(found.model);
+  }
+
+  /** Cards selected on a board are its chat's reference chips: those of that board follow the selection. */
+  const selectBoardCards = useCallback((board: string, cards: BoardCard[]) => {
+    const chatId = boardChatIdRef.current;
+    if (!chatId) return;
+    updateRefs(chatId, (refs) => [
+      ...refs.filter((r) => r.type !== "board_card" || r.board !== board),
+      ...cards.map((c): ContextRef => ({ type: "board_card", board, card: c.number, title: cardLabel(c) })),
+    ]);
+  }, [updateRefs]);
+  const boardChatIdRef = useRef(boardChatId);
+  boardChatIdRef.current = boardChatId;
+
+  async function newBoard() {
+    try {
+      const board = await createBoard();
+      openPage(boardPath(board.id));
+    } catch {
+      // The board list shows nothing new; nothing else to undo.
+    }
+  }
+
+  // While a board shows, its chat stays the open chat (the chat list arriving late must not put another one there).
+  useEffect(() => {
+    if (activePanel !== "board" || !boardChatId || activeChatId === boardChatId) return;
+    if (chats.some((c) => c.id === boardChatId)) setActiveChatId(boardChatId);
+  }, [activePanel, boardChatId, activeChatId, chats]);
+
+  const sidebarChats = useMemo(() => (chats.some((c) => c.boardId) ? chats.filter((c) => !c.boardId) : chats), [chats]);
+  // The boards' chats: never listed as chats, but their board's row in the sidebar carries their marks.
+  const boardChats = useMemo(() => chats.filter((c) => c.boardId), [chats]);
+
   const openChatByIdRef = useRef(openChatById);
   openChatByIdRef.current = openChatById;
   useEffect(() => {
@@ -1452,6 +1549,9 @@ export default function App() {
       setActiveChatId(undefined);
       setBlankChat(true);
       navigate(NEW_CHAT_PATH);
+      // The composer's focus-on-mount never takes focus from the New chat button just clicked (or a chat's open
+      // composer stays mounted): put the caret in it. Not on a phone, where it would pull up the keyboard.
+      if (!isMobileRef.current) focusComposerAtEnd(10);
       return;
     }
     const newChatId = crypto.randomUUID();
@@ -1588,6 +1688,7 @@ export default function App() {
     setBlankChat(false);
     setActivePanel("chat");
     navigate("/");
+    if (!isMobileRef.current) focusComposerAtEnd(10);
   }
 
   async function sendMessage(
@@ -1735,8 +1836,9 @@ export default function App() {
       // The first message of a blank new chat: its greeting floats away instead of vanishing.
       if (blankChat && displayMessages.length === 0) setHeroExitId(chatId);
       setActiveChatId(chatId);
-      // A new chat's first send turns "/" into its URL without adding a history entry.
-      navigate(chatPath(chatId), "replace");
+      // A new chat's first send turns "/" into its URL without adding a history entry. A board's chat keeps the
+      // board's address.
+      if (activePanelRef.current !== "board") navigate(chatPath(chatId), "replace");
     }
 
     let currentSessionId = startSessionId;
@@ -1776,6 +1878,8 @@ export default function App() {
           ...(quick ? { quick: true } : {}),
           // Voice mode: the turn's context asks for a reply that reads well aloud (agent-core turn-context.ts).
           ...(voice ? { voice: true } : {}),
+          // Setup's "Start chatting": the server tells this first turn what is set up (setup/intro.ts).
+          ...(takeIntro(!startSessionId && !quick) ? { intro: true } : {}),
           ...(env ? { env } : {}),
           ...(chatAgentId ? { agent_id: chatAgentId } : {}),
           // The quick chat isn't stored on the server, so an edit or retry sends the messages it rewinds.
@@ -1952,6 +2056,9 @@ export default function App() {
                 void refreshAgents();
                 publish({ kind: "changed", topic: "agents" });
               }
+              // A bite saved from the chat: this tab's matcher re-reads at once, so its underlines appear in this very
+              // reply, and other tabs hear of it (reloadBites publishes; a save through /chat/ isn't a sync topic).
+              if (name === "save_bite_tool" && savedBite(content)) void reloadBites();
               // A file written or a result stored: the Artifacts count and panel pick it up now, not at run end.
               if (/\[rye:(artifact|result):/.test(content)) chatArtifacts.refresh();
               updateMessages((prev) => {
@@ -2333,7 +2440,9 @@ export default function App() {
     <div className="app">
       {(isMobile || sidebarOpen) && (
         <Sidebar
-          chats={chats}
+          // A board's chat lives on its board's page, not in the sidebar's Chats (it stays in `chats`: a chat missing
+          // from that list is deleted on the server).
+          chats={sidebarChats}
           folders={chatFolders.folders}
           onCreateFolder={chatFolders.createFolder}
           onRenameFolder={chatFolders.renameFolder}
@@ -2354,6 +2463,17 @@ export default function App() {
           onOpenSops={fromDrawer(() => openPage(PANEL_PATHS.sops))}
           onOpenMemory={fromDrawer(() => openPage(PANEL_PATHS.memory))}
           onOpenTasks={fromDrawer(() => openPage(PANEL_PATHS.tasks))}
+          onNewBoard={fromDrawer(() => void newBoard())}
+          // Each board is a row of the chat list; its chat stays out of `chats` above but in App's list.
+          onOpenBoard={fromDrawer((id: string) => openPage(boardPath(id)))}
+          activeBoardId={activePanel === "board" ? boardId : null}
+          boardChats={boardChats}
+          onBoardDeleted={(id) => {
+            // Its chat is a plain chat now (the server cleared its board): read the list so it shows among the chats.
+            void refreshChats();
+            if (activePanelRef.current === "board" && boardId === id) goHome();
+          }}
+          onBoardRestored={() => void refreshChats()}
           onOpenNotes={fromDrawer(() => openPage(NOTES_PATH))}
           onOpenNote={fromDrawer((path: string) => openPage(notePagePath(path)))}
           activeNotePath={activePanel === "notes" ? notePath : null}
@@ -2411,7 +2531,7 @@ export default function App() {
             onCreateFolder={chatFolders.createFolder}
             onMoveChats={chatFolders.moveChats}
           />
-        ) : activeChat && KindView ? (
+        ) : activeChat && KindView && activePanel !== "board" ? (
           <KindView
             key={activeChat.id}
             chat={activeChat}
@@ -2432,8 +2552,34 @@ export default function App() {
             }}
           />
         ) : (
-          <>
-        <ChatHeader
+          // On a board's page (`/boards/<id>`) the conversation below is its docked chat, in the board's right column;
+          // the column waits until the open chat is the board's. Anywhere else BoardDock is just its children.
+          <BoardDock
+            board={activePanel === "board" ? boardId : null}
+            chatReady={!!boardChatId && activeChatId === boardChatId}
+            onChat={(chatId) => void showBoardChat(chatId)}
+            onSelectCards={selectBoardCards}
+            agentName={(id) => agentById.get(id)?.name}
+            // The board's top bar is this chat's own header (BoardFrame draws it with the board's name, History and
+            // the board's ⋯ rows): the same props as the ChatHeader below.
+            header={{
+              displaySessionId,
+              contextPct,
+              artifactCount,
+              artifactsOpen: !!artifactsPanel && artifactsPanel.sessionId === displaySessionId,
+              onToggleArtifacts: () => {
+                if (!displaySessionId) return;
+                if (artifactsPanel && artifactsPanel.sessionId === displaySessionId) dismissArtifacts();
+                else setArtifactsPanel({ sessionId: displaySessionId, view: { kind: "list" } });
+              },
+              onHandoff: displaySessionId ? () => void sendMessage(HANDOFF_PROMPT) : undefined,
+              onFind: showsChat && displayMessages.length > 0 ? () => chatFind.open() : undefined,
+              pii: chatPii.available ? { enabled: chatPii.state.enabled, fromDefault: chatPii.state.source === "environment", onChange: chatPii.set } : undefined,
+              env: { value: pickerEnvKey, onChange: changeEnv },
+            }}
+          >
+        {/* On a board's page BoardFrame draws this chat's header (with the board's additions) across the page. */}
+        {activePanel !== "board" && <ChatHeader
           chatTitle={activeChat?.title}
           activeAgent={activeChat?.agentId ? agentById.get(activeChat.agentId) : undefined}
           displaySessionId={displaySessionId}
@@ -2446,12 +2592,16 @@ export default function App() {
             else setArtifactsPanel({ sessionId: displaySessionId, view: { kind: "list" } });
           }}
           onHandoff={displaySessionId ? () => void sendMessage(HANDOFF_PROMPT) : undefined}
-          onFind={activePanel === "chat" && !KindView && displayMessages.length > 0 ? () => chatFind.open() : undefined}
-          titleExtra={activeChat?.kind === "run" ? <TaskChatBadge chatId={activeChatId} chatTitle={activeChat.title} /> : undefined}
+          onFind={showsChat && !KindView && displayMessages.length > 0 ? () => chatFind.open() : undefined}
+          titleExtra={
+            activeChat?.kind === "run" ? <TaskChatBadge chatId={activeChatId} chatTitle={activeChat.title} />
+            : activeChat?.boardId ? <BoardChatBadge boardId={activeChat.boardId} />
+            : undefined
+          }
           pii={chatPii.available ? { enabled: chatPii.state.enabled, fromDefault: chatPii.state.source === "environment", onChange: chatPii.set } : undefined}
           env={{ value: pickerEnvKey, onChange: changeEnv }}
-        />
-        {displayMessages.length === 0 && !blankChat && !activeNeedsLoad ? (
+        />}
+        {displayMessages.length === 0 && !blankChat && !activeNeedsLoad && activePanel !== "board" ? (
           <div className="chat-home">
             <div className="chat-home-inner">
               <ChatHero agent={activeChat?.agentId ? agentById.get(activeChat.agentId) : undefined} />
@@ -2499,6 +2649,8 @@ export default function App() {
         <ArtifactsPanelContext.Provider value={artifactsControl}>
         {/* "Add as task" on replies and selections, linked back to this chat (components/tasks/addAsTask.tsx). */}
         <TaskSourceContext.Provider value={taskSource}>
+        {/* "Pin to board" on results, tables, charts and selections: a chat that isn't a board's own. */}
+        <BoardPinContext.Provider value={activePanel === "board" ? null : pinSource}>
         {activeNeedsLoad && displayMessages.length === 0 ? (
           // Its messages are being fetched: placeholders where they will be (or a quiet error with Retry), with the
           // header and the composer in place around them. Messages this tab already had stay on screen instead.
@@ -2529,6 +2681,7 @@ export default function App() {
           onPromptAnswer={(answer) => answerPrompt(answer)}
         />
         )}
+        </BoardPinContext.Provider>
         </TaskSourceContext.Provider>
         </ArtifactsPanelContext.Provider>
         {/* Find in chat: floats over the top right of the messages, taking no room (styles/find-bar.css). */}
@@ -2569,7 +2722,7 @@ export default function App() {
           // whose run would start from an empty history): Send waits, disabled, and the draft is kept. Not queued: the
           // queue drains when a run ends, and a message sent the moment it loads would go before the user had read it.
           sendBlocked={activeNeedsLoad ? "Loading this chat…" : undefined}
-          onVoiceMode={activeNeedsLoad ? undefined : startVoice}
+          onVoiceMode={activeNeedsLoad || activePanel === "board" ? undefined : startVoice}
           voice={voiceOn ? { state: voiceState, onEnd: endVoice } : undefined}
           input={input}
           loading={loading}
@@ -2607,7 +2760,7 @@ export default function App() {
         />
           </>
         )}
-          </>
+          </BoardDock>
         )}
       </div>
       {searchOpen && (
@@ -2692,7 +2845,7 @@ export default function App() {
           }}
         />
       )}
-      {artifactsPanel && activePanel === "chat" && !KindView && artifactsPanel.sessionId === displaySessionId && (
+      {artifactsPanel && showsChat && !KindView && artifactsPanel.sessionId === displaySessionId && (
         <ArtifactsPanel
           key={artifactsPanel.sessionId ?? "no-session"}
           sessionId={artifactsPanel.sessionId}
@@ -2708,10 +2861,15 @@ export default function App() {
           onClose={dismissArtifacts}
           pinned={artifactsPinned}
           onTogglePin={canPinArtifacts && !isMobile ? toggleArtifactsPin : undefined}
-          leaving={artifactsLeaving}
+          motion={dockMotion === "unpin" ? null : dockMotion}
+          onMotionEnd={endDockMotion}
         />
       )}
-      {artifactViewer && activePanel === "chat" && !KindView && artifactViewer.sessionId === displaySessionId && (
+      {dockMotion === "unpin" && (
+        // Just unpinned: the column's room going back to the chat while the card floats where it was.
+        <div className="artifacts-dock-spacer" aria-hidden="true" onAnimationEnd={() => endDockMotion("unpin")} />
+      )}
+      {artifactViewer && showsChat && !KindView && artifactViewer.sessionId === displaySessionId && (
         <ArtifactViewer
           sessionId={artifactViewer.sessionId}
           data={chatArtifacts}
@@ -2730,6 +2888,7 @@ export default function App() {
       <NotificationNudge />
       {/* Tasks' reminders and notices, in every page: this is also what follows the server's task events. */}
       <TaskToasts />
+      <BoardPickHost />
       {companion !== "off" && (
         <React.Suspense fallback={null}>
           <Companion kind={companion} />

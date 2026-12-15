@@ -1,10 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
-import { BarChart3, Blocks, Bot, Cpu, Plug, Plus, RotateCcw, ScanSearch, ScanText, Settings2, ShieldCheck, SlidersHorizontal, SquareCode, UserRound, Wrench, Zap, type LucideIcon } from "lucide-react";
+import { BarChart3, Blocks, Bot, Cpu, ListChecks, Plug, Plus, RotateCcw, ScanSearch, ScanText, Settings2, ShieldCheck, SlidersHorizontal, SquareCode, UserRound, Wrench, Zap, type LucideIcon } from "lucide-react";
 import CodeSettingsSection from "../code/CodeSettingsSection";
 import { CodeSetupSection } from "../code/CodeSetup";
 import { useCodeAvailable, useCodeSetup } from "../../utils/codeApi";
+import { useSetup } from "../../utils/setupApi";
 import RetrievalSection from "./RetrievalSection";
 import ProviderLogo from "../shared/ProviderLogo";
+import { signedInWords, type SignedIn } from "@rye/shared";
+import SelectMenu, { type SelectOption } from "../shared/SelectMenu";
 import { formatModelName, groupModelsByProvider } from "../../utils/modelNames";
 import type { ChatFolder, ChatRecord } from "../../utils/types";
 import { folderApi, readSuggestFolders, writeSuggestFolders, type CategorizeResponse } from "../shell/useChatFolders";
@@ -24,6 +27,7 @@ import PrivacySection from "./PrivacySection";
 import BitesSection from "./BitesSection";
 import CompanionSetting from "./CompanionSetting";
 import SeasonalSetting from "./SeasonalSetting";
+import RunSetupAgainSetting from "./RunSetupAgainSetting";
 import SidebarSetting from "./SidebarSetting";
 import SearchSetting from "./SearchSetting";
 import type { SettingsPageKey } from "../../utils/routes";
@@ -33,6 +37,8 @@ import { SuggestionRow, shortModelName, type ModelSuggestions } from "./ModelSug
 
 // Lazy so recharts only loads when the Usage page is opened.
 const UsageSection = React.lazy(() => import("./UsageSection"));
+// Setup's checks (components/setup/), with their own stylesheet, loaded when the page is opened.
+const SetupSection = React.lazy(() => import("../setup/SetupSection"));
 
 type Tier = "low" | "medium" | "high";
 type Task = "chat" | "subagent" | "compaction" | "extraction" | "doc_review" | "labels";
@@ -64,6 +70,8 @@ interface DecisionInfo {
 interface OllamaMemoryInfo {
   /** "3 min" */
   helper_keep_alive: string;
+  /** "30 min": how long the decision model stays loaded; null (or missing, an older server) when it isn't Ollama's. */
+  decision_keep_alive?: string | null;
   manage_memory: boolean;
   /** Whether the server process manages it (false: nothing was read). */
   active: boolean;
@@ -76,6 +84,10 @@ interface OllamaMemoryInfo {
 
 interface ModelSettings {
   provider: string;
+  harness?: string;
+  providers?: string[];
+  /** Whose sign-in each hosted provider uses (absent from an older server). */
+  accounts?: { claude: SignedIn; copilot: SignedIn };
   available: string[];
   tiers: Record<Tier, TierInfo>;
   tasks: Record<Task, Tier>;
@@ -120,6 +132,18 @@ const DECISION_PROVIDERS: { key: DecisionProvider; name: string }[] = [
   { key: "chat", name: "Chat model" },
 ];
 
+/** A model list's rows: under each provider's heading, the model's name, found by its id too. */
+function modelOptions(models: string[]): SelectOption[] {
+  return groupModelsByProvider(models).flatMap((group) =>
+    group.models.map((m) => ({ value: m, label: formatModelName(m), group: group.provider.name, keywords: m })),
+  );
+}
+
+/** The "Auto" (or "Low tier") row: what it resolves to now as its detail, and on the trigger as "Auto · <model>". */
+function autoOption(label: string, resolved: string | null): SelectOption {
+  return resolved ? { value: "", label, detail: resolved, triggerLabel: `${label} · ${resolved}` } : { value: "", label };
+}
+
 const CLEF_TARGET_LABEL = { cloudflare: "Cloudflare Workers AI", "self-hosted": "self-hosted server" } as const;
 
 async function request(method: "GET" | "PUT" | "DELETE", body?: unknown): Promise<ModelSettings> {
@@ -146,7 +170,7 @@ type SaveStatus = "idle" | "saving" | "saved";
  * every tool (Tools), then where extra tools come from (MCP servers) and what tools are given in PII
  * mode (Privacy); then code sessions, what it all costs, and the placeholder.
  */
-const ALL_PAGES: { key: SettingsTab; name: string; icon: LucideIcon; soon?: boolean; bottom?: boolean }[] = [
+const ALL_PAGES: { key: SettingsTab; name: string; icon: LucideIcon; soon?: boolean; bottom?: boolean; hidden?: boolean }[] = [
   { key: "general", name: "General", icon: SlidersHorizontal },
   { key: "models", name: "Models", icon: Cpu },
   { key: "search", name: "Search", icon: ScanSearch },
@@ -162,12 +186,40 @@ const ALL_PAGES: { key: SettingsTab; name: string; icon: LucideIcon; soon?: bool
   // Pinned to the bottom of the list, apart from the rest (the user's call): you, and things set once or never.
   { key: "profile", name: "Profile", icon: UserRound, bottom: true },
   { key: "advanced", name: "Advanced", icon: Settings2, bottom: true },
+  // What Rye needs and whether it works (docs/design/onboarding.md §4.4): a status check, not a kind of setting, so
+  // it isn't in the list (the user didn't want it first, then suggested the header): `SetupButton` in the top bar.
+  { key: "setup", name: "Setup", icon: ListChecks, hidden: true },
 ];
 
 /** The pages on show: Code only while the server has code sessions, or has them but not set up. */
 function usePages() {
   const code = useCodeSetup() !== "unsupported";
   return code ? ALL_PAGES : ALL_PAGES.filter((p) => p.key !== "code");
+}
+
+/**
+ * Settings → Setup from the top bar: "Setup", with a dot in the failing colour while a check fails (its count in
+ * the name and tooltip). The checks are read once per tab (`useSetup`, shared with the page), after the button is
+ * on screen, so it never waits on them.
+ */
+function SetupButton({ active, onOpen }: { active: boolean; onOpen: () => void }) {
+  const { overview } = useSetup();
+  const failing = overview?.checks.filter((c) => c.status === "fail").length ?? 0;
+  const label = failing ? `Setup, ${failing} ${failing === 1 ? "thing" : "things"} to fix` : "Setup";
+  return (
+    <button
+      type="button"
+      className={`settings-setup-btn${active ? " is-active" : ""}`}
+      onClick={onOpen}
+      aria-current={active ? "page" : undefined}
+      aria-label={label}
+      title={failing ? label : "What Rye needs and whether it works"}
+    >
+      <ListChecks size={15} aria-hidden="true" />
+      <span>Setup</span>
+      {failing > 0 && <span className="settings-setup-dot" aria-hidden="true" />}
+    </button>
+  );
 }
 
 /** Settings → Code: the real page once code sessions are available, how to set them up before. */
@@ -193,18 +245,32 @@ export default function SettingsPanel({ tab: tabProp, onTabChange, reloadKey = 0
   // A page name remembered from an older build may no longer exist.
   const tab = PAGES.some((p) => p.key === requested) ? requested : "general";
   const navRefs = useRef<Partial<Record<SettingsTab, HTMLButtonElement | null>>>({});
+  // In the pill row (under 1024px) the page you are on may be off to the side, with nothing saying the row
+  // scrolls: bring its pill into view, scrolling only the row itself (never the page).
+  useEffect(() => {
+    const item = navRefs.current[tab];
+    const nav = item?.parentElement;
+    if (!item || !nav || nav.scrollWidth <= nav.clientWidth) return;
+    const left = item.getBoundingClientRect().left - nav.getBoundingClientRect().left + nav.scrollLeft;
+    if (left < nav.scrollLeft || left + item.offsetWidth > nav.scrollLeft + nav.clientWidth) {
+      nav.scrollLeft = Math.max(0, left - (nav.clientWidth - item.offsetWidth) / 2);
+    }
+  }, [tab]);
 
   function selectTab(next: SettingsTab) {
     setOwnTab(next);
     onTabChange?.(next);
   }
 
+  const listed = PAGES.filter((p) => !p.hidden);
+
   // Up/down moves through the pages, as in any vertical list.
   function onNavKeyDown(event: React.KeyboardEvent) {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     event.preventDefault();
-    const index = PAGES.findIndex((p) => p.key === tab);
-    const next = PAGES[(index + (event.key === "ArrowDown" ? 1 : -1) + PAGES.length) % PAGES.length].key;
+    const index = listed.findIndex((p) => p.key === tab);
+    const from = index < 0 ? (event.key === "ArrowDown" ? -1 : 0) : index;
+    const next = listed[(from + (event.key === "ArrowDown" ? 1 : -1) + listed.length) % listed.length].key;
     selectTab(next);
     navRefs.current[next]?.focus();
   }
@@ -214,21 +280,22 @@ export default function SettingsPanel({ tab: tabProp, onTabChange, reloadKey = 0
       <div className="sop-panel-header">
         <SidebarButton />
         <h2 className="sop-panel-title">Settings</h2>
-        <div className="sop-panel-toolbar">
+        <div className="sop-panel-toolbar settings-toolbar">
           {status !== "idle" && (
             <span className="settings-status" role="status">{status === "saving" ? "Saving…" : "Saved"}</span>
           )}
+          <SetupButton active={tab === "setup"} onOpen={() => selectTab("setup")} />
         </div>
       </div>
 
       <div className="settings-layout">
         <nav className="settings-nav" aria-label="Settings sections" onKeyDown={onNavKeyDown}>
-          {PAGES.map((page, i) => (
+          {listed.map((page, i) => (
             <button
               key={page.key}
               ref={(el) => { navRefs.current[page.key] = el; }}
               type="button"
-              className={`settings-nav-item${tab === page.key ? " active" : ""}${page.bottom && !PAGES[i - 1]?.bottom ? " settings-nav-item--bottom" : ""}`}
+              className={`settings-nav-item${tab === page.key ? " active" : ""}${page.bottom && !listed[i - 1]?.bottom ? " settings-nav-item--bottom" : ""}`}
               aria-current={tab === page.key ? "page" : undefined}
               onClick={() => selectTab(page.key)}
             >
@@ -261,6 +328,22 @@ function SettingsPage({
   focusTool: ToolFocus | null;
 }) {
   switch (tab) {
+    case "setup":
+      return (
+        <React.Suspense
+          fallback={
+            <div className="settings-body">
+              <section className="settings-section">
+                <div className="settings-section-head">
+                  <h3 className="settings-section-title">Setup</h3>
+                </div>
+              </section>
+            </div>
+          }
+        >
+          <SetupSection />
+        </React.Suspense>
+      );
     case "tools":
       return <div className="settings-body settings-body--wide"><ToolsSection focus={focusTool} /></div>;
     case "models":
@@ -316,6 +399,7 @@ function SettingsPage({
           <VoiceSetting />
           <CompanionSetting />
           <SeasonalSetting />
+          <RunSetupAgainSetting />
         </div>
       );
     default:
@@ -374,6 +458,32 @@ function IntegrationsSection() {
   );
 }
 
+/**
+ * Which account each hosted provider in use is signed in as ("GitHub Copilot · signed in as @octocat"), one quiet
+ * line each under the tiers' description, so a wrong account is noticed. Drawn with the rest of the page's data, so
+ * it never appears late; nothing for a Rye on Ollama alone.
+ */
+function ProviderAccounts({ data }: { data: ModelSettings }) {
+  const accounts = data.accounts;
+  if (!accounts) return null;
+  const rows: { name: string; signIn: SignedIn }[] = [];
+  if (data.harness === "claude") rows.push({ name: "Claude", signIn: accounts.claude });
+  if (data.providers?.includes("copilot")) rows.push({ name: "GitHub Copilot", signIn: accounts.copilot });
+  if (rows.length === 0) return null;
+  return (
+    <ul className="settings-accounts" aria-label="Signed-in accounts">
+      {rows.map(({ name, signIn }) => {
+        const words = signedInWords(signIn);
+        return (
+          <li key={name} title={signIn.account ? `${name} · ${words} · from ${signIn.account.source}` : `${name} · ${words}`}>
+            <span className="settings-accounts-name">{name}</span> · {words}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 function ModelsPage({ onStatus }: { onStatus: (status: SaveStatus) => void }) {
   const [data, setData] = useState<ModelSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -427,6 +537,7 @@ function ModelsPage({ onStatus }: { onStatus: (status: SaveStatus) => void }) {
               <div className="settings-section-head">
                 <h3 className="settings-section-title" id="settings-models-title">Model tiers</h3>
                 <p className="settings-section-desc">{MODEL_TIERS_DESC}</p>
+                <ProviderAccounts data={data} />
               </div>
               <div className="settings-tiers">
                 {TIERS.map((tier, index) => {
@@ -444,20 +555,17 @@ function ModelsPage({ onStatus }: { onStatus: (status: SaveStatus) => void }) {
                         <span className={`settings-source settings-source--${info.source}`}>{SOURCE_LABEL[info.source]}</span>
                       </div>
                       <p className="settings-tier-tagline">{tier.tagline}</p>
-                      <select
-                        className="settings-select"
+                      {/* Auto names the model it resolves to now; a chosen tier shows its own model's name. */}
+                      <SelectMenu
                         value={info.configured}
-                        onChange={(e) => void save("PUT", { [tier.key]: e.target.value })}
-                        aria-label={`${tier.name} tier model`}
-                      >
-                        {/* Auto names the model it resolves to now; a chosen tier shows its own model's name. */}
-                        <option value="">{info.auto || !info.configured ? `Auto · ${formatModelName(info.auto ?? info.effective)}` : "Auto"}</option>
-                        {groupModelsByProvider(options).map((group) => (
-                          <optgroup key={group.provider.id} label={group.provider.name}>
-                            {group.models.map((m) => <option key={m} value={m}>{formatModelName(m)}</option>)}
-                          </optgroup>
-                        ))}
-                      </select>
+                        onChange={(v) => void save("PUT", { [tier.key]: v })}
+                        label={`${tier.name} tier model`}
+                        findPlaceholder="Find a model"
+                        options={[
+                          autoOption("Auto", info.auto || !info.configured ? formatModelName(info.auto ?? info.effective) : null),
+                          ...modelOptions(options),
+                        ]}
+                      />
                     </div>
                   );
                 })}
@@ -541,11 +649,15 @@ function minutesAgo(at: number): string {
 }
 
 /**
- * One line under the decision model: how long Ollama keeps helper models, and how tight memory is
- * ("Helper models unload after 3 min idle · Memory pressure: normal").
+ * One line under the decision model: how long Ollama keeps the decision model and the other helper models, and how
+ * tight memory is ("Decision model stays loaded 30 min, other helpers unload after 3 min idle · Memory pressure: normal").
  */
 function OllamaMemoryLine({ memory }: { memory: OllamaMemoryInfo }) {
-  const parts = [`Ollama helper models (decision, reranker, embeddings, vision, titles) unload after ${memory.helper_keep_alive} idle`];
+  const parts = [
+    memory.decision_keep_alive
+      ? `Decision model stays loaded ${memory.decision_keep_alive}, other helpers unload after ${memory.helper_keep_alive} idle`
+      : `Ollama helper models (reranker, embeddings, vision, titles) unload after ${memory.helper_keep_alive} idle`,
+  ];
   if (!memory.manage_memory) parts.push("Memory management off");
   else if (memory.active && memory.pressure !== "unknown") parts.push(`Memory pressure: ${PRESSURE_LABEL[memory.pressure]}`);
   if (memory.warm_waiting) parts.push("The decision model loads again when memory eases");
@@ -586,20 +698,19 @@ function DecisionSection({
       <div className="settings-task-list">
         <div className="settings-task">
           <div className="settings-task-text">
-            <span className="settings-task-name">Provider</span>
+            <span className="settings-task-name" id="settings-decision-provider">Provider</span>
           </div>
           <div className="settings-decision-control">
             <span className={`settings-source settings-source--${decision.source.provider}`}>
               {SOURCE_LABEL[decision.source.provider]}
             </span>
-            <select
-              className="settings-select"
+            <SelectMenu
               value={decision.provider}
-              onChange={(e) => onChange({ provider: e.target.value as DecisionProvider, model: null })}
-              aria-label="Decision model provider"
-            >
-              {DECISION_PROVIDERS.map((p) => <option key={p.key} value={p.key}>{p.name}</option>)}
-            </select>
+              onChange={(v) => onChange({ provider: v, model: null })}
+              label="Decision model provider"
+              labelledBy="settings-decision-provider"
+              options={DECISION_PROVIDERS.map((p) => ({ value: p.key, label: p.name }))}
+            />
           </div>
         </div>
 
@@ -625,18 +736,17 @@ function DecisionSection({
               )}
             </div>
             <div className="settings-decision-control">
-              <select
-                className="settings-select"
+              <SelectMenu
                 value={decision.ollama_models.includes(decision.model) ? decision.model : ""}
-                onChange={(e) => onChange({ model: e.target.value || null })}
-                aria-label="Ollama decision model"
+                onChange={(v) => onChange({ model: v || null })}
+                label="Ollama decision model"
                 disabled={decision.ollama_models.length === 0}
-              >
-                <option value="">
-                  {decision.effective_model ? `Auto · ${decision.effective_model}` : "Auto"}
-                </option>
-                {decision.ollama_models.map((m) => <option key={m} value={m}>{m}</option>)}
-              </select>
+                findPlaceholder="Find a model"
+                options={[
+                  autoOption("Auto", decision.effective_model || null),
+                  ...decision.ollama_models.map((m) => ({ value: m, label: m })),
+                ]}
+              />
             </div>
           </div>
         )}
@@ -648,19 +758,16 @@ function DecisionSection({
               <span className="settings-task-desc">Any Copilot or Ollama model. A small, fast one works best.</span>
             </div>
             <div className="settings-decision-control">
-              <select
-                className="settings-select"
+              <SelectMenu
                 value={chatModel}
-                onChange={(e) => onChange({ model: e.target.value })}
-                aria-label="Decision chat model"
-              >
-                <option value="">{chatModel ? "Low tier" : `Low tier · ${formatModelName(decision.effective_model)}`}</option>
-                {groupModelsByProvider(chatOptions).map((group) => (
-                  <optgroup key={group.provider.id} label={group.provider.name}>
-                    {group.models.map((m) => <option key={m} value={m}>{formatModelName(m)}</option>)}
-                  </optgroup>
-                ))}
-              </select>
+                onChange={(v) => onChange({ model: v })}
+                label="Decision chat model"
+                findPlaceholder="Find a model"
+                options={[
+                  autoOption("Low tier", chatModel ? null : formatModelName(decision.effective_model)),
+                  ...modelOptions(chatOptions),
+                ]}
+              />
             </div>
           </div>
         )}
@@ -684,14 +791,12 @@ function DecisionSection({
               </span>
             </div>
             <div className="settings-decision-control">
-              <select
-                className="settings-select"
+              <SelectMenu
                 value={decision.effective_model}
-                onChange={(e) => onChange({ model: e.target.value })}
-                aria-label="Clef model"
-              >
-                {decision.clef_models.map((m) => <option key={m} value={m}>{m}</option>)}
-              </select>
+                onChange={(v) => onChange({ model: v })}
+                label="Clef model"
+                options={decision.clef_models.map((m) => ({ value: m, label: m }))}
+              />
             </div>
           </div>
         )}

@@ -79,6 +79,51 @@
   --find-current:        #c2410c;
   --find-current-fg:     #ffffff;
 
+  /* A board's cards (styles/board.css), after Wren's: white cards with a hairline and a soft shadow on a light grey
+     board, an inset well for previews (sunk), the plain sheets behind a pile's cover (back), the selected card ringed
+     in ink. */
+  --board-canvas:        #f4f4f4;
+  --board-card:          #ffffff;
+  --board-card-sunk:     #f3f4f6;
+  --board-card-back:     #f6f6f6;
+  --board-card-line:     #e4e4e4;
+  --board-card-line-subtle: #eeeeee;
+  --board-card-line-selected: #1a1a1a;
+  --board-card-shadow:   0 2px 14px rgba(0, 0, 0, 0.06);
+  --board-card-shadow-lift: 0 14px 34px rgba(0, 0, 0, 0.12);
+  --board-card-shadow-subtle: 0 1px 6px rgba(0, 0, 0, 0.04);
+  /* A picture card's name over its foot on hover: white on a dark fade (any picture). */
+  --board-photo-cap:     rgba(0, 0, 0, 0.55);
+  --board-photo-cap-fg:  #ffffff;
+  /* Note tones (Wren's): yellow (the default, dark text), rose, teal and green (white text, over 5:1), plain (the
+     card). Stored as yellow (""), pink, blue, green, plain. */
+  --note-yellow:         #f3dc7a;
+  --note-yellow-fg:      #1f1c12;
+  --note-pink:           #9f5782;
+  --note-pink-fg:        #ffffff;
+  --note-blue:           #0c7b7c;
+  --note-blue-fg:        #ffffff;
+  --note-green:          #3f7d43;
+  --note-green-fg:       #ffffff;
+  --note-plain:          #ffffff;
+  --note-plain-fg:       #1a1a1a;
+
+  /* The board's surface (styles/board.css): the dot grid, arrows, the dots on a card's sides to draw one from (Wren's
+     greys, neutral rather than warm). Arrows clear 4.5:1 on the board. */
+  --board-dot:           #b0b0b0;
+  --board-link:          #555555;
+  --board-link-strong:   #1a1a1a;
+  --board-port-bg:       #ffffff;
+  /* The board's floating chrome (Wren's `.glass`): the dock, the zoom corner, the pills over the board, an opened
+     stack's bar. Frosted near-white with a hairline; a button's hover and pressed tints; Wren's ink. */
+  --board-glass:         rgba(252, 252, 252, 0.8);
+  --board-glass-line:    rgba(0, 0, 0, 0.07);
+  --board-glass-shadow:  0 10px 30px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.05);
+  --board-hover:         rgba(17, 24, 39, 0.05);
+  --board-active:        rgba(17, 24, 39, 0.1);
+  --board-ink:           #1a1a1a;
+  --board-ink-2:         #555555;
+
   /* Code diffs (components/code/DiffView): line and gutter tints, the +/− sign, line numbers on a tinted
      gutter, and the ± counts on plain surfaces. Text on the tints and every sign/number clear 4.5:1. */
   --diff-add-bg:         #e7f5ec;
@@ -263,6 +308,46 @@
   --find-match-fg:       #f3f1ec;
   --find-current:        #fbbf24;
   --find-current-fg:     #1d1c1a;
+
+  /* A board's cards: a step lighter than a darker board, a faint top highlight in the shadow (Wren's dark cards). */
+  --board-canvas:        #0a0a0a;
+  --board-card:          #161616;
+  --board-card-sunk:     #0f0f0f;
+  --board-card-back:     #121212;
+  --board-card-line:     #2b2b2b;
+  --board-card-line-subtle: #1e1e1e;
+  --board-card-line-selected: #e5e5e5;
+  --board-card-shadow:   inset 0 1px 0 rgba(255, 255, 255, 0.045), 0 2px 14px rgba(0, 0, 0, 0.45);
+  --board-card-shadow-lift: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 16px 38px rgba(0, 0, 0, 0.6);
+  --board-card-shadow-subtle: 0 1px 8px rgba(0, 0, 0, 0.3);
+  --board-photo-cap:     rgba(0, 0, 0, 0.6);
+  --board-photo-cap-fg:  #ffffff;
+  /* Note tones: the same deep tones with white text; yellow dimmed a little, dark text; plain is the card. */
+  --note-yellow:         #dcc56a;
+  --note-yellow-fg:      #1a1709;
+  --note-pink:           #9f5782;
+  --note-pink-fg:        #ffffff;
+  --note-blue:           #0c7b7c;
+  --note-blue-fg:        #ffffff;
+  --note-green:          #3f7d43;
+  --note-green-fg:       #ffffff;
+  --note-plain:          #161616;
+  --note-plain-fg:       #e5e5e5;
+
+  /* The board: near-black as Wren's (a step lighter, beside Rye's chat column), dots a step above it, arrows over
+     4.5:1 on it. */
+  --board-dot:           #2e2e2e;
+  --board-link:          #a0a0a0;
+  --board-link-strong:   #e5e5e5;
+  --board-port-bg:       #161616;
+  /* The floating chrome: frosted near-black with a faint light hairline (Wren's dark `.glass`). */
+  --board-glass:         rgba(22, 22, 22, 0.82);
+  --board-glass-line:    rgba(255, 255, 255, 0.08);
+  --board-glass-shadow:  0 12px 34px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.07);
+  --board-hover:         rgba(255, 255, 255, 0.07);
+  --board-active:        rgba(255, 255, 255, 0.12);
+  --board-ink:           #e5e5e5;
+  --board-ink-2:         #b4b4b4;
 
   /* Code diffs */
   --diff-add-bg:         #1c3324;

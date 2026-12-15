@@ -188,7 +188,7 @@ export function ChecksPanel({ checks }: { checks?: CodeCheckSummary }) {
         <Check size={20} aria-hidden="true" />
         <p className="artifacts-empty-title">No checks yet</p>
         <p className="artifacts-empty-text">
-          Checks are the repo’s own commands (typecheck, build, tests), set per repo in <code>[[code.repos]]</code>. Running them here, on demand or at the end of a run, is coming in a later update.
+          Checks are the repo’s own commands (typecheck, build, tests), set per repo (<code>checks</code> in its <code>[[repos]]</code> entry). Running them here, on demand or at the end of a run, is coming in a later update.
         </p>
       </div>
     );

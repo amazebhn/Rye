@@ -222,9 +222,82 @@
   .bite-card-fields.is-waiting[aria-busy="true"] .bite-card-skeleton { animation: none; }
 }
 
+/* ── The expanded view (BiteExpanded) ──────────────────────────────────────
+ * The shared Modal, a little wider than modal--wide for an answer's table (full screen on a phone). Its head is the
+ * value (copies on click, like the card's) and the actions; then a section per lookup: a ruled head saying where the
+ * answer came from, and every field (a grid for one match, a table with a row per match for several). Rules and
+ * space, no boxes in boxes: the app's list language. */
+.bite-x-root { display: contents; }
+.modal-panel.bite-x { width: 760px; }
+.bite-x-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding-bottom: 12px;
+}
+.bite-card-value.bite-x-value { height: 30px; margin-left: -6px; padding: 0 6px; max-width: 100%; }
+.bite-card-value.bite-x-value > code { font-size: 16px; font-weight: 600; }
+.bite-x-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
+.bite-x-actions .btn { gap: 6px; }
+.bite-x-about { margin: 0 0 6px; color: var(--main-fg-muted); font-size: 13px; line-height: 1.5; }
+.bite-x-section { padding: 14px 0 18px; border-top: 1px solid var(--main-border); min-width: 0; }
+.bite-x-section-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 10px; margin-bottom: 10px; min-width: 0; }
+.bite-x-section-head h4 { margin: 0; font-size: 13px; font-weight: 600; color: var(--main-fg); }
+.bite-x-source { min-width: 0; color: var(--main-fg-muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bite-x-timing { margin-left: auto; color: var(--main-fg-faint); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* One match: every field, two to a row; values wrap, since there is room. */
+.bite-x-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 20px;
+  margin: 0;
+}
+.bite-x-field { min-width: 0; }
+.bite-x-field.is-wide { grid-column: 1 / -1; }
+.bite-x-field dt { margin: 0 0 1px; color: var(--main-fg-muted); font-size: 11.5px; line-height: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bite-x-field dd { margin: 0; font-size: 13.5px; line-height: 19px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+/* Several matches: a ruled table, a row per match; wide answers scroll sideways inside their frame. */
+.bite-x-table-wrap { overflow-x: auto; margin: 0 calc(-1 * var(--modal-pad-x, 28px)); padding: 0 var(--modal-pad-x, 28px); }
+.bite-x-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.bite-x-table th,
+.bite-x-table td {
+  padding: 6px 14px 6px 0;
+  text-align: left;
+  white-space: nowrap;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-bottom: 1px solid var(--main-border);
+}
+.bite-x-table th { color: var(--main-fg-muted); font-weight: 500; font-size: 12px; }
+.bite-x-table .is-num { text-align: right; }
+.bite-x-table tbody tr:last-child td { border-bottom: 0; }
+.bite-x-count { margin: 8px 0 0; color: var(--main-fg-faint); font-size: 12px; }
+.bite-x-message-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.bite-x-message { margin: 0; color: var(--main-fg-muted); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.bite-x-message.is-error { color: var(--color-danger); }
+.bite-x-waiting { display: flex; flex-direction: column; gap: 10px; padding: 4px 0; }
+.bite-x-waiting .bite-card-skeleton:nth-child(2) { width: 55%; }
+.bite-x-waiting .bite-card-skeleton:nth-child(3) { width: 40%; }
+.bite-x-waiting[aria-busy="true"] .bite-card-skeleton { animation: bite-pulse 1.2s ease-in-out infinite; }
+@media (max-width: 767px) {
+  .bite-x-fields { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .bite-x-actions { margin-left: 0; }
+  .bite-x-timing { margin-left: 0; }
+  .bite-card-value.bite-x-value > code { font-size: 17px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bite-x-waiting[aria-busy="true"] .bite-card-skeleton { animation: none; }
+}
+
 /* ── Settings → Bites ─────────────────────────────────────────────────────── */
 .bites-list .is-off .settings-task-name,
 .bites-card.is-off .bites-name { color: var(--main-fg-muted); }
+/* Each row is its own <li>, so settings-task's own rule between rows doesn't reach; ruled like every other settings list. */
+.bites-list > li + li { border-top: 1px solid var(--main-border); }
+.bites-list .sop-menu-btn { opacity: 1; }
 .bites-row-open {
   flex: 1;
   min-width: 0;
@@ -272,6 +345,25 @@
 .bites-card { cursor: pointer; }
 
 .bites-modal { width: 720px; }
+/* "Made by Rye in <chat>" above the form, for a bite the agent saved in a chat. */
+.bites-made-in {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 12px;
+  font-size: 12.5px;
+  color: var(--main-fg-muted);
+  min-width: 0;
+}
+.bites-made-in a {
+  color: var(--main-accent);
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.bites-made-in a:hover { text-decoration: underline; }
 .bites-form-heading {
   margin: 22px 0 2px;
   padding-top: 14px;
@@ -287,19 +379,23 @@
 .bites-sql { resize: vertical; min-height: 84px; line-height: 1.5; }
 .bites-samples { resize: vertical; min-height: 64px; }
 /* Scoped to the form: the shared .form-input / .settings-select rules are width: 100% at the same specificity. */
-.bites-form .bites-select { width: auto; min-width: 0; }
+.bites-form .bites-select { --select-menu-width: 240px; }
+/* Choices (SelectMenu) stand as tall as the form's fields beside them. */
+.bites-form { --select-menu-height: 36px; }
+.bites-column > .select-menu { --select-menu-width: 100%; }
+.bites-lookup-where > .select-menu { --select-menu-width: 200px; flex-shrink: 1; }
 .bites-form .bites-num { width: 72px; flex: none; padding-right: 4px; }
 .bites-parts { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .bites-part { display: flex; align-items: center; gap: 6px; }
 .bites-part-kind,
 .bites-part-to { color: var(--main-fg-muted); font-size: 12.5px; white-space: nowrap; }
 .bites-part-kind { width: 140px; flex: none; }
-.bites-form .bites-part-chars { flex: 1; width: auto; min-width: 0; }
+.bites-form .bites-part-chars { flex: 1 1 0; --select-menu-width: auto; }
 .bites-form .bites-part-literal { flex: 1; min-width: 0; }
 .bites-row-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 .bites-options { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 10px; }
 .bites-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--main-fg); }
-.bites-form .bites-check .settings-select { width: auto; }
+.bites-form .bites-check .select-menu { --select-menu-width: 200px; }
 .bites-shape-line { margin: 10px 0 0; font-size: 12.5px; color: var(--main-fg-muted); min-height: 18px; }
 .bites-shape-line.is-problem { color: var(--color-danger); }
 .bites-hint { margin: 2px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--main-fg-muted); }
@@ -395,7 +491,7 @@
 @media (max-width: 767px) {
   /* The connection and the remove button on one row, database, table and column under them. */
   .bites-column { grid-template-columns: repeat(3, minmax(0, 1fr)) auto; }
-  .bites-column > select { grid-column: 1 / 4; }
+  .bites-column > .select-menu { grid-column: 1 / 4; }
   .bites-column > .icon-btn { grid-row: 1; grid-column: 4; }
   .bites-part-kind { width: auto; }
   .bites-field { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }

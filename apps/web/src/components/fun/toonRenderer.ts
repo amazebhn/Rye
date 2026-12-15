@@ -113,6 +113,12 @@ function compile(gl: WebGLRenderingContext, type: number, source: string): WebGL
 
 export interface Renderer {
   draw(animal: Animal, pose: Pose): void;
+  /**
+   * Whether the animal's picture covers the point (x, y), CSS pixels from the canvas's top left, or any drawn pixel
+   * within `reach` drawn pixels of it: what a press must land on to pick it up. The last frame is drawn again and its
+   * pixels read back at once (WebGL keeps nothing to read after the frame is shown).
+   */
+  hit(x: number, y: number, reach?: number): boolean;
   dispose(): void;
 }
 
@@ -162,22 +168,42 @@ export function createRenderer(canvas: HTMLCanvasElement, dpr = window.devicePix
   gl.viewport(0, 0, W, H);
   gl.clearColor(0, 0, 0, 0);
   const frame = new Frame();
+  let count = 0;
+  const paint = () => {
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    // The outline: back faces, pushed out.
+    gl.cullFace(gl.FRONT);
+    gl.uniform1f(uOutline, 1);
+    gl.drawArrays(gl.TRIANGLES, 0, count);
+    // The animal: front faces.
+    gl.cullFace(gl.BACK);
+    gl.uniform1f(uOutline, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, count);
+  };
+  const pixels = new Uint8Array(4 * 7 * 7);
   return {
     draw(animal, pose) {
       frame.begin();
       animal.build(pose, frame);
       const data = frame.end();
-      const count = data.length / VERTEX_FLOATS;
-      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      count = data.length / VERTEX_FLOATS;
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
-      // The outline: back faces, pushed out.
-      gl.cullFace(gl.FRONT);
-      gl.uniform1f(uOutline, 1);
-      gl.drawArrays(gl.TRIANGLES, 0, count);
-      // The animal: front faces.
-      gl.cullFace(gl.BACK);
-      gl.uniform1f(uOutline, 0);
-      gl.drawArrays(gl.TRIANGLES, 0, count);
+      paint();
+    },
+    hit(x, y, reach = 1) {
+      const r = Math.max(0, Math.min(3, Math.round(reach)));
+      const gx = Math.floor((x / CSS_W) * W);
+      const gy = H - 1 - Math.floor((y / CSS_H) * H);
+      if (gx < -r || gy < -r || gx > W - 1 + r || gy > H - 1 + r || !count) return false;
+      paint();
+      const x0 = Math.max(0, gx - r);
+      const y0 = Math.max(0, gy - r);
+      const w = Math.min(W, gx + r + 1) - x0;
+      const h = Math.min(H, gy + r + 1) - y0;
+      if (w <= 0 || h <= 0) return false;
+      gl.readPixels(x0, y0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      for (let i = 0; i < w * h; i++) if (pixels[i * 4 + 3] > 0) return true;
+      return false;
     },
     dispose() {
       gl.getExtension("WEBGL_lose_context")?.loseContext();

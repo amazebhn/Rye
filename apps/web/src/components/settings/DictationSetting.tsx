@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
+import SelectMenu from "../shared/SelectMenu";
 
 interface SttModel {
   id: string;
@@ -142,24 +143,21 @@ export default function DictationSetting() {
             <span className="settings-task-desc" aria-live="polite">{desc}</span>
           </div>
           <div className="settings-decision-control">
-            <select
-              className="settings-select"
+            <SelectMenu
               value={selectValue}
               disabled={disabled}
-              aria-label="Dictation model"
-              onChange={(e) => {
-                const value = e.target.value;
+              label="Dictation model"
+              placeholder="Checking…"
+              onChange={(value) => {
                 if (value === OTHER) setOther(known ? "" : status?.model ?? "");
                 else void choose(value);
               }}
-            >
-              {status?.models.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label} · {m.downloaded ? "downloaded" : m.size}
-                </option>
-              ))}
-              <option value={OTHER}>{known || !status ? "Other model…" : `Other: ${status.model}`}</option>
-            </select>
+              options={[
+                ...(status?.models ?? []).map((m) => ({ value: m.id, label: m.label, detail: m.downloaded ? "downloaded" : m.size })),
+                // The "custom…" entry: a model by name or path, in a row of its own below.
+                { value: OTHER, label: known || !status ? "Other model…" : `Other: ${status.model}`, separated: true },
+              ]}
+            />
           </div>
         </div>
         {other !== null && (

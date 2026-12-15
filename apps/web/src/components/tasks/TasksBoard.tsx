@@ -7,6 +7,7 @@ import { updateTask, type TaskPatch } from "../../utils/tasksApi";
 import { TaskChips, TaskNumber } from "./TaskRow";
 import { AssigneeAvatar } from "./Assignee";
 import { RunLine } from "./TaskRun";
+import { BOARD_REF_MIME, taskDragPayload } from "../board/boardDrop";
 
 /*
  * The Board (docs/design/tasks.md §2.2): work by status, in four columns: To do · Doing · Waiting for you · Done.
@@ -141,8 +142,10 @@ export default function TasksBoard({ tasks, now, timeZone, openId, onOpen, filte
           aria-label={`${formatTaskRef(task)} ${task.title}. ${BOARD_COLUMNS.find((c) => c.id === column)!.label}. Enter opens it; Alt and the arrow keys move it.`}
           draggable={!isMobile}
           onDragStart={(e) => {
-            e.dataTransfer.effectAllowed = "move";
+            // Moved between columns here; onto a Rye board (a board's sidebar row opens it on the way), a link card.
+            e.dataTransfer.effectAllowed = "copyMove";
             e.dataTransfer.setData("text/plain", String(task.id));
+            e.dataTransfer.setData(BOARD_REF_MIME, taskDragPayload(task));
             setDragging(task.id);
           }}
           onDragEnd={() => {

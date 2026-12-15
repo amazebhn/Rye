@@ -164,10 +164,14 @@
    and list ↔ item never move the chat. Pinned (≥1024px): a column beside the chat; only pinning and
    unpinning change the chat's width. Phone: a full-screen sheet. The width is fixed in every mode. */
 
-.artifact-sheet {
+.artifact-sheet,
+.artifacts-dock-spacer {
   /* A side panel, not a second page: narrow enough to leave the chat its room (data opens maximized instead,
      and every item has Maximize). */
   --artifacts-panel-width: clamp(320px, 28vw, 400px);
+}
+
+.artifact-sheet {
   position: relative;
   box-sizing: border-box;
   width: var(--artifacts-panel-width);
@@ -183,29 +187,54 @@
   height: 100vh;
   height: 100dvh;
   border-left: 1px solid var(--main-border);
-  /* Docking slides the column open (and closing slides it shut, .is-leaving): its width grows from 0 while the
-     contents keep their full width, so they slide in rather than reflow. Quick, so the chat beside it settles fast. */
   overflow: hidden;
-  animation: artifacts-dock-in 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
+/* Its contents always have the full width, so they never reflow while its edge moves. */
 .artifact-sheet--pinned > * {
   min-width: calc(var(--artifacts-panel-width) - 1px);
 }
+/* The left sidebar's motion, mirrored (shell.css, .sidebar.is-entering/.is-leaving: the same durations and easing).
+   App sets the class (`dockMotion`) and clears it when the animation ends, so nothing replays when the panel is
+   re-rendered or remounted for another chat.
+   - Opening docked (.is-entering) and closing (.is-leaving): the column's width grows from 0 or shrinks to it, its
+     contents keep their width and slide in or out at the window's edge, and the chat eases over beside it. App
+     unmounts it on the closing animation's end.
+   - Pinning (.is-pinning): the card is already where the column goes, so the column stays put, above the chat, and
+     the chat eases narrower underneath it (its margin goes from minus its width to 0).
+   - Unpinning: the card floats at once where it was, and `.artifacts-dock-spacer` (App) gives the column's room
+     back to the chat the same way closing does. */
+.artifact-sheet--pinned.is-entering { animation: artifacts-dock-in 0.2s cubic-bezier(0.2, 0, 0, 1); }
+.artifact-sheet--pinned.is-pinning {
+  z-index: 30;
+  animation: artifacts-dock-pin 0.2s cubic-bezier(0.2, 0, 0, 1);
+}
 .artifact-sheet--pinned.is-leaving {
-  animation: artifacts-dock-out 0.14s cubic-bezier(0.4, 0, 1, 1) forwards;
+  animation: artifacts-dock-out 0.16s cubic-bezier(0.3, 0, 0.8, 0.15) forwards;
   pointer-events: none;
+}
+.artifacts-dock-spacer {
+  flex-shrink: 0;
+  width: 0;
+  background: var(--main-bg);
+  animation: artifacts-dock-out 0.16s cubic-bezier(0.3, 0, 0.8, 0.15) forwards;
 }
 @keyframes artifacts-dock-in {
   from { width: 0; }
   to   { width: var(--artifacts-panel-width); }
+}
+@keyframes artifacts-dock-pin {
+  from { margin-left: calc(-1 * var(--artifacts-panel-width)); }
+  to   { margin-left: 0; }
 }
 @keyframes artifacts-dock-out {
   from { width: var(--artifacts-panel-width); }
   to   { width: 0; border-left-width: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .artifact-sheet--pinned,
+  .artifact-sheet--pinned.is-entering,
+  .artifact-sheet--pinned.is-pinning,
   .artifact-sheet--pinned.is-leaving { animation: none; }
+  .artifacts-dock-spacer { display: none; }
 }
 
 /* Inset like the app's floating menus, in their colours. Its top sits 8px down; the header row below
@@ -227,6 +256,8 @@
   box-shadow: var(--sidebar-menu-shadow);
   animation: artifacts-panel-in 0.14s ease-out;
 }
+/* Once it has appeared (or when it was docked a moment ago and has just been unpinned) it doesn't fade in again. */
+.artifact-sheet--floating.is-settled { animation: none; }
 /* Dark menus sit a step above the page: surfaces inside the card follow, so fields and rows still read. */
 :root[data-theme="dark"] .artifact-sheet--floating {
   --main-bg: var(--sidebar-menu-bg);

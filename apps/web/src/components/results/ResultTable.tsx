@@ -1,8 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { PanelRight, Table2 } from "lucide-react";
 import ResultDataGrid from "./ResultDataGrid";
+import PinToBoardMenu from "../board/PinToBoard";
 import TableFrame from "../shared/TableFrame";
 import { useArtifactsPanel } from "../artifacts/ArtifactsPanelContext";
+import { copyTableLabel, rowsOf, tableText } from "../../utils/tableCopy";
+import { readTableCopyFormat, useTableCopyFormat } from "../../utils/tablePrefs";
 
 export interface StoredResult {
   id: string;
@@ -31,6 +34,21 @@ export function toCsv(result: StoredResult): string {
   const header = result.columns.map(escape).join(",");
   const body = result.rows.map((r) => result.columns.map((c) => escape(r[c])).join(","));
   return [header, ...body].join("\n");
+}
+
+/**
+ * A stored result as the clipboard gets it: a table in the "Copy tables as" format (Settings → General), a text
+ * result as its lines.
+ */
+export function copiedResult(result: StoredResult): string {
+  if (result.kind === "text") return result.rows.map((row) => cell(row.line)).join("\n");
+  return tableText(readTableCopyFormat(), result.columns, rowsOf(result.columns, result.rows));
+}
+
+/** The copy button's name for a stored result ("Copy as CSV"). */
+export function useResultCopyLabel(result: Pick<StoredResult, "kind"> | null | undefined): string {
+  const format = useTableCopyFormat();
+  return result?.kind === "text" ? "Copy text" : copyTableLabel(format);
 }
 
 export function downloadText(contents: string, filename: string, type: string) {
@@ -108,6 +126,7 @@ export default function ResultTable({ resultId, sessionId, openFullscreen = fals
   const [error, setError] = useState<string | null>(null);
   const [visible, setVisible] = useState(PAGE_SIZE);
   const panel = useArtifactsPanel();
+  const copyLabel = useResultCopyLabel(result);
 
   useEffect(() => {
     let cancelled = false;
@@ -152,9 +171,9 @@ export default function ResultTable({ resultId, sessionId, openFullscreen = fals
   return (
     <TableFrame
       title={result.label}
-      onCopy={() => navigator.clipboard.writeText(toCsv(result))}
+      onCopy={() => navigator.clipboard.writeText(copiedResult(result))}
       onDownload={download}
-      copyLabel="Copy as CSV"
+      copyLabel={copyLabel}
       downloadLabel="Download CSV"
       fullscreenContent={<FullscreenResultContent result={result} />}
       initialFullscreen={openFullscreen}
@@ -180,6 +199,10 @@ export default function ResultTable({ resultId, sessionId, openFullscreen = fals
             >
               <PanelRight size={13} aria-hidden="true" />
             </button>
+          )}
+          {/* Outside a board's own chat: copy it onto a board, where it never expires (docs/design/board.md). */}
+          {!openFullscreen && result.kind === "table" && (
+            <PinToBoardMenu className="result-table-open" size={13} name={result.label} build={() => ({ resultId: result.id, sessionId })} />
           )}
         </div>
 

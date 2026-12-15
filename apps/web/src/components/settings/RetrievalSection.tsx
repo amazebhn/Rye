@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { RefreshCw, TriangleAlert, Undo2 } from "lucide-react";
 import Modal, { ModalCancelButton } from "../shared/Modal";
 import HoldButton from "../shared/HoldButton";
+import SelectMenu from "../shared/SelectMenu";
 import { SuggestionRow, UnusableRerankers, shortModelName, type ModelSuggestions } from "./ModelSuggestion";
 
 type Source = "settings" | "config" | "default";
@@ -149,15 +150,14 @@ export default function RetrievalSection() {
             </div>
             <div className="settings-decision-control">
               <span className={`settings-source settings-source--${embedding.source}`}>{SOURCE_LABEL[embedding.source]}</span>
-              <select
-                className="settings-select"
+              <SelectMenu
                 value={embeddingOptions.find((m) => sameModel(m, embedding.model)) ?? embedding.model}
                 disabled={busy || running}
-                onChange={(e) => { setPendingError(null); setPending(e.target.value); }}
-                aria-label="Embedding model"
-              >
-                {embeddingOptions.map((m) => <option key={m} value={m}>{m}</option>)}
-              </select>
+                onChange={(v) => { setPendingError(null); setPending(v); }}
+                label="Embedding model"
+                findPlaceholder="Find a model"
+                options={embeddingOptions.map((m) => ({ value: m, label: m }))}
+              />
             </div>
           </div>
 
@@ -233,19 +233,18 @@ export default function RetrievalSection() {
         <div className="settings-task-list">
           <div className="settings-task">
             <div className="settings-task-text">
-              <span className="settings-task-name">Provider</span>
+              <span className="settings-task-name" id="settings-rerank-provider">Provider</span>
             </div>
             <div className="settings-decision-control">
               <span className={`settings-source settings-source--${rerank.source}`}>{SOURCE_LABEL[rerank.source]}</span>
-              <select
-                className="settings-select"
+              <SelectMenu<RerankProvider>
                 value={rerank.provider}
                 disabled={busy}
-                onChange={(e) => saveRerank({ provider: e.target.value as RerankProvider, model: null })}
-                aria-label="Reranker provider"
-              >
-                {RERANK_PROVIDERS.map((p) => <option key={p.key} value={p.key}>{p.name}</option>)}
-              </select>
+                onChange={(v) => saveRerank({ provider: v, model: null })}
+                label="Reranker provider"
+                labelledBy="settings-rerank-provider"
+                options={RERANK_PROVIDERS.map((p) => ({ value: p.key, label: p.name }))}
+              />
             </div>
           </div>
 
@@ -294,18 +293,17 @@ export default function RetrievalSection() {
                 {!rerank.model && <span className="settings-decision-status is-missing" role="status">Choose a model, or notes won't be reranked.</span>}
               </div>
               <div className="settings-decision-control">
-                <select
-                  className="settings-select"
+                <SelectMenu
                   value={rerank.model}
                   disabled={busy}
-                  onChange={(e) => saveRerank({ model: e.target.value })}
-                  aria-label="Reranker model"
-                >
-                  <option value="">Choose a model</option>
-                  {(rerank.model && !rerank.ollama_models.includes(rerank.model) ? [rerank.model, ...rerank.ollama_models] : rerank.ollama_models).map((m) => (
-                    <option key={m} value={m}>{m}</option>
-                  ))}
-                </select>
+                  onChange={(v) => saveRerank({ model: v })}
+                  label="Reranker model"
+                  findPlaceholder="Find a model"
+                  options={[
+                    { value: "", label: "Choose a model" },
+                    ...(rerank.model && !rerank.ollama_models.includes(rerank.model) ? [rerank.model, ...rerank.ollama_models] : rerank.ollama_models).map((m) => ({ value: m, label: m })),
+                  ]}
+                />
               </div>
             </div>
           )}

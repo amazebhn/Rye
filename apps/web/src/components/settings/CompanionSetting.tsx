@@ -1,5 +1,6 @@
 import React from "react";
 import { COMPANION_CHOICES, setCompanion, useCompanion, type CompanionChoice } from "../../utils/companionPrefs";
+import SelectMenu from "../shared/SelectMenu";
 
 /** Settings → Advanced → Companion: the animal that walks along the message box, or none (the default). */
 export default function CompanionSetting() {
@@ -11,21 +12,19 @@ export default function CompanionSetting() {
       </div>
       <div className="settings-task-list">
         <div className="settings-task">
-          <label className="settings-task-text" htmlFor="settings-companion">
-            <span className="settings-task-name">Animal</span>
+          <div className="settings-task-text">
+            <span className="settings-task-name" id="settings-companion-label">Animal</span>
             <span className="settings-task-desc">A small animal walks along the top of the message box. Hover over it to pet it.</span>
-          </label>
+          </div>
           <div className="settings-decision-control">
-            <select
+            <SelectMenu<CompanionChoice>
               id="settings-companion"
-              className="settings-select"
               value={companion}
-              onChange={(e) => setCompanion(e.target.value as CompanionChoice)}
-            >
-              {COMPANION_CHOICES.map((c) => (
-                <option key={c.key} value={c.key}>{c.name}</option>
-              ))}
-            </select>
+              onChange={setCompanion}
+              label="Animal"
+              labelledBy="settings-companion-label"
+              options={COMPANION_CHOICES.map((c) => ({ value: c.key, label: c.name }))}
+            />
           </div>
         </div>
       </div>

@@ -244,9 +244,15 @@ interface Props {
   pinned: boolean;
   /** Absent when the window is too narrow to dock it. */
   onTogglePin?: () => void;
-  /** Pinned and on its way out: it slides shut (artifacts.css) before App unmounts it. */
-  leaving?: boolean;
+  /** Docked and moving (artifacts.css): sliding open, being pinned, or sliding shut before App unmounts it. */
+  motion?: ArtifactsDockMotion | null;
+  /** The docked column's animation ended (App clears `motion`, or unmounts it after `out`). */
+  onMotionEnd?: (motion: ArtifactsDockMotion) => void;
 }
+
+/** How the docked column is moving: `in` opening, `pin` docking a floating card, `out` closing. */
+export type ArtifactsDockMotion = "in" | "pin" | "out";
+const MOTION_CLASS: Record<ArtifactsDockMotion, string> = { in: " is-entering", pin: " is-pinning", out: " is-leaving" };
 
 /**
  * A chat's files and stored results: a floating card over the chat, or docked beside it when pinned
@@ -254,9 +260,14 @@ interface Props {
  * and a Maximize button (the last one in its toolbar) that opens it over the whole window.
  * Its width, header and body frame never change while it loads or moves between list and item.
  */
-export default function ArtifactsPanel({ sessionId, data, view, onViewChange, onMaximize, onClose, pinned, onTogglePin, leaving = false }: Props) {
+export default function ArtifactsPanel({ sessionId, data, view, onViewChange, onMaximize, onClose, pinned, onTogglePin, motion = null, onMotionEnd }: Props) {
   const isMobile = useIsMobile();
   const floating = !pinned || isMobile;
+  // A floating card fades in once: not again when it was docked and is unpinned, or after re-rendering.
+  const [settled, setSettled] = useState(!floating);
+  useEffect(() => {
+    if (!floating) setSettled(true);
+  }, [floating]);
   const rootRef = useRef<HTMLElement>(null);
   const navRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -392,7 +403,12 @@ export default function ArtifactsPanel({ sessionId, data, view, onViewChange, on
   return (
     <aside
       ref={rootRef}
-      className={`artifact-sheet artifacts-panel ${floating ? "artifact-sheet--floating" : "artifact-sheet--pinned"}${leaving && !floating ? " is-leaving" : ""}`}
+      className={`artifact-sheet artifacts-panel ${floating ? "artifact-sheet--floating" : "artifact-sheet--pinned"}${motion && !floating ? MOTION_CLASS[motion] : ""}${floating && settled ? " is-settled" : ""}`}
+      onAnimationEnd={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (floating) setSettled(true);
+        else if (motion && e.animationName.startsWith("artifacts-dock-")) onMotionEnd?.(motion);
+      }}
       id="artifacts-panel"
       aria-label="Artifacts"
       role={isMobile ? "dialog" : "complementary"}

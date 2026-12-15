@@ -2,12 +2,40 @@ import React, { useEffect, useRef } from "react";
 import type { CompanionKind } from "../../utils/companionPrefs";
 import { capybara } from "./capybaraModel";
 import { duck } from "./duckModel";
-import { smooth, type ActKind, type Animal, type HatKind, type Pose, type Treat, type Vec3 } from "./toon";
+import { rootOf, rotateY, smooth, transformPoint, type ActKind, type Animal, type HatKind, type Pose, type Treat, type Vec3 } from "./toon";
 import { HatSpring } from "./hatSway";
 import { useSeason, useSeasonalOn } from "../seasonal/prefs";
 import type { SeasonId } from "../seasonal/seasons";
 import { createRenderer, CSS_W, GROUND_Y, pixelSize, PX_PER_UNIT, screenPoint } from "./toonRenderer";
 import { carry, carryTreat, treatSpan, treatSpot, treatTarget, type Span } from "./perch";
+import { TRAMP_COLORS, TRAMP_W, trampolineArt } from "./trampoline";
+import {
+  BED_REST,
+  bedSurface,
+  bodyBox,
+  dropKind,
+  easedApproach,
+  fallPlan,
+  gripTilt,
+  heldTilt,
+  inBox,
+  landingX,
+  liftFromRest,
+  nuzzleAt,
+  PET_EASE_IN_S,
+  PET_EASE_OUT_S,
+  PET_SETTLE_S,
+  petDwell,
+  petReaction,
+  pressState,
+  stepSwing,
+  swingAt,
+  TOUCH_HOLD_MS,
+  type DropKind,
+  type FallPlan,
+  type Press,
+  type Swing,
+} from "./carry";
 
 /**
  * A small low-poly animal that lives on the top edge of the chat composer (or the foot of the window when there is
@@ -23,11 +51,18 @@ import { carry, carryTreat, treatSpan, treatSpot, treatTarget, type Span } from 
  * between rests walks a short way, at an amble, a walk or a hurry, three-quarters toward you or away, looking about as
  * it goes, often to one of the sprouts or worms that come up out of the edge, to eat it. Every turn is stepped and goes
  * the short way round; only a half turn picks a side (through facing you or its back). In season it wears a hat
- * (hats.ts). It never takes a click
- * (pointer-events: none). Hovering over it is petting: it settles, shuts its eyes, leans its head to your hand and
+ * (hats.ts). Its layer never takes a click
+ * (pointer-events: none): only a press on its drawn picture is caught, from the document. Hovering over it is petting: it settles, shuts its eyes, leans its head to your hand and
  * floats hearts from it (the duck quacks). How busy it is drifts by itself with its mood (livelier and lazier spells,
  * a brisk trot or a zoomie now and then). Paused while the tab is hidden; still (settled, facing you) under reduced
  * motion.
+ *
+ * It can be picked up and moved out of the way (carry.ts): a press on it that moves (a long press then a move with a
+ * finger) lifts it by the middle of its back, nearly level, and it hangs from the hand, swaying a little behind its
+ * movements, legs paddling
+ * slowly, looking about. Let go, it comes down onto its perch below: a low drop just lands; from higher the duck
+ * flutters down and the capybara floats down under a little parachute, or, from very high, bounces on a trampoline.
+ * Escape sets it down gently; the window losing focus drops it.
  */
 
 const ANIMALS: Record<CompanionKind, Animal> = { capybara, duck };
@@ -114,11 +149,12 @@ const ZOOM_GAP = 180000;
 /**
  * Where it can walk: the top edge of the main composer, else the foot of the content area. Never a floating
  * composer (Quick chat, ⌘K's Tab compose, which is the dock's size and so would win on width) or a message's
- * edit box: it stays on the chat's own composer while those are open.
+ * edit box: it stays on the chat's own composer while those are open. Nor a board's floating chat panel (the
+ * user: "keep the pet on the floor for board not ai chat"): on a board it walks the board's foot.
  */
 function perchBox(): HTMLElement | null {
   const boxes = [...document.querySelectorAll<HTMLElement>(".input-box")].filter(
-    (el) => !el.closest(".quick-chat, .chat-search-overlay, .user-edit") && el.getClientRects().length > 0,
+    (el) => !el.closest(".quick-chat, .chat-search-overlay, .user-edit, .board-chat") && el.getClientRects().length > 0,
   );
   return boxes.sort((a, b) => b.getBoundingClientRect().width - a.getBoundingClientRect().width)[0] ?? null;
 }
@@ -235,6 +271,43 @@ type Mode =
    */
   | { kind: "beg"; posture: "stand" | "sit"; atYou: boolean; switchAt: number; awayAt: number | null; until: number; rise: boolean };
 
+/**
+ * Off the ground (carry.ts). `held`: under the hand, which it hangs from, `slide` (CSS px) easing out what lay between
+ * the hand and its grip when it was picked up, `grip` the pitch from where it was taken (`gripTilt`), `swing` its sway,
+ * and when the duck next gives a small flap. `fall`: let go, on its way down to `landX` (a window x on the perch,
+ * carried with it), `plan` saying where it is when.
+ */
+type Air =
+  | { kind: "held"; slide: { x: number; y: number }; grip: number; swing: Swing; flapAt: number; flapUntil: number }
+  | { kind: "fall"; plan: FallPlan; start: number; landX: number; impacts: number; tramp: Trampoline | null };
+
+/**
+ * The trampoline (pixel art, trampoline.ts): its back layer, under the animal, and its front one (the near side of the
+ * frame and the near legs), over it; and the rows it was last drawn with (its height, its bed's dip, its top row).
+ */
+interface Trampoline {
+  back: HTMLElement;
+  front: HTMLElement;
+  lift: number;
+  sag: number;
+  top: number;
+}
+
+/**
+ * Where it is held in its own world while picked up: its grip a little above where that is when it stands, so its
+ * dangling legs have room below and its head above.
+ */
+const heldAt = (a: Animal): Vec3 => [0, a.grip[1] + 0.1, 0];
+/** Held, it turns three-quarters toward you (radians from side-on). */
+const HELD_FACE = 0.5;
+/** Under the parachute, the pivot it swings about is this far above the middle of its body (the canopy). */
+const CHUTE_PIVOT = 1;
+/**
+ * Under the parachute it is drawn this much lower in its canvas, and a little to the left (it faces right or left,
+ * and its canopy swings), so the canopy above it fits.
+ */
+const CHUTE_ROOM = 0.27;
+
 /** A message on screen it can look at. */
 interface ChatRow {
   left: number;
@@ -260,6 +333,7 @@ const HEART = [".XX.XX.", "XOOXOOX", "XOOOOOX", ".XOOOX.", "..XOX..", "...X..."]
 const HEART_COLORS = { X: "var(--companion-line)", O: "currentColor" };
 /** A treat's frames, stacked; the stylesheet shows them in turn. */
 const treatHtml = (treat: Treat, px: number) => `<div>${treat.frames.map((rows) => pixelSvg(rows, treat.colors, px)).join("")}</div>`;
+
 
 export default function Companion({ kind }: { kind: CompanionKind }) {
   const layerRef = useRef<HTMLDivElement>(null);
@@ -431,12 +505,105 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
       overSweeps: 0,
       walks: { away: 0, toward: 0 },
       views: {} as Record<string, number>,
+      /** Picked up, dropped (by how it came down) and landed. */
+      carry: { pickups: 0, drops: {} as Record<string, number>, landings: 0 },
     };
+
+    /** Off the ground: held or falling (carry.ts), else null. */
+    let air: Air | null = null;
+    /** Where the hand holding it is (window px), as the pointer last moved. */
+    let hand = { x: 0, y: 0 };
+    /** A press on it that hasn't become a grab yet, and the timer that arms a long press of a finger. */
+    let press: (Press & { id: number }) | null = null;
+    let armTimer = 0;
+    /** The pointer holding it (a finger among several). */
+    let heldBy = -1;
+    /** The click that follows a mouse press on it is swallowed: nothing under it is clicked. */
+    let swallowClick = false;
+    /** Just landed under the hand that dropped it: it isn't petted until the hand has been off it. */
+    let petBlocked = false;
+    /** Since when the hand has rested on it, unpressed (petting waits `PET_DWELL_MS`: `petDwell`). */
+    let petSince: number | null = null;
+    /** Reduced motion: whether a hand has moved it, so a resize carries it instead of putting it back at the end. */
+    let movedByHand = false;
+    /** Where it looks while off the ground, held for a while. */
+    let airLook = { yaw: 0, pitch: 0, until: 0 };
+    /** The canvas's top left on the page (window px), as last placed: the hit test needs it. */
+    let canvasLeft = 0;
+    let canvasTop = 0;
 
     // Whole device pixels, so the picture's own pixels stay sharp.
     const snap = (v: number) => Math.round(v * dpr) / dpr;
+    /** Where the middle of its body is in its world when it stands (its yaw as now). */
+    const coreStanding = (): Vec3 => transformPoint(rotateY(pose.yaw), animal.core);
+    /** Where the middle of its body is on the page when it stands on the perch at window x `lx`. */
+    const landingCore = (lx: number) => {
+      const s = screenPoint(coreStanding());
+      return { x: lx + s[0] - CSS_W / 2, y: perch.y - RAISE + s[1] - GROUND_Y };
+    };
+    /** A point of its world on the page, as the canvas is placed now. */
+    const onPage = (p: Vec3) => {
+      const s = screenPoint(p);
+      return { x: canvasLeft + s[0], y: canvasTop + s[1] };
+    };
+    /** The hand, kept inside the area its perch is in: it is drawn wherever the pointer goes there. */
+    const handIn = () => {
+      const main = (perchEl?.closest(".main") ?? document.querySelector(".main"))?.getBoundingClientRect();
+      if (!main) return hand;
+      return { x: clamp(hand.x, main.left, main.right), y: clamp(hand.y, main.top, main.bottom) };
+    };
+    /** Development builds only (`__ryeCompanion.seek`): a fall held at this many seconds in, for screenshots. */
+    let fallSeek: number | null = null;
+    const fallTime = (f: { start: number }) => fallSeek ?? Math.max(0, (now - f.start) / 1000);
+    /** Where its hold point (`pose.hold.at`) goes on the page: under the hand, or along the fall's path. */
+    const airAnchor = (a: Air) => {
+      if (a.kind === "held") {
+        const h = handIn();
+        return { x: h.x + a.slide.x, y: h.y + a.slide.y };
+      }
+      const f = a.plan.at(fallTime(a));
+      const end = landingCore(a.landX);
+      return { x: end.x + f.dx, y: end.y + f.dy };
+    };
     const place = () => {
-      canvas.style.transform = `translate3d(${snap(x - CSS_W / 2)}px, ${snap(y - GROUND_Y - RAISE)}px, 0)`;
+      let left = x - CSS_W / 2;
+      let top = y - GROUND_Y - RAISE;
+      if (air && pose.hold) {
+        const a = airAnchor(air);
+        const s = screenPoint(pose.hold.at);
+        left = a.x - s[0];
+        top = a.y - s[1];
+        if (air.kind === "fall" && air.tramp) placeTramp(air.tramp, air.landX);
+      }
+      canvasLeft = snap(left);
+      canvasTop = snap(top);
+      canvas.style.transform = `translate3d(${canvasLeft}px, ${canvasTop}px, 0)`;
+    };
+    /**
+     * Draws the trampoline for a frame of the fall and puts it under the landing place: standing `tramp` of the way,
+     * its bed at `bedSurface` (carry.ts), the same offset the animal's feet are at while on it, counted from the line
+     * it stands on (`perch.y - RAISE`), in whole drawn pixels.
+     */
+    const placeTramp = (tr: Trampoline, lx: number, f?: { tramp: number; bed: number }) => {
+      if (f) {
+        const lift = Math.round((BED_REST * f.tramp) / px);
+        // The bed's middle on the row nearest the animal's feet (the frame rests at row -lift).
+        const sag = Math.max(0, Math.round(bedSurface(f) / px) + lift);
+        if (lift !== tr.lift || sag !== tr.sag) {
+          const art = trampolineArt(lift, sag);
+          tr.back.innerHTML = pixelSvg(art.back, TRAMP_COLORS, px);
+          tr.front.innerHTML = pixelSvg(art.front, TRAMP_COLORS, px);
+          tr.lift = lift;
+          tr.sag = sag;
+          tr.top = art.top;
+        }
+        const shown = String(Math.min(1, f.tramp * 4));
+        tr.back.style.opacity = shown;
+        tr.front.style.opacity = shown;
+      }
+      const t = `translate3d(${snap(lx - (TRAMP_W * px) / 2)}px, ${snap(perch.y - RAISE + tr.top * px)}px, 0)`;
+      tr.back.style.transform = t;
+      tr.front.style.transform = t;
     };
 
     const float = (className: string, html: string, left: number, top: number) => {
@@ -782,6 +949,8 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
       if (Math.abs(p.left - perch.left) > 0.01 || Math.abs(p.right - perch.right) > 0.01) {
         x = carry(x, perch, p);
         if (mode.kind === "walk") mode.target = carry(mode.target, perch, p);
+        // Falling, where it will land goes with the perch (and the trampoline waiting there).
+        if (air?.kind === "fall") air.landX = carry(air.landX, perch, p);
         for (const treat of [...treats]) {
           const offset = carryTreat(treat.offset, perch.right - perch.left, p.right - p.left, mouthPx);
           if (offset === null) removeTreat(treat, false);
@@ -814,6 +983,10 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
     };
 
     const step = (dt: number) => {
+      if (air) {
+        stepAir(air, dt);
+        return;
+      }
       const p = perch;
       resolvePointer();
       // Turning either way round, its yaw would wander off by whole turns: the same facing, kept near zero.
@@ -835,17 +1008,26 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
 
       // Petting: the pointer over its body. It stays as it was found (sitting up, or settled); on its feet it
       // settles down.
-      const petted = pointer !== null && Math.abs(pointer.x - x) < halfWidth && pointer.y < y + 4 && pointer.y > y - height;
+      const under = pointer !== null && Math.abs(pointer.x - x) < halfWidth && pointer.y < y + 4 && pointer.y > y - height;
+      // Just set down by the hand still over it: that isn't petting until the hand has been off it.
+      if (!under) petBlocked = false;
+      // And a hand only pets it once it has rested on it a moment (`PET_DWELL_MS`), with no press: reaching for it to
+      // pick it up never has it lie down first (the user: "delay the time for petting to register").
+      const dwell = petDwell(petSince, { under: under && !petBlocked, pressed: press !== null, now });
+      petSince = dwell.since;
+      const petted = dwell.petting;
       // An open hand while it is under the pointer (the user asked). The layer never takes the pointer, so the
       // cursor is set on the page for as long as the hand is on it.
-      if (petted !== grabbing) {
-        grabbing = petted;
-        document.documentElement.classList.toggle("companion-petting", petted);
+      if (under !== grabbing) {
+        grabbing = under;
+        document.documentElement.classList.toggle("companion-petting", under);
       }
       if (petted && mode.kind !== "pet") {
         mode = { kind: "pet", posture: pose.haunch > 0.5 ? "sit" : "loaf", rise: downAway() };
-        heartAt = now + 250;
-        callAt = now + 150;
+        // It has waited for the hand already: the first heart comes at once; the duck's quack once it has begun to
+        // settle into it.
+        heartAt = now + 100;
+        callAt = now + 600;
         act = null;
         gaze = null;
       }
@@ -1079,19 +1261,24 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
         sweep = 0;
       }
       pose.time = now / 1000;
-      // It stops stepping before it sits or settles, changes from one to the other by way of its feet, and goes
-      // down quicker under a hand.
+      // It stops stepping before it sits or settles, and changes from one to the other by way of its feet. Under a
+      // hand it settles into it slowly, easing down (the user: "slower like it settles into it a bit").
       const stepping = pose.walk > 0.3 || turning || Math.abs(pose.turn) > 0.05;
-      const down = (mode.kind === "pet" ? 3.2 : 2.2) * dt;
+      const down = 2.2 * dt;
       // It starts down only once it faces the way it means to (getting up from one posture to turn and take another
       // included); once it is on its way down, or down, it stays.
       const faced = Math.abs(yawTarget - pose.yaw) <= 0.02;
       // Got up to face you (petted or begging from a rest with its back turned): round now, it can go down again.
       if ((mode.kind === "pet" || mode.kind === "beg") && mode.rise && faced && afoot) mode.rise = false;
-      pose.sit = approach(pose.sit, !stepping && posture === "loaf" && pose.haunch < 0.05 && (faced || pose.sit > 0.05) ? 1 : 0, down);
-      pose.haunch = approach(pose.haunch, !stepping && posture === "sit" && pose.sit < 0.05 && (faced || pose.haunch > 0.05) ? 1 : 0, down);
+      const sitTo = !stepping && posture === "loaf" && pose.haunch < 0.05 && (faced || pose.sit > 0.05) ? 1 : 0;
+      const haunchTo = !stepping && posture === "sit" && pose.sit < 0.05 && (faced || pose.haunch > 0.05) ? 1 : 0;
+      const easeDown = mode.kind === "pet";
+      pose.sit = easeDown && sitTo === 1 ? easedApproach(pose.sit, 1, PET_SETTLE_S, dt) : approach(pose.sit, sitTo, down);
+      pose.haunch = easeDown && haunchTo === 1 ? easedApproach(pose.haunch, 1, PET_SETTLE_S, dt) : approach(pose.haunch, haunchTo, down);
       const seated = Math.max(pose.sit, pose.haunch);
-      pose.pet = approach(pose.pet, mode.kind === "pet" ? 1 : 0, 4 * dt);
+      // Petted, it eases into it over about a second (eyes closing, head leaning into the hand, then a slow nuzzle),
+      // and out of it a little quicker when the hand leaves.
+      pose.pet = easedApproach(pose.pet, mode.kind === "pet" ? 1 : 0, mode.kind === "pet" ? PET_EASE_IN_S : PET_EASE_OUT_S, dt);
       // A seasonal hat (no yuzu while it has one: one thing on its head at a time).
       pose.hat = forceHat !== undefined ? forceHat : hatRef.current;
       pose.prop = approach(pose.prop, mode.kind === "idle" && mode.prop && seated > 0.9 && !pose.hat ? 1 : 0, 7 * dt);
@@ -1125,7 +1312,13 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
         pose.stretch = approach(pose.stretch, of("stretch"), 3 * dt);
         pose.preen = approach(pose.preen, of("preen"), 3 * dt);
         pose.flap = approach(pose.flap, of("flap"), 6 * dt);
-        pose.tilt = approach(pose.tilt, a && a.kind === "tilt" ? env * 0.46 * a.side : 0, 2 * dt);
+        // Petted, its head tips against the hand's side and rubs there slowly (the nuzzle): +tilt tips its head's
+        // top toward its +z side, which is the screen's left while it faces you.
+        const nuzzleTilt =
+          mode.kind === "pet" && pointer
+            ? Math.sign(Math.sin(pose.yaw) || -1) * nuzzleAt(now / 1000, petReaction(pose.pet).nuzzle, clamp((pointer.x - x) / halfWidth, -1, 1)).tilt
+            : 0;
+        pose.tilt = approach(pose.tilt, a && a.kind === "tilt" ? env * 0.46 * a.side : nuzzleTilt, 2 * dt);
         // A shake: a few quick swings either way, dying away.
         pose.shake = a && a.kind === "shake" ? Math.sin(k * Math.PI * 2 * 4.5) * 0.17 * (1 - k * 0.5) * smooth(0, 0.1, k) : 0;
         // A hop: up and down again, about three drawn pixels.
@@ -1166,10 +1359,14 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
       if (spotted && (now > spotted.until || !free)) spotted = null;
       const reach = animal.headRange * 1.25;
       if (mode.kind === "pet" && pointer) {
+        // Its head leans into the hand as it settles into being petted, then rubs slowly against it (the nuzzle).
         const head = headAt();
+        const r = petReaction(pose.pet);
+        const side = clamp((pointer.x - head.x) / halfWidth, -1, 1);
+        const nz = nuzzleAt(now / 1000, r.nuzzle, side);
         aim = {
-          yaw: clamp((pointer.x - head.x) / halfWidth, -1, 1) * 0.4,
-          pitch: 0.1 + clamp((head.y - pointer.y) / 40, -0.5, 1) * 0.16 + Math.sin(now / 320) * 0.05,
+          yaw: side * 0.4 * r.lean + nz.yaw,
+          pitch: (0.1 + clamp((head.y - pointer.y) / 40, -0.5, 1) * 0.16) * r.lean,
         };
       } else if (mode.kind === "eat") {
         aim = { yaw: 0, pitch: pose.eat > 0.5 ? -0.5 + Math.sin(now / 70) * 0.12 : -0.2 };
@@ -1258,8 +1455,9 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
         }
         aim = glance;
       }
-      // The head is a spring: it eases out of one look and into the next (quicker under a hand, eating or begging).
-      const quick = mode.kind === "pet" || mode.kind === "eat" || mode.kind === "beg" ? 2 : 1;
+      // The head is a spring: it eases out of one look and into the next (quicker eating or begging; under a hand it
+      // leans in at its own pace, `petReaction`, so the nuzzle's slow rub comes through).
+      const quick = mode.kind === "eat" || mode.kind === "beg" ? 2 : 1;
       const w = animal.headSpeed * t.head * quick;
       [pose.headYaw, headYawVel] = spring(pose.headYaw, headYawVel, aim.yaw, w, HEAD_MAX * t.head * quick, dt);
       [pose.headPitch, headPitchVel] = spring(pose.headPitch, headPitchVel, aim.pitch, w, HEAD_MAX * t.head * quick, dt);
@@ -1269,7 +1467,8 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
       const blinking = blinkAt - now < 130;
       const waking = mode.kind === "nap" && mode.stage === "waking";
       const drowsy = mode.kind === "nap" && mode.stage === "drowsy";
-      pose.eyes = mode.kind === "pet" || (pose.doze > 0.3 && !waking) || blinking ? 0 : waking ? 0.55 : drowsy ? 0.7 : 1;
+      // Petted, they close slowly as it settles into it, and open again as slowly when the hand goes.
+      pose.eyes = ((pose.doze > 0.3 && !waking) || blinking ? 0 : waking ? 0.55 : drowsy ? 0.7 : 1) * petReaction(pose.pet).eyes;
       if (now > twitchAt && mode.kind !== "nap") {
         twitchUntil = now + animal.twitchFor * 1000;
         twitchAt = now + (mode.kind === "pet" ? (stroke > 50 ? rand(0.5, 1) : rand(1.4, 2.6)) : rand(animal.twitchEvery[0], animal.twitchEvery[1]) * t.acts) * 1000;
@@ -1291,8 +1490,489 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
         return;
       }
       const lean = mode.kind === "pet" && pointer ? clamp((pointer.x - x) / (halfWidth * 0.5), -1, 1) * pose.pet : 0;
-      pose.hatSway = hatSpring.update(pose.hatBase, x / PX_PER_UNIT, dt, lean, pose.doze);
+      // Carried, the hat follows where the hand takes it.
+      const along = air ? airAnchor(air).x : x;
+      pose.hatSway = hatSpring.update(pose.hatBase, along / PX_PER_UNIT, dt, lean, pose.doze);
     };
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Picked up, carried and let go (carry.ts; the user: "the pet should be able to be picked up because it gets in
+    // the way and maybe if dropped from too high will either flap down or parachute or bounce on trampoline").
+    // ---------------------------------------------------------------------------------------------------------------
+
+    const setHtmlClass = (name: string, on: boolean) => document.documentElement.classList.toggle(name, on);
+
+    // While it is held nothing under the hand reacts (the user: "Dragging the pet shouldn't register on the UI behind
+    // like on board"): a clear cover over the whole window takes the pointer, so nothing below is hovered, shows a
+    // tooltip or a board's handles, or starts a selection, and the companion's layer comes up above every panel and
+    // menu meanwhile (the cover under the animal's picture). It goes when the animal is let go (release, Escape, the
+    // window losing focus, a cancelled pointer), a moment later, so the release's own click lands on it too. The press
+    // and the hold's events are also stopped before the page's own handlers see them (`stopFromPage`, below).
+    const blocker = document.createElement("div");
+    blocker.className = "companion-blocker";
+    blocker.hidden = true;
+    layer.prepend(blocker);
+    let blockerOff = 0;
+    const showBlocker = (on: boolean) => {
+      window.clearTimeout(blockerOff);
+      const apply = () => {
+        blocker.hidden = !on;
+        layer.classList.toggle("is-carrying", on);
+      };
+      if (on) apply();
+      else blockerOff = window.setTimeout(apply, 0);
+    };
+    const drawNow = () => {
+      place();
+      renderer.draw(animal, pose);
+    };
+
+    /**
+     * Whether a press at (px, py) is on the animal: on open page (never through a panel, dialog or menu, as for
+     * petting: `openAt`), inside a tight box round its body (or its canvas, off the ground), and on a drawn pixel of
+     * its picture, or within one of it.
+     */
+    const hitsAnimal = (px: number, py: number): boolean => {
+      const box = air
+        ? { left: canvasLeft, right: canvasLeft + CSS_W, top: canvasTop, bottom: canvasTop + canvas.offsetHeight }
+        : bodyBox(x, y, halfWidth * 1.1, height * 1.15);
+      if (!inBox(box, px, py)) return false;
+      const middle = air && pose.hold ? onPage(pose.hold.at) : { x, y: y - height * 0.5 };
+      if (!openAt(px, py) || !openAt(middle.x, middle.y)) return false;
+      return renderer.hit(px - canvasLeft, py - canvasTop, 1);
+    };
+
+    /**
+     * The trampoline, come up on the perch at `lx` for a very high drop: its back under the animal (with the treats),
+     * its front over it (with the hearts).
+     */
+    const makeTramp = (lx: number): Trampoline | null => {
+      if (!groundRef.current || !floatsRef.current) return null;
+      const back = document.createElement("span");
+      const front = document.createElement("span");
+      back.className = front.className = "companion-tramp";
+      groundRef.current.appendChild(back);
+      floatsRef.current.prepend(front);
+      const tr: Trampoline = { back, front, lift: -1, sag: -1, top: 0 };
+      placeTramp(tr, lx, { tramp: 0, bed: 0 });
+      return tr;
+    };
+    const dropTramp = (tr: Trampoline | null) => {
+      tr?.back.remove();
+      tr?.front.remove();
+    };
+
+    /**
+     * Picks it up by the middle of its back with the hand at (hx, hy): it hangs from there, nearly level, the grip
+     * easing over to the hand, the end the hand was nearer a touch higher (`gripTilt`).
+     */
+    const pickUp = (hx: number, hy: number) => {
+      if (air?.kind === "held") return;
+      if (air?.kind === "fall") dropTramp(air.tramp);
+      // Where its grip is now, so it doesn't jump: what lies between it and the hand eases away.
+      const root = rootOf(pose);
+      const grip = onPage(transformPoint(root, animal.grip));
+      // How far along its body (model units, + toward its head) the hand took it, from how its length lies on screen.
+      const ahead = onPage(transformPoint(root, [animal.grip[0] + 1, animal.grip[1], animal.grip[2]]));
+      const fwd = { x: ahead.x - grip.x, y: ahead.y - grip.y };
+      const len2 = fwd.x * fwd.x + fwd.y * fwd.y;
+      const along = len2 > 100 ? ((hx - grip.x) * fwd.x + (hy - grip.y) * fwd.y) / len2 : 0;
+      hand = { x: hx, y: hy };
+      const h = handIn();
+      faceRight = Math.cos(pose.yaw) >= 0;
+      const was = pose.hold;
+      pose.hold = { at: heldAt(animal), point: animal.grip, tilt: was?.tilt ?? 0, swing: was?.swing ?? 0, pivot: 0, twist: was?.twist ?? 0 };
+      air = {
+        kind: "held",
+        slide: still ? { x: 0, y: 0 } : { x: grip.x - h.x, y: grip.y - h.y },
+        grip: gripTilt(along, animal.halfWidth),
+        swing: { ...swingAt(h.x), angle: pose.hold.swing, phi: pose.hold.swing },
+        flapAt: now + rand(2500, 7000),
+        flapUntil: 0,
+      };
+      // Whatever it was doing is over, and any treat it was going for forgotten.
+      mode = { kind: "idle", until: now + rand(3000, 6000), posture: "stand", prop: false, view: "side" };
+      act = null;
+      queuedAct = null;
+      spotted = null;
+      gaze = null;
+      look.on = false;
+      via = null;
+      airLook.until = 0;
+      pose.walk = 0;
+      pose.turn = 0;
+      grabbing = false;
+      petSince = null;
+      setHtmlClass("companion-petting", false);
+      setHtmlClass("companion-grabbing", true);
+      canvas.classList.add("is-held");
+      showBlocker(true);
+      stats.carry.pickups += 1;
+      if (still) {
+        // Reduced motion: it hangs, still.
+        pose.yaw = facing(faceRight, HELD_FACE);
+        pose.hold.tilt = heldTilt(animal.holdTilt, air.grip, 0).tilt;
+        pose.hold.swing = 0;
+        pose.hold.twist = 0;
+        pose.sit = 0;
+        pose.haunch = 0;
+        pose.dangle = 1;
+        pose.paddle = 0;
+        drawNow();
+      } else if (animal.call && Math.random() < 0.5) {
+        callUntil = now + 320;
+      }
+    };
+
+    /**
+     * Lets it go (`forced`: how, else by how high and how far to the side it is): from here the middle of its body
+     * follows the fall's path to where it stands on the perch below, the nearest place it can stand.
+     */
+    const letGo = (forced?: DropKind) => {
+      if (air?.kind !== "held" || !pose.hold) return;
+      setHtmlClass("companion-grabbing", false);
+      showBlocker(false);
+      heldBy = -1;
+      // Hold it by the middle of its body from now on (the same placement, by another point of it).
+      const coreWorld = transformPoint(rootOf(pose), animal.core);
+      const start = onPage(coreWorld);
+      pose.hold = { ...pose.hold, at: coreWorld, point: animal.core, pivot: 0 };
+      const stand = screenPoint(coreStanding());
+      const over = start.x - (stand[0] - CSS_W / 2);
+      const lx = landingX(over, perch);
+      const end = landingCore(lx);
+      const dx0 = start.x - end.x;
+      const dy0 = start.y - end.y;
+      const kindOfDrop =
+        forced ?? dropKind({ height: -dy0, side: lx - over, windowHeight: window.innerHeight, glide: kind === "duck" ? "flap" : "parachute", trampoline: kind === "capybara" });
+      const plan = fallPlan(kindOfDrop, dx0, dy0);
+      stats.carry.drops[plan.kind] = (stats.carry.drops[plan.kind] ?? 0) + 1;
+      air = { kind: "fall", plan, start: now, landX: lx, impacts: 0, tramp: plan.kind === "trampoline" && !still ? makeTramp(lx) : null };
+      airLook.until = 0;
+      // Reduced motion, or a hidden tab: it is simply there.
+      if (still || document.hidden) land();
+      else place();
+    };
+
+    /** Down on its perch: it stands where it landed, looks round, perhaps shakes itself, and carries on from there. */
+    const land = () => {
+      if (air?.kind !== "fall") return;
+      x = air.landX;
+      y = perch.y;
+      dropTramp(air.tramp);
+      air = null;
+      pose.hold = null;
+      pose.dangle = 0;
+      pose.paddle = 0;
+      pose.chute = 0;
+      pose.hop = 0;
+      pose.flap = 0;
+      pose.bounce = null;
+      fallSeek = null;
+      canvas.classList.remove("is-held");
+      faceRight = Math.cos(pose.yaw) >= 0;
+      petBlocked = true;
+      stats.carry.landings += 1;
+      if (still) {
+        // Reduced motion: settled again, facing you, where it was put.
+        movedByHand = true;
+        pose.sit = 1;
+        pose.yaw = facing(faceRight, animal.frontYaw);
+        mode = { kind: "idle", until: Infinity, posture: "loaf", prop: false, view: "you" };
+        drawNow();
+        return;
+      }
+      mode = { kind: "idle", until: now + rand(3500, 6500) * tempo().rest, posture: "stand", prop: false, view: "side" };
+      queuedAct = Math.random() < 0.6 ? "shake" : null;
+      glance = { yaw: 0, pitch: 0, until: 0 };
+      actAt = now + rand(6000, 12000);
+      drawNow();
+    };
+
+    /** Off the ground, one frame: held under the hand, or on its way down. */
+    const stepAir = (a: Air, dt: number) => {
+      const hold = pose.hold;
+      if (!hold) {
+        air = null;
+        return;
+      }
+      pose.time = now / 1000;
+      // Whatever it was doing on the ground eases away: nothing to sit, eat or sleep on up here.
+      pose.walk = approach(pose.walk, 0, 6 * dt);
+      pose.turn = 0;
+      // Picked up mid-pet (anywhere in its ease into it) or lying down, it is up and alert within a few frames, from
+      // wherever it was: never carried still settled or petted (`liftFromRest`).
+      pose.sit = liftFromRest(pose.sit, dt);
+      pose.haunch = liftFromRest(pose.haunch, dt);
+      pose.eat = approach(pose.eat, 0, 5 * dt);
+      pose.doze = approach(pose.doze, 0, 5 * dt);
+      pose.pet = liftFromRest(pose.pet, dt);
+      pose.prop = approach(pose.prop, 0, 6 * dt);
+      pose.yawn = approach(pose.yawn, 0, 4 * dt);
+      pose.stretch = approach(pose.stretch, 0, 4 * dt);
+      pose.preen = approach(pose.preen, 0, 4 * dt);
+      pose.tilt = approach(pose.tilt, 0, 2 * dt);
+      pose.shake = 0;
+      pose.hat = forceHat !== undefined ? forceHat : hatRef.current;
+      let lookDown = 0.25;
+      /** On the trampoline, up (+1) or down at the bed (-1), from the bounce's timeline; else null. */
+      let bounceLook: number | null = null;
+      pose.bounce = null;
+      if (a.kind === "held") {
+        const h = handIn();
+        a.slide = { x: ease(a.slide.x, 0, 14, dt), y: ease(a.slide.y, 0, 14, dt) };
+        // A gentle sway behind the hand's movements, settling when it rests; the body stays close to level (its own
+        // slight sag, a touch from where it was taken, the sway, never more than a few degrees together).
+        a.swing = stepSwing(a.swing, h.x, dt);
+        const level = heldTilt(animal.holdTilt, a.grip, a.swing.angle);
+        hold.swing = level.swing;
+        hold.tilt = ease(hold.tilt, level.tilt, 8, dt);
+        hold.twist = 0.05 * Math.sin(now / 1700) + 0.02 * a.swing.vel;
+        hold.pivot = ease(hold.pivot, 0, 8, dt);
+        const at = heldAt(animal);
+        hold.at = [ease(hold.at[0], at[0], 8, dt), ease(hold.at[1], at[1], 8, dt), ease(hold.at[2], at[2], 8, dt)];
+        // Nothing under its feet, so it just comes round to three-quarters toward you (no steps to take up here).
+        pose.yaw = wrap(pose.yaw + wrap(facing(faceRight, HELD_FACE) - pose.yaw) * (1 - Math.exp(-5 * dt)));
+        // Legs hanging loose, paddling slowly (the user: "not in a panicky way").
+        pose.dangle = approach(pose.dangle ?? 0, 1, 5 * dt);
+        pose.paddle = approach(pose.paddle ?? 0, 1, 1.5 * dt);
+        pose.chute = approach(pose.chute ?? 0, 0, 3 * dt);
+        pose.hop = 0;
+        // Now and then the duck gives a small flap.
+        if (animal.acts.flap && now > a.flapAt) {
+          a.flapUntil = now + rand(500, 800);
+          a.flapAt = now + rand(5000, 11000);
+        }
+        pose.flap = approach(pose.flap, now < a.flapUntil ? 0.6 : 0, 5 * dt);
+      } else {
+        const t = fallTime(a);
+        if (t >= a.plan.duration) {
+          land();
+          return;
+        }
+        const f = a.plan.at(t);
+        const k = a.plan.kind;
+        const toGo = a.plan.touchdown - t;
+        // It rights itself as it falls (and floats nose a touch up under the parachute); on the ground, all the way.
+        const settleRate = f.landed ? 14 : k === "set" ? 5 : 7;
+        hold.tilt = ease(hold.tilt, f.landed ? 0 : k === "parachute" ? 0.12 : k === "flap" ? -0.05 : 0, settleRate, dt);
+        hold.twist = ease(hold.twist, 0, f.landed ? 14 : 5, dt);
+        hold.swing = k === "parachute" && !f.landed ? ease(hold.swing, f.sway, 8, dt) : ease(hold.swing, 0, f.landed ? 14 : 6, dt);
+        hold.pivot = ease(hold.pivot, k === "parachute" && f.chute > 0.05 && !f.landed ? CHUTE_PIVOT : 0, f.landed ? 14 : 6, dt);
+        const target = coreStanding();
+        if (k === "parachute" && !f.landed) target[1] -= CHUTE_ROOM;
+        const r = f.landed ? 14 : 6;
+        hold.at = [ease(hold.at[0], target[0], r, dt), ease(hold.at[1], target[1], r, dt), ease(hold.at[2], target[2], r, dt)];
+        // Legs hang on the way down (paddling under a parachute) and reach for the ground just before it; on a
+        // trampoline they come down to stand on the bed before it first lands there, and stay so through the bounces.
+        const hang = k === "low" || k === "set" ? 0.6 : k === "trampoline" ? 0.7 : 1;
+        const braced = toGo < 0.15 || f.landed || (k === "trampoline" && (f.impacts > 0 || f.dy > -BED_REST * f.tramp - 60));
+        pose.dangle = approach(pose.dangle ?? 0, braced ? 0 : hang, (braced ? 9 : 4) * dt);
+        pose.paddle = approach(pose.paddle ?? 0, k === "parachute" ? 0.7 : k === "flap" ? 0.4 : 0.2, 2 * dt);
+        pose.chute = f.chute;
+        pose.flap = f.flap;
+        // A settle as it lands: the body dips a drawn pixel or so (not on the bed, which dips with it instead).
+        pose.hop = f.contact ? 0 : -0.035 * f.squash;
+        lookDown = k === "parachute" ? -0.1 : 0.45;
+        // On the trampoline its body goes with the bounce (carry.ts `dipPose`, `hopPose`): legs folding as the bed
+        // dips, a push and a stretch as it leaves, legs tucked and splayed in the air, a "^" on the biggest bounce.
+        const b = f.bounce;
+        pose.bounce = b
+          ? {
+              crouch: b.crouch / PX_PER_UNIT,
+              squash: b.squash,
+              reach: b.reach / PX_PER_UNIT,
+              air: b.air,
+              headDip: b.headDip,
+              flop: b.flop,
+              joy: b.joy,
+            }
+          : null;
+        bounceLook = b ? b.look : null;
+        if (f.impacts > a.impacts) {
+          a.impacts = f.impacts;
+          if (f.impacts <= 2) float("companion-word", "<span>boing</span>", a.landX + halfWidth * 0.8, perch.y - height - 8);
+        }
+        // The trampoline from the same frame of the same timeline: its bed is where the animal's feet are.
+        if (a.tramp) placeTramp(a.tramp, a.landX, f);
+      }
+      // Its head keeps about level whatever its body does, and looks about: round at you now and then, down at
+      // where it is going, or off at something.
+      if (now > airLook.until) {
+        const r = Math.random();
+        const reach = animal.headRange * 1.25;
+        const atYou = clamp(wrap(-Math.PI / 2 - pose.yaw), -reach, reach);
+        airLook =
+          r < 0.3
+            ? { yaw: atYou, pitch: 0.05, until: now + rand(1200, 2400) }
+            : r < 0.55
+              ? { yaw: rand(-0.2, 0.2), pitch: -lookDown, until: now + rand(900, 2000) }
+              : { yaw: rand(-animal.headRange, animal.headRange), pitch: rand(-0.1, 0.2), until: now + rand(900, 2200) };
+      }
+      // Bouncing, it looks up as it goes up (and about, wherever its look was), then down at the bed as it comes down.
+      const w = animal.headSpeed * (bounceLook === null ? 1 : 1.4);
+      const lookYaw = bounceLook === null ? airLook.yaw : airLook.yaw * clamp(0.5 + bounceLook, 0, 1);
+      const lookPitch = bounceLook === null ? airLook.pitch : 0.34 * bounceLook;
+      [pose.headYaw, headYawVel] = spring(pose.headYaw, headYawVel, lookYaw, w, HEAD_MAX, dt);
+      [pose.headPitch, headPitchVel] = spring(pose.headPitch, headPitchVel, lookPitch - hold.tilt * 0.8, w, HEAD_MAX, dt);
+      if (now > blinkAt) blinkAt = now + rand(2500, 6000);
+      pose.eyes = (blinkAt - now < 130 ? 0 : 1) * petReaction(pose.pet).eyes;
+      pose.twitch = 0;
+      pose.call = approach(pose.call, now < callUntil ? 1 : 0, 12 * dt);
+    };
+
+    // The press: a mouse press on it that moves a few pixels picks it up; a finger must be held still a moment first,
+    // so a tap or a scroll never does (`pressState`). A press on it is the animal's: nothing under it is clicked or
+    // selected. A press that doesn't move does nothing more (petting is the hand over it, as before).
+    // These listen on the window in its capture phase, the first place an event reaches, and a press on the animal
+    // and everything while it is held stop there: the page's own handlers (a board's marquee, its cards' handles, a
+    // drag) never see them.
+    const stopFromPage = (e: Event) => e.stopImmediatePropagation();
+    const onDown = (e: PointerEvent) => {
+      swallowClick = false;
+      if (air?.kind === "held") {
+        stopFromPage(e);
+        e.preventDefault();
+        return;
+      }
+      if (press) {
+        if (e.pointerId === press.id) stopFromPage(e);
+        return;
+      }
+      const touch = e.pointerType === "touch";
+      if (!touch && e.button !== 0) return;
+      if (!hitsAnimal(e.clientX, e.clientY)) return;
+      stopFromPage(e);
+      press = { pointer: touch ? "touch" : "mouse", x: e.clientX, y: e.clientY, at: performance.now(), armed: null, id: e.pointerId };
+      if (!touch) {
+        e.preventDefault();
+        swallowClick = true;
+        return;
+      }
+      // A finger held still a moment arms it: the next move picks it up (and the page doesn't scroll).
+      window.clearTimeout(armTimer);
+      armTimer = window.setTimeout(() => {
+        if (!press || press.pointer !== "touch") return;
+        if (pressState(press, performance.now(), press.x, press.y) === "armed") {
+          press.armed = { x: press.x, y: press.y };
+          setHtmlClass("companion-arming", true);
+        }
+      }, TOUCH_HOLD_MS + 10);
+    };
+    const endPress = () => {
+      press = null;
+      window.clearTimeout(armTimer);
+      setHtmlClass("companion-arming", false);
+    };
+    const onMove = (e: PointerEvent) => {
+      if (air?.kind === "held") {
+        stopFromPage(e);
+        if (e.pointerType === "touch" && e.pointerId !== heldBy) return;
+        hand = { x: e.clientX, y: e.clientY };
+        if (still) place();
+        return;
+      }
+      if (!press || e.pointerId !== press.id) return;
+      // A finger on it, held still to pick it up: the page under it isn't dragged meanwhile.
+      if (press.pointer === "touch") stopFromPage(e);
+      const state = pressState(press, performance.now(), e.clientX, e.clientY);
+      if (state === "cancel") endPress();
+      else if (state === "armed" && !press.armed) press.armed = { x: e.clientX, y: e.clientY };
+      else if (state === "grab") {
+        heldBy = press.id;
+        endPress();
+        pickUp(e.clientX, e.clientY);
+        window.getSelection()?.removeAllRanges();
+      }
+    };
+    const onUp = (e: PointerEvent) => {
+      // The click that follows comes at once; should none come (released somewhere else), nothing later is swallowed.
+      if (swallowClick) window.setTimeout(() => (swallowClick = false), 60);
+      if (air?.kind === "held") {
+        stopFromPage(e);
+        if (e.pointerType === "touch" && e.pointerId !== heldBy) return;
+        hand = { x: e.clientX, y: e.clientY };
+        letGo();
+        return;
+      }
+      if (press && e.pointerId === press.id) {
+        stopFromPage(e);
+        endPress();
+      }
+    };
+    const onCancel = (e: PointerEvent) => {
+      if (air?.kind === "held") stopFromPage(e);
+      if (air?.kind === "held" && (e.pointerType !== "touch" || e.pointerId === heldBy)) letGo();
+      if (press && e.pointerId === press.id) endPress();
+    };
+    // The compatibility mouse events and the click of a press on it: never the page's.
+    const onMouseButton = (e: MouseEvent) => {
+      if ((swallowClick && e.button === 0) || air?.kind === "held") {
+        e.preventDefault();
+        stopFromPage(e);
+      }
+    };
+    const onClick = (e: MouseEvent) => {
+      if (!swallowClick && air?.kind !== "held") return;
+      swallowClick = false;
+      e.preventDefault();
+      stopFromPage(e);
+    };
+    // Everything else the hand does while it holds the animal (or presses on it with the mouse) is the animal's: the
+    // page is neither hovered nor dragged over, and no drag starts.
+    const onHeldOther = (e: Event) => {
+      if (air?.kind !== "held" && !(press?.pointer === "mouse" && e.type !== "mousemove")) return;
+      if (e.type === "dragstart" || e.type === "dblclick") e.preventDefault();
+      stopFromPage(e);
+    };
+    // A finger that has armed or picked it up doesn't scroll the page or open the long-press menu.
+    const onTouchMove = (e: TouchEvent) => {
+      if ((press?.pointer === "touch" && press.armed) || (air?.kind === "held" && heldBy >= 0)) {
+        e.preventDefault();
+        stopFromPage(e);
+      }
+    };
+    const onContextMenu = (e: Event) => {
+      if (press?.armed || air?.kind === "held") {
+        e.preventDefault();
+        stopFromPage(e);
+      }
+    };
+    // A mouse press on it starts no text selection under it.
+    const onSelectStart = (e: Event) => {
+      if (press?.pointer === "mouse" || press?.armed || air?.kind === "held") e.preventDefault();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && air?.kind === "held") {
+        // Set down gently, right below.
+        e.preventDefault();
+        e.stopPropagation();
+        letGo("set");
+      }
+    };
+    const onBlur = () => {
+      endPress();
+      if (air?.kind === "held") letGo();
+    };
+    const pressListeners: Array<[EventTarget, string, EventListener, AddEventListenerOptions]> = [
+      [window, "pointerdown", onDown as EventListener, { capture: true }],
+      [window, "pointermove", onMove as EventListener, { capture: true, passive: true }],
+      [window, "pointerup", onUp as EventListener, { capture: true }],
+      [window, "pointercancel", onCancel as EventListener, { capture: true }],
+      [window, "mousedown", onMouseButton as EventListener, { capture: true }],
+      [window, "mouseup", onMouseButton as EventListener, { capture: true }],
+      [window, "click", onClick as EventListener, { capture: true }],
+      [window, "auxclick", onClick as EventListener, { capture: true }],
+      [window, "touchmove", onTouchMove as EventListener, { capture: true, passive: false }],
+      [window, "contextmenu", onContextMenu, { capture: true }],
+      [window, "selectstart", onSelectStart, { capture: true }],
+      [window, "keydown", onKey as EventListener, { capture: true }],
+      [window, "blur", onBlur, {}],
+      ...["mousemove", "pointerover", "pointerout", "pointerenter", "pointerleave", "mouseover", "mouseout", "mouseenter", "mouseleave", "dblclick", "dragstart", "touchstart", "touchend"].map(
+        (type): [EventTarget, string, EventListener, AddEventListenerOptions] => [window, type, onHeldOther, { capture: true }],
+      ),
+    ];
+    for (const [target, type, fn, opts] of pressListeners) target.addEventListener(type, fn, opts);
 
     let raf = 0;
     let last = now;
@@ -1300,6 +1980,11 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
       raf = requestAnimationFrame(frame);
       // The perch every frame, so it rides a sliding composer with no lag; the animal itself is drawn 30 times a second.
       track();
+      // Held, the canvas follows the hand every frame too, so it never trails the pointer.
+      if (air?.kind === "held") {
+        now = time;
+        place();
+      }
       if (time - last < 1000 / FPS - 2) return;
       const dt = Math.min(0.1, (time - last) / 1000);
       last = time;
@@ -1329,6 +2014,12 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
     };
     const onVisibility = () => {
       cancelAnimationFrame(raf);
+      // Hidden mid-fall (or while held), it lands at once: no frames would carry it down.
+      if (document.hidden) {
+        endPress();
+        if (air?.kind === "held") letGo();
+        if (air?.kind === "fall") land();
+      }
       if (!document.hidden && !still) {
         last = performance.now();
         raf = requestAnimationFrame(frame);
@@ -1337,8 +2028,9 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
     const onResize = () => {
       if (!still) return;
       const p = findPerch();
+      // Put somewhere by a hand, it stays there (carried along with the perch); else at the right end.
+      x = movedByHand ? carry(x, perch, p) : p.right - 20;
       perch = p;
-      x = p.right - 20;
       y = p.y;
       pose.hat = hatRef.current;
       place();
@@ -1378,7 +2070,8 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
           mode = { kind: "walk", target: x + dx, pace: 1, treat: null, away };
         },
         state: () => ({
-          mode: mode.kind,
+          mode: air ? air.kind : mode.kind,
+          drop: air?.kind === "fall" ? air.plan.kind : null,
           posture: mode.kind === "idle" || mode.kind === "pet" || mode.kind === "beg" ? mode.posture : null,
           stage: mode.kind === "nap" ? mode.stage : null,
           follow: mode.kind === "walk" && !!mode.follow,
@@ -1419,10 +2112,67 @@ export default function Companion({ kind }: { kind: CompanionKind }) {
         clearTreats: () => {
           for (const tr of [...treats]) removeTreat(tr, true);
         },
+        /** Picks it up as a hand would, at (hx, hy), else right where its grip is. */
+        pickUp: (hx?: number, hy?: number) => {
+          const grip = onPage(transformPoint(rootOf(pose), animal.grip));
+          pickUp(hx ?? grip.x, hy ?? grip.y);
+          return air?.kind === "held";
+        },
+        /** Whether a press at (px, py) would be on it (and so pick it up once it moves). */
+        hitAt: (px: number, py: number) => hitsAnimal(px, py),
+        /** Moves the hand holding it to (hx, hy). */
+        hold: (hx: number, hy: number) => {
+          hand = { x: hx, y: hy };
+          if (still) place();
+        },
+        /** Lets it go with the hand at (hx, hy) (else where the hand is), how it would come down from there, or as `kind`. */
+        drop: (hx?: number, hy?: number, how?: DropKind) => {
+          if (air?.kind !== "held") return null;
+          if (hx !== undefined && hy !== undefined) hand = { x: hx, y: hy };
+          letGo(how);
+          const now = air as Air | null;
+          return now?.kind === "fall" ? now.plan.kind : "landed";
+        },
+        /**
+         * Holds a fall at `t` seconds in (null: lets it run on from there), so each moment of a bounce can be looked
+         * at; the frame is drawn as it is then.
+         */
+        seek: (t: number | null) => {
+          if (air?.kind === "fall" && t === null && fallSeek !== null) air.start = now - fallSeek * 1000;
+          fallSeek = t;
+        },
+        /** Where it is off the ground: held or falling, how, how far into the fall, and its swing. */
+        air: () =>
+          air && {
+            kind: air.kind,
+            drop: air.kind === "fall" ? air.plan.kind : null,
+            t: air.kind === "fall" ? fallTime(air) : null,
+            duration: air.kind === "fall" ? air.plan.duration : null,
+            landX: air.kind === "fall" ? air.landX : null,
+            swing: pose.hold?.swing ?? 0,
+            tilt: pose.hold?.tilt ?? 0,
+            grip: air.kind === "held" ? air.grip : null,
+            // The fall's frame now (the trampoline's bed and the animal's offset from one timeline), and the
+            // trampoline's drawn rows.
+            frame: air.kind === "fall" ? air.plan.at(fallTime(air)) : null,
+            tramp: air.kind === "fall" && air.tramp ? { lift: air.tramp.lift, sag: air.tramp.sag, top: air.tramp.top } : null,
+            blocker: !blocker.hidden,
+            chute: pose.chute ?? 0,
+            flap: pose.flap,
+            dangle: pose.dangle ?? 0,
+            anchor: airAnchor(air),
+            canvas: { left: canvasLeft, top: canvasTop },
+          },
       };
     }
     const tidy = () => {
-      document.documentElement.classList.remove("companion-petting");
+      for (const [target, type, fn, opts] of pressListeners) target.removeEventListener(type, fn, opts);
+      window.clearTimeout(armTimer);
+      if (air?.kind === "fall") dropTramp(air.tramp);
+      window.clearTimeout(blockerOff);
+      blocker.remove();
+      layer.classList.remove("is-carrying");
+      document.documentElement.classList.remove("companion-petting", "companion-grabbing", "companion-arming");
       if (import.meta.env.DEV) delete debug.__ryeCompanion;
       renderer.dispose();
       canvas.remove();

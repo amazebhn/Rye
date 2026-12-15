@@ -983,9 +983,38 @@
 }
 
 .sidebar-folder-toggle:focus-visible,
-.sidebar-folder-menu-btn:focus-visible {
+.sidebar-folder-menu-btn:focus-visible,
+.sidebar-board:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: -2px;
+}
+
+/* Spring-loading: a drag resting on a board row fills it from the left (SPRING_LOAD_MS), then the row flashes as the
+   board opens. */
+.sidebar-board.is-springing {
+  background: linear-gradient(color-mix(in srgb, var(--color-accent) 22%, transparent), color-mix(in srgb, var(--color-accent) 22%, transparent)) no-repeat var(--color-surface);
+  background-size: 0% 100%;
+  animation: sidebar-spring 0.8s linear forwards;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-accent) 55%, transparent);
+}
+@keyframes sidebar-spring { to { background-size: 100% 100%; } }
+.sidebar-board.is-sprung { animation: sidebar-sprung 0.6s ease-out; }
+@keyframes sidebar-sprung {
+  0%, 40% { background-color: color-mix(in srgb, var(--color-accent) 32%, var(--color-surface)); }
+  100% { background-color: var(--color-surface); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-board.is-springing { animation: none; background-size: 100% 100%; }
+  .sidebar-board.is-sprung { animation: none; }
+}
+
+/* A board row takes focus (Enter opens it, Shift+F10 its menu), so its ⋯ shows while focus is in it, as on hover. */
+.sidebar-board:focus-within .sidebar-item-menu {
+  flex-basis: 1;
+  overflow: visible;
+  margin-left: 6px;
+  background: var(--color-border);
+  border-radius: var(--radius-xs);
 }
 
 .sidebar-folder-chevron {
@@ -1308,6 +1337,8 @@
 /* "More": the pages unpinned in Settings → General → Sidebar, as a nav row opening the app's menu under it. */
 .code-menu.sidebar-more { display: flex; width: 100%; margin-top: 1px; }
 .sidebar-more-menu.code-menu-pop { width: 220px; }
+/* A board row's menu: a chat row's width. */
+.sidebar-board-menu.code-menu-pop { width: 192px; }
 .sidebar-dropdown-item.is-current { background: var(--sidebar-menu-hover); font-weight: 500; }
 
 /* ── Environment dot (EnvStatus's menu in the chat header) ──────────────── */

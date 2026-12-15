@@ -18,7 +18,7 @@
  * | GET    | `/code/repos/:name/branches`               | → `CodeBranchesResponse` |
  * | GET    | `/code/engines`                            | → `CodeEnginesResponse` |
  * | GET    | `/code/policy`                             | → `CodePolicyResponse` (Settings → Code) |
- * | GET    | `/code/sessions?status=&chat=`             | `ListCodeSessionsQuery` → `ListCodeSessionsResponse` |
+ * | GET    | `/code/sessions?status=&chat=&disk=`       | `ListCodeSessionsQuery` → `ListCodeSessionsResponse` |
  * | POST   | `/code/sessions`                           | `CreateCodeSessionRequest` → `CreateCodeSessionResponse` |
  * | GET    | `/code/sessions/:id`                       | → `CodeSessionDetail` |
  * | GET    | `/code/sessions/:id/status`                | → `CodeSessionStatus` |
@@ -447,7 +447,7 @@ export interface CodeSessionSummary {
   stat: DiffStat;
   /** Total cost in USD. */
   costUsd: number;
-  /** Disk used by the session directory in bytes, when measured. */
+  /** Disk used by the session directory in bytes, when measured (`GET /code/sessions?disk=1`). */
   diskBytes?: number;
   /** Epoch milliseconds. */
   createdAt: number;
@@ -488,13 +488,17 @@ export interface CodeSessionDetail extends CodeSessionSummary {
   lastSeq: number;
 }
 
-/** An allowed repo (`[[code.repos]]`), for the "New code session" dialog and Settings → Code. */
+/** A repo allowed for code sessions (`[[repos]] sessions = true`, or `[[code.repos]]`), for the "New code session" dialog and Settings → Code. */
 export interface CodeRepoSummary {
   name: string;
   /** The user's checkout. */
   path: string;
   /** The default base branch. */
   base: string;
+  /** `base` as config.toml sets it; absent when it is the checked-out branch. */
+  configuredBase?: string;
+  /** Code search, read_code and the git tools read it too (absent from an older server). */
+  search?: boolean;
   isolation: CodeIsolation;
   /** The `setup` commands. */
   setup: string[];
@@ -532,11 +536,28 @@ export interface CodeOkResponse {
   ok: true;
 }
 
+/**
+ * A repo code search reads that code sessions may not work in: listed in config.toml with `search` only (`config`:
+ * `[[repos]]`, or the older `code_search.repos`), or found under `code_search.repos_root` (`repos_root`).
+ */
+export interface CodeRepoCandidate {
+  name: string;
+  path: string;
+  /** Absent from an older server. */
+  from?: "config" | "repos_root";
+}
+
+/** An older config key still in use for repos (Settings → Code says so in one line). */
+export type CodeRepoLegacyKey = "code_search.repos" | "code.repos";
+
 /** `GET /code/repos`. */
 export interface CodeReposResponse {
+  /** The repos code sessions may work in (`[[repos]] sessions = true`, or the older `[[code.repos]]`). */
   repos: CodeRepoSummary[];
-  /** Repos code search knows that aren't allowed for code sessions yet ("Enable for code sessions"). */
-  candidates: Array<{ name: string; path: string }>;
+  /** Repos code search reads that aren't allowed for code sessions (Settings → Code lists them with Sessions off). */
+  candidates: CodeRepoCandidate[];
+  /** The older keys this config uses (absent from an older server). */
+  legacyKeys?: CodeRepoLegacyKey[];
 }
 
 /** `GET /code/repos/:name/branches`. */
@@ -578,6 +599,30 @@ export interface CodePolicyResponse {
   /** `[code.policy] allowed_domains`. */
   allowedDomains: string[];
   sandbox: CodeSandboxStatus;
+  /** The `[code]` values Settings → Code shows read-only (absent from an older server). */
+  settings?: CodeSettingsSummary;
+}
+
+/** `[code]`'s limits and places as they apply now, for Settings → Code (read-only: they are set in config.toml). */
+export interface CodeSettingsSummary {
+  /** `max_sessions`: active sessions at once. */
+  maxSessions: number;
+  /** `archive_after_days`: idle sessions are archived (never deleted) after this many days. */
+  archiveAfterDays: number;
+  /** `approval_timeout_minutes`: an unanswered approval is denied after this. */
+  approvalTimeoutMinutes: number;
+  /** `max_turns`: turns per run before asking to continue. */
+  maxTurns: number;
+  /** `max_cost_usd`: cost per run before asking to continue. */
+  maxCostUsd: number;
+  /** `editor`: what "Open in editor" opens. */
+  editor: "vscode" | "cursor" | "zed" | "none";
+  /** Where session workspaces go: `worktree_root`, resolved (blank → `code/` in Rye's data folder). */
+  worktreeRoot: string;
+  /** `worktree_root` was left blank, so `worktreeRoot` is the default. */
+  worktreeRootDefault: boolean;
+  /** `model`: the default engine's model, "" for the engine's own default. */
+  model: string;
 }
 
 /** `GET /code/sessions` query. */
@@ -586,6 +631,8 @@ export interface ListCodeSessionsQuery {
   status?: CodeSessionState | "all";
   /** Only the session of this chat. */
   chat?: string;
+  /** Measure each session's disk use (`diskBytes`; `?disk=1`). Settings → Code asks; listings that poll don't. */
+  disk?: boolean;
 }
 
 /** `GET /code/sessions`. Newest first. */

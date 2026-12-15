@@ -269,6 +269,29 @@ export const disc = (rz: number, ry: number, depth: number, color: Rgb, sides = 
     null,
   );
 
+/** Meshes put together into one (they keep their own colours; the first one's outline is used). */
+export const merge = (...meshes: Mesh[]): Mesh => ({
+  pos: meshes.flatMap((m) => m.pos),
+  nrm: meshes.flatMap((m) => m.nrm),
+  col: meshes.flatMap((m) => m.col),
+  line: meshes[0].line,
+});
+
+/**
+ * A happy squint, "^": two short bars meeting at the top, a flat patch facing +x like `disc` (y up, z across), `width`
+ * across and each bar `thick` thick, so it reads as a caret at the drawn pixels' size.
+ */
+export function caretEye(width: number, thick: number, depth: number, color: Rgb): Mesh {
+  const a = 0.7;
+  const half = width / 2 / Math.cos(a) / 2;
+  const bar = disc(half, thick / 2, depth, color, 6);
+  // Each bar's middle is level with the caret's: its inner end at the peak, its outer end as far below.
+  return merge(
+    place(bar, chain(translate(0, 0, half * Math.cos(a)), rotateX(a))),
+    place(bar, chain(translate(0, 0, -half * Math.cos(a)), rotateX(-a))),
+  );
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // The frame: posed vertices for the renderer
 // ---------------------------------------------------------------------------------------------------------------
@@ -460,7 +483,92 @@ export interface Pose {
    * tools can measure how far the sway moves it on screen (`__ryeCompanion.state().top`).
    */
   hatTop?: [Vec3, Vec3] | null;
+  /** Off the ground: held by its back, or falling (carry.ts). Null on its feet. */
+  hold?: Hold | null;
+  /** How far its legs hang loose, 0 (on the ground) to 1 (dangling), and how much they paddle while they do, 0–1. */
+  dangle?: number;
+  paddle?: number;
+  /** The capybara's parachute, 0 (none) to 1 (open); folding, it shrinks back to nothing. */
+  chute?: number;
+  /** Bouncing on the trampoline (carry.ts `Bounce`, its distances in the model's units), or none. */
+  bounce?: PoseBounce | null;
 }
+
+/**
+ * Its body on the trampoline (carry.ts `dipPose`, `hopPose`): `crouch` lowers its hips (model units; its feet stay
+ * where they are, so its legs fold), `squash` makes its body shorter and wider (+) or taller (-), `reach` puts its
+ * feet that far below where they stand (model units, off the bed only), `air` tucks and splays its legs (the duck
+ * spreads its wings), `headDip` dips its head and `flop` its ears or tail (below 0: perked up), `joy` a happy squint
+ * (over a half: its eyes are "^").
+ */
+export interface PoseBounce {
+  crouch: number;
+  squash: number;
+  reach: number;
+  air: number;
+  headDip: number;
+  flop: number;
+  joy: number;
+}
+
+/** No bounce: what the models use when `pose.bounce` is unset. */
+export const NO_POSE_BOUNCE: PoseBounce = { crouch: 0, squash: 0, reach: 0, air: 0, headDip: 0, flop: 0, joy: 0 };
+
+/**
+ * Where the whole model is while it is off the ground (picked up, or falling): its own point `point` (model units) is
+ * put at `at` in the model's world, its body pitched nose-up about that point by `tilt`, turned by its yaw, and the
+ * lot swung in the picture's plane by `swing` about a pivot `pivot` above `at` (a hand on its back: 0; a parachute's
+ * canopy: higher), with a little `twist` about the upright. The canvas is placed so that `at` is under the hand, or on
+ * the path of the fall (Companion.tsx).
+ */
+export interface Hold {
+  at: Vec3;
+  point: Vec3;
+  tilt: number;
+  swing: number;
+  pivot: number;
+  twist: number;
+}
+
+/**
+ * The model's placement: on the ground (a hop lifts it), else by `pose.hold`. `middle` is the x the model turns about
+ * on the ground (its feet step round it).
+ */
+export function rootOf(pose: Pose, middle = 0): Mat4 {
+  const h = pose.hold;
+  if (!h) return chain(translate(0, pose.hop, 0), rotateY(pose.yaw), translate(-middle, 0, 0));
+  return chain(
+    translate(h.at[0], h.at[1] + h.pivot, h.at[2]),
+    rotateZ(h.swing),
+    translate(0, -h.pivot, 0),
+    rotateY(pose.yaw + h.twist),
+    rotateZ(h.tilt),
+    translate(-h.point[0], -h.point[1] + pose.hop, -h.point[2]),
+  );
+}
+
+/** Below this the ground presses a part flat: never while it is off the ground, where nothing is below it. */
+export const floorOf = (pose: Pose) => (pose.hold ? -Infinity : 0);
+
+/**
+ * Where a foot hangs when it is off the ground, in the model's own space: straight down under its hip as the world
+ * sees it (the body is pitched by `tilt`, so that is back and down in the model's terms), the leg nearly straight, and
+ * paddling slowly and loosely, each leg on its own beat (`beat`, 0–1), forward and back and a little up. Not panicked:
+ * well under a stride a second.
+ */
+export function hangingFoot(hip: Vec3, reach: number, tilt: number, time: number, beat: number, paddle: number): Vec3 {
+  const a = time * Math.PI * 2 * 0.55 + beat * Math.PI * 2;
+  const along = Math.sin(a) * 0.05 * paddle;
+  const up = (0.5 + 0.5 * Math.cos(a)) * 0.03 * paddle;
+  const len = reach - up;
+  // Straight down in the world, in the model's terms: back and down when it is pitched nose-up.
+  const dx = -Math.sin(tilt) * len + Math.cos(tilt) * along;
+  const dy = -Math.cos(tilt) * len - Math.sin(tilt) * along;
+  return [hip[0] + dx + 0.03, hip[1] + dy, hip[2] * 1.05];
+}
+
+/** `a` and `b` mixed by `k` (0 all `a`). */
+export const mixVec = (a: Vec3, b: Vec3, k: number): Vec3 => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
 
 /**
  * The hat's top swinging behind the head: `back` bends it toward the tail and `side` toward the animal's left (+z),
@@ -558,4 +666,12 @@ export interface Animal {
   acts: Partial<Record<ActKind, number>>;
   /** How a seasonal hat's top moves on it, if not the default spring (hatSway.ts). */
   hatFeel?: HatFeel;
+  /**
+   * Picked up (carry.ts): the point it is held by (the middle of its back), in the model's units, and how far its body
+   * then hangs nose-up from level (radians, a few degrees at most: `heldTilt`); and the middle of its body, which a fall
+   * carries.
+   */
+  grip: Vec3;
+  holdTilt: number;
+  core: Vec3;
 }

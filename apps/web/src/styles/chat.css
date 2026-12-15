@@ -2648,6 +2648,33 @@ button.timeline-step-head:hover,
   margin: 0 10px 8px;
 }
 
+/* A bite saved from the chat (ToolChip's SavedBiteResult): its line and checks, then the way to its editor. */
+.tool-bite-lines {
+  padding: 8px 10px 6px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--main-fg-muted);
+  overflow-wrap: anywhere;
+}
+
+.tool-bite-line {
+  margin: 0;
+}
+
+.tool-bite-line--first {
+  color: var(--main-fg);
+}
+
+.tool-bite-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tool-result--bite .tool-bite-open:first-child {
+  margin-top: 8px;
+}
+
 /* ── Chat home (empty chat) ──────────────────────────────────────────────── */
 
 .chat-home {

@@ -49,6 +49,11 @@ export async function listOllamaModels(settings: Settings, fetchFn: typeof fetch
   }
 }
 
+/** Drops the cached list (setup calls it after a download, setup/ollama.ts). */
+export function forgetOllamaModelList(): void {
+  cache = null;
+}
+
 /** "nomic-embed-text" and "nomic-embed-text:latest" are the same model. */
 export const sameModel = (a: string, b: string) => a.replace(/:latest$/, "") === b.replace(/:latest$/, "");
 

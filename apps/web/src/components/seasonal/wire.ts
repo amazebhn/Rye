@@ -11,15 +11,20 @@
  * moves and back in where it settles. A phone (whose drawer overlays the page) plans over its width as before.
  */
 
-import { BULBS, bulbCols, bulbRows, LOWEST_BELOW_SAG, type BulbStyle } from "./bulbs";
+import { BULBS, bulbCols, bulbRows, bulbStyleFrom, LOWEST_BELOW_SAG, type BulbStyle } from "./bulbs";
 
 export type { BulbStyle } from "./bulbs";
 
 /**
- * The bulbs the string is shipped with (bulbs.ts: mini, c7, c9, vintage, globe). The user is trying the others ("we
- * could try diff bulb"); in development `localStorage["rye-season-bulb"]` hangs another (SeasonalDecoration).
+ * The bulbs the string is shipped with (bulbs.ts: mini, c7, c9, vintage, globe). A click on a bulb hangs the next
+ * style (`nextBulbStyle`), kept per browser in `localStorage["rye-season-bulb"]` (prefs.ts).
  */
-export const BULB_STYLE: BulbStyle = "mini";
+export const BULB_STYLE: BulbStyle = "c9";
+
+/** The style a stored value names, else the shipped one (nothing stored, or a stale or mistyped value). */
+export function storedBulbStyle(raw: string | null | undefined): BulbStyle {
+  return bulbStyleFrom(raw) ?? BULB_STYLE;
+}
 
 /** How deep a swag droops at most, in drawn pixels; a little less on a phone, where the chat's first line starts closer. */
 export const SAG = 9;
@@ -259,6 +264,44 @@ export function planString(width: number, px: number, options: PlanOptions = {})
     ...baubles.map((b) => b.top + BAUBLE_ROWS),
   );
   return { ...wire, swags, sag, seed, bulb, lights, baubles, rows, step };
+}
+
+/**
+ * How far a bulb's click target reaches past its drawn pixels, in CSS pixels: a little to each side and up its lead
+ * toward the garland, so a click needn't be pixel-exact, and only 1 px below its foot: on a phone-width window the
+ * lowest bulbs end 25–28 px under the rule (by the screen's density) and the first message's text starts at about 30.
+ */
+export const BULB_HIT = { side: 4, above: 3, below: 1 };
+
+export interface HitBox {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Each light's click target in the scene, in CSS pixels (the scene's top is the header's rule), in `plan.lights`'
+ * order. It never reaches above the rule: the header's buttons are there, under the holly, and must keep their
+ * clicks. Two lights hung close together share what lies between them, keeping a gap of at least 2 px, so the page
+ * under the string is always reachable between bulbs.
+ */
+export function bulbHitBoxes(plan: StringPlan, px: number): HitBox[] {
+  const spec = BULBS[plan.bulb];
+  const glass = plan.lights.map((l) => {
+    const sprite = l.big && spec.big ? spec.big : spec.small;
+    const cols = sprite[0].length;
+    const left = (l.centre - Math.floor(cols / 2)) * px;
+    return { l, left, right: left + cols * px, rows: sprite.length };
+  });
+  return glass.map(({ l, left, right, rows }, i) => {
+    const room = (a: number) => Math.max(0, Math.min(BULB_HIT.side, a / 2 - 1));
+    const before = glass[i - 1] ? room(left - glass[i - 1].right) : BULB_HIT.side;
+    const after = glass[i + 1] ? room(glass[i + 1].left - right) : BULB_HIT.side;
+    const top = Math.max(0, (l.top - l.lead) * px - BULB_HIT.above);
+    const bottom = (l.top + rows) * px + BULB_HIT.below;
+    return { left: left - before, top, width: right - left + before + after, height: bottom - top };
+  });
 }
 
 /**

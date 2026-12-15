@@ -9,6 +9,8 @@ interface Props {
   onClose: () => void;
   /** The session was created: open its chat. */
   onCreated: (chatId: string, title: string) => void;
+  /** The repo to start on (Settings → Code's "New session" on a repo's row); the first available one otherwise. */
+  initialRepo?: string;
 }
 
 const ERROR_TEXT: Partial<Record<NonNullable<CodeApiError["code"]>, string>> = {
@@ -21,7 +23,7 @@ const ERROR_TEXT: Partial<Record<NonNullable<CodeApiError["code"]>, string>> = {
  * from the user's uncommitted changes, and the task. Several engines are listed with whether each can
  * be used here; one that can't is shown with the reason, not hidden.
  */
-export default function NewCodeSessionDialog({ onClose, onCreated }: Props) {
+export default function NewCodeSessionDialog({ onClose, onCreated, initialRepo }: Props) {
   const engines = useCodeEngines();
   const [repos, setRepos] = useState<CodeReposResponse | null>(null);
   const [reposError, setReposError] = useState<string | null>(null);
@@ -42,7 +44,7 @@ export default function NewCodeSessionDialog({ onClose, onCreated }: Props) {
     codeApi.repos(ctrl.signal).then(
       (r) => {
         setRepos(r);
-        const first = r.repos.find((x) => x.available);
+        const first = r.repos.find((x) => x.available && x.name === initialRepo) ?? r.repos.find((x) => x.available);
         if (first) setRepo((cur) => cur || first.name);
       },
       (e: Error) => { if (!ctrl.signal.aborted) setReposError(e.message); },
@@ -135,9 +137,9 @@ export default function NewCodeSessionDialog({ onClose, onCreated }: Props) {
           <div className="settings-error" role="alert">Couldn’t load the allowed repos: {reposError}</div>
         ) : noRepos ? (
           <div className="code-empty-repos">
-            <p className="code-dialog-text"><strong>No repos are allowed for code sessions yet.</strong> Add one under <code>[[code.repos]]</code> in <code>config.toml</code>; being listed for code search doesn’t allow changes.</p>
+            <p className="code-dialog-text"><strong>No repos are allowed for code sessions yet.</strong> Give a <code>[[repos]]</code> entry <code>sessions = true</code> in <code>config.toml</code>; being read by code search doesn’t allow changes.</p>
             {repos.candidates.length > 0 && (
-              <p className="code-form-hint">Known to code search: {repos.candidates.map((c) => c.name).join(", ")}.</p>
+              <p className="code-form-hint">Read by code search: {repos.candidates.map((c) => c.name).join(", ")}. Settings → Code shows the lines to add.</p>
             )}
           </div>
         ) : (

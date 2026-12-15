@@ -93,8 +93,9 @@ export const codeApi = {
   branches: (repo: string, signal?: AbortSignal) => request<CodeBranchesResponse>("GET", `/code/repos/${enc(repo)}/branches`, undefined, signal),
   engines: (signal?: AbortSignal) => request<CodeEnginesResponse>("GET", "/code/engines", undefined, signal),
   policy: (signal?: AbortSignal) => request<CodePolicyResponse>("GET", "/code/policy", undefined, signal),
-  sessions: (q: { status?: CodeSessionState | "all"; chat?: string } = {}, signal?: AbortSignal) =>
-    request<ListCodeSessionsResponse>("GET", `/code/sessions${query(q)}`, undefined, signal),
+  /** `disk`: measure each session's disk use (Settings → Code); slower, so listings that poll leave it out. */
+  sessions: (q: { status?: CodeSessionState | "all"; chat?: string; disk?: boolean } = {}, signal?: AbortSignal) =>
+    request<ListCodeSessionsResponse>("GET", `/code/sessions${query({ status: q.status, chat: q.chat, disk: q.disk ? 1 : undefined })}`, undefined, signal),
   create: (body: CreateCodeSessionRequest) => request<CreateCodeSessionResponse>("POST", "/code/sessions", body),
   detail: (id: string, signal?: AbortSignal) => request<CodeSessionDetail>("GET", session(id), undefined, signal),
   status: (id: string, signal?: AbortSignal) => request<CodeSessionStatus>("GET", session(id, "/status"), undefined, signal),

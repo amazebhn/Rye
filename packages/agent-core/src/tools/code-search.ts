@@ -8,6 +8,7 @@ import { Type } from "typebox";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, basename, extname } from "node:path";
 import { settings } from "../config.js";
+import { searchRepos } from "../repos.js";
 import { readTextFile, resolveInside } from "../skill/fs-safe.js";
 import { filesAtRef, globTest, grepAtRef, readAtRef, refLabel, verifyRef, type RefMatch, type VerifiedRef } from "./git-repo.js";
 
@@ -33,8 +34,8 @@ export function discoverRepos(): RepoInfo[] {
   const repos: RepoInfo[] = [];
   const seen = new Set<string>();
 
-  // Explicit entries from config
-  for (const r of settings.code_search.repos) {
+  // Explicit entries from config: `[[repos]]` with search on, and the older `code_search.repos` (repos.ts)
+  for (const r of searchRepos(settings)) {
     if (!seen.has(r.path)) {
       seen.add(r.path);
       repos.push({ name: r.name, path: r.path });
@@ -320,7 +321,7 @@ export function listRepos(): string {
   const repos = discoverRepos();
   if (repos.length === 0) {
     return (
-      "No repositories configured. Set RYE_CODE_SEARCH_REPOS_ROOT or add entries to code_search.repos in config.toml."
+      "No repositories configured. Add [[repos]] entries (name, path) to config.toml, or set RYE_CODE_SEARCH_REPOS_ROOT."
     );
   }
   return (

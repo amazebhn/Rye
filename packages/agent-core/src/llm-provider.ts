@@ -21,6 +21,11 @@ import { withOllamaResidency } from "./ollama/models.js";
 const OLLAMA_CACHE_MS = 60_000;
 let ollamaCache: { baseUrl: string; models: string[]; at: number } | null = null;
 
+/** Drops the cached list (setup calls it after a download, setup/ollama.ts). */
+export function forgetOllamaChatModels(): void {
+  ollamaCache = null;
+}
+
 /** Installed Ollama model names; throws when Ollama is unreachable. */
 export async function fetchOllamaModels(settings: Settings): Promise<string[]> {
   const baseUrl = settings.ollama.base_url;

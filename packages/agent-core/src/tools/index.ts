@@ -31,6 +31,8 @@ import { knowledgeTools, searchKnowledge, getKnowledge, saveKnowledge, deleteKno
 import { agentTools, listAgentsTool, readAgentTool, saveAgentTool } from "./agents.js";
 import { runTaskTool, taskTools } from "./tasks.js";
 import { biteTools, runBiteTool } from "./bites.js";
+import { boardTools } from "./boards.js";
+import { runBoardTool } from "../boards/agent.js";
 import { SPAWN_SUBAGENTS_TOOL, SUBAGENT_RESULTS_TOOL, subagentTools, subagentsUnavailable } from "./subagent.js";
 import { readAgentSettings } from "../agents/settings.js";
 
@@ -171,6 +173,7 @@ const STATIC_TOOLS: Tool[] = [
   ...agentTools,
   ...taskTools,
   ...biteTools,
+  ...boardTools,
   ...subagentTools,
   ...askUserTools,
   ...customToolManagerTools,
@@ -363,6 +366,12 @@ export interface ToolExecutionContext {
   callId?: string;
   /** The user's message this turn, kept with the tables a query read (the knowledge map). */
   asked?: string;
+  /**
+   * A low-context agent's fixed tool groups (set by the loop only for one). The loop runs a call to a tool whose
+   * group isn't loaded ("fail open"); a tool that must not run for an agent not given its group checks this
+   * (the bite tools: `runBiteTool`).
+   */
+  exactGroups?: readonly string[];
 }
 
 /**
@@ -634,11 +643,18 @@ export async function executeTool(
       result = runTaskTool(name, args, { agentId: context.agentId, sessionId: context.sessionId });
       break;
 
-    // Bites: only the bite authoring chat has these (a hidden group; tools/bites.ts).
+    // Bites (tools/bites.ts): group `bites` in any chat; bite_catalog_tool only in the authoring chat.
+    case "list_bites_tool":
     case "read_bite_tool":
     case "save_bite_tool":
     case "bite_catalog_tool":
-      result = runBiteTool(name, args, context.agentId);
+      result = runBiteTool(name, args, { agentId: context.agentId, sessionId: context.sessionId, exactGroups: context.exactGroups });
+      break;
+
+    // Boards (boards/agent.ts): only in a board's own chat, which the tool checks from the session.
+    case "board_read_tool":
+    case "board_edit_tool":
+      result = runBoardTool(name, args, { agentId: context.agentId, sessionId: context.sessionId });
       break;
 
     // Subagents

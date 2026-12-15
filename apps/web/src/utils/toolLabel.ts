@@ -30,6 +30,18 @@ export function toolDetail(tc: ToolCall, code?: CodeToolContext): string | undef
 const ERROR_RESULT =
   /^\s*(error\b|tool execution error|tool timed out|mcp tool error|subagent execution error|mcp server proposal rejected|the user denied access)/i;
 
+/**
+ * What save_bite_tool saved, from its result's first line ("Bite created: 3" / "Bite updated: 3", agent-core
+ * tools/bites.ts; the authoring chats in Settings → Bites listen for the same line). Null for a refusal.
+ */
+export function savedBite(result: string | undefined): { id: number; created: boolean; name?: string } | null {
+  const m = /^Bite (created|updated): (\d+)\b/.exec(result ?? "");
+  if (!m) return null;
+  // The second line names it: "Customer ref (id 1): C- + 4 digits · …".
+  const name = /^\n(.+?) \(id \d+\):/.exec((result ?? "").slice(m[0].length))?.[1];
+  return { id: Number(m[2]), created: m[1] === "created", ...(name ? { name } : {}) };
+}
+
 export function isToolError(tc: ToolCall): boolean {
   return tc.failed === true || (tc.result !== undefined && ERROR_RESULT.test(tc.result));
 }
@@ -414,6 +426,16 @@ function knownToolLabel(tc: ToolCall): string | undefined {
       return `Saved SOP: \`${a.title ?? ""}\``;
     case "load_sop_tool":
       return `Read SOP #${a.id ?? ""}`;
+    case "list_bites_tool":
+      return "Listed bites";
+    case "read_bite_tool":
+      return a.bite !== undefined && a.bite !== "" ? `Read bite \`${a.bite}\`` : "Listed bites";
+    case "save_bite_tool": {
+      const saved = savedBite(tc.result);
+      const named = saved?.name ?? a.name;
+      if (saved) return `${saved.created ? "Created" : "Updated"} bite ${named ? `\`${named}\`` : `#${saved.id}`}`;
+      return a.id !== undefined ? `Update bite ${named ? `\`${named}\`` : `#${a.id}`}` : `Create bite${named ? ` \`${named}\`` : ""}`;
+    }
     case "search_sops_tool":
       return `Searched SOPs for "${a.query ?? ""}"`;
     case "set_model_pricing_tool": {

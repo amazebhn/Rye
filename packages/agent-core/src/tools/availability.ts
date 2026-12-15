@@ -11,6 +11,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { Settings } from "../config.js";
 import { describeProblems, engineName, listConnections } from "../db/connections.js";
+import { sessionRepos } from "../repos.js";
 import type { ToolGroup } from "./groups.js";
 import { CORE_GROUP, LOAD_TOOLS_TOOL_NAME, MCP_GROUP_PREFIX, SQL_GROUP } from "./groups.js";
 import { groupTitle, toolTitle } from "./titles.js";
@@ -41,8 +42,8 @@ export interface AvailabilityInput {
   settings: Settings;
   /** The environment key, or "default" for none. */
   envKey: string;
-  /** Repositories code search finds (configured entries and those under repos_root). */
-  repos: Array<{ name: string }>;
+  /** Repositories code search finds (`[[repos]]` with search on, the older code_search.repos, and those under repos_root). */
+  repos: Array<{ name: string; path?: string }>;
   mcpServers: McpServerState[];
   /** Process environment, for database `password_env`. */
   processEnv?: NodeJS.ProcessEnv;
@@ -95,10 +96,12 @@ function jiraAvailability({ settings }: AvailabilityInput): Availability {
 
 function repoAvailability({ repos }: AvailabilityInput, what: string): Availability {
   if (repos.length === 0) {
-    return { state: "off", reason: "No repositories configured (code_search.repos or code_search.repos_root)." };
+    return { state: "off", reason: "No repositories configured ([[repos]] in config.toml, or code_search.repos_root). Settings → Code lists your code." };
   }
   const shown = repos.slice(0, 5).map((r) => r.name).join(", ");
-  return ready(`${plural(repos.length, "repository", "repositories")} ${what}: ${shown}${repos.length > 5 ? ", …" : ""}.`);
+  // One row per repo with its folder, like a database connection; only when the paths are known.
+  const items = repos.every((r) => r.path) ? repos.map((r) => ({ name: r.name, state: "ready" as const, detail: r.path as string })) : undefined;
+  return ready(`${plural(repos.length, "repository", "repositories")} ${what}: ${shown}${repos.length > 5 ? ", …" : ""}.`, items);
 }
 
 function gitAvailability(input: AvailabilityInput): Availability {
@@ -115,8 +118,9 @@ function gitAvailability(input: AvailabilityInput): Availability {
 function codeAvailability({ settings }: AvailabilityInput, exists: (path: string) => boolean = existsSync): Availability {
   const code = settings.code;
   if (!code.enabled) return { state: "off", reason: "Code sessions are turned off ([code] enabled = false)." };
-  if (code.repos.length === 0) return { state: "off", reason: "No repositories are allowed for code sessions ([[code.repos]] in config.toml)." };
-  const items = code.repos.map((r) => {
+  const allowed = sessionRepos(settings);
+  if (allowed.length === 0) return { state: "off", reason: "No repositories are allowed for code sessions ([[repos]] with sessions = true in config.toml)." };
+  const items = allowed.map((r) => {
     const ok = exists(r.path) && exists(join(r.path, ".git"));
     return { name: r.name, state: ok ? ("ready" as const) : ("off" as const), detail: ok ? `${r.base ? `base ${r.base} · ` : ""}${r.isolation}` : `${r.path} is missing or not a git repository` };
   });

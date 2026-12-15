@@ -7,8 +7,12 @@ import { useEnv } from "../../contexts/EnvContext";
 import { openAppPath, settingsPath } from "../../utils/routes";
 import { useIsMobile } from "../../utils/viewport";
 import { useSyncRefresh } from "../../utils/sync";
-import { SheetOptions, SheetSection } from "../shared/MobileListControls";
+import { SheetOptions } from "../shared/MobileListControls";
 import ListFilter from "../shared/ListFilter";
+import { useCodeSetup } from "../../utils/codeApi";
+
+/** Groups that read the one list of repos (`[[repos]]`), shown and explained on Settings → Code. */
+const CODE_GROUPS: ReadonlySet<string> = new Set(["code_search", "git", "code"]);
 
 type AvailabilityState = "ready" | "partial" | "off";
 
@@ -125,6 +129,8 @@ export default function ToolsSection({ focus }: { focus?: ToolFocus | null }) {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [reloadToken, setReloadToken] = useState(0);
+  // Settings → Code is there while this server has code sessions, set up or not (SettingsPanel's rule).
+  const codePage = useCodeSetup() !== "unsupported";
   const [query, setQuery] = useState("");
   const [stateFilter, setStateFilter] = useState<AvailabilityState | null>(null);
   const [view, setView] = useState<ListView>("list");
@@ -306,23 +312,16 @@ export default function ToolsSection({ focus }: { focus?: ToolFocus | null }) {
         onResetFilters={() => setStateFilter(null)}
         mobileFilters={
           <>
-            <SheetSection label="Environment">
-              <div className="mlc-sheet-field">
-                <select
-                  className="settings-select"
-                  value={envKey}
-                  onChange={(e) => {
-                    pickedEnv.current = true;
-                    setEnvKey(e.target.value);
-                  }}
-                  aria-label="Environment"
-                >
-                  {envOptions.map((env) => (
-                    <option key={env.key} value={env.key}>{env.name}</option>
-                  ))}
-                </select>
-              </div>
-            </SheetSection>
+            {/* The sheet's own choice (segmented for three or fewer, menu rows past that), as the desktop's ListFilter. */}
+            <SheetOptions
+              label="Environment"
+              value={envKey}
+              options={envOptions.map((env) => ({ value: env.key, label: env.name }))}
+              onChange={(key) => {
+                pickedEnv.current = true;
+                setEnvKey(key);
+              }}
+            />
             {data !== null && groupCount > 0 && (
               <SheetOptions
                 label="Show groups"
@@ -389,6 +388,8 @@ export default function ToolsSection({ focus }: { focus?: ToolFocus | null }) {
             const { state } = availability;
             const title = groupTitle(group);
             const isMcp = group.id.startsWith(MCP_PREFIX);
+            // Code search, git and code sessions read one list of repos, which Settings → Code shows and explains.
+            const isCode = CODE_GROUPS.has(group.id);
             const bodyId = `settings-tools-body-${group.id.replace(/[^A-Za-z0-9_-]/g, "-")}`;
             const filtered = q && tools.length < group.tools.length;
             return (
@@ -452,7 +453,7 @@ export default function ToolsSection({ focus }: { focus?: ToolFocus | null }) {
                     )}
                     {availability.items && availability.items.length > 0 && (
                       <div className="settings-tools-conns">
-                        <span className="settings-tools-caption">Connections in {data.env.name}</span>
+                        <span className="settings-tools-caption">{isCode ? "Repositories (the same in every environment)" : `Connections in ${data.env.name}`}</span>
                         <ul aria-label={`${title} connections`}>
                           {availability.items.map((item) => (
                             <li key={item.name} className={`is-${item.state}`}>
@@ -467,12 +468,17 @@ export default function ToolsSection({ focus }: { focus?: ToolFocus | null }) {
                         </ul>
                       </div>
                     )}
-                    {(isMcp || tools.length === 0) && (
+                    {(isMcp || (isCode && codePage) || tools.length === 0) && (
                       <div className="settings-tools-note">
                         {tools.length === 0 && <p>Its tools are listed here while it is connected.</p>}
                         {isMcp && (
                           <button type="button" className="settings-reset settings-tools-link" onClick={() => openAppPath(settingsPath("mcp"))}>
                             Manage MCP servers
+                          </button>
+                        )}
+                        {isCode && codePage && (
+                          <button type="button" className="settings-reset settings-tools-link" onClick={() => openAppPath(settingsPath("code"))}>
+                            Your repos in Settings → Code
                           </button>
                         )}
                       </div>

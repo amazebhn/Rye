@@ -7,6 +7,43 @@ const ITEMS = "[role=menuitem]:not(:disabled), [role=menuitemradio]:not(:disable
 const EDGE = 8;
 
 /**
+ * ↑/↓ in an open menu: the next or previous item, wrapping, keeping to the menu that has focus (the main one, or a
+ * submenu inside it, SubmenuRow), never moving between. False when there was nothing to move to. Shared with
+ * `PointMenu`.
+ */
+export function moveMenuFocus(menu: HTMLElement | null, key: "ArrowDown" | "ArrowUp"): boolean {
+  const focused = document.activeElement;
+  const scope = (focused && menu?.contains(focused) ? focused.closest<HTMLElement>("[role=menu]") : null) ?? menu;
+  const items = Array.from(scope?.querySelectorAll<HTMLElement>(ITEMS) ?? []).filter((el) => el.closest("[role=menu]") === scope);
+  if (items.length === 0) return false;
+  const at = items.indexOf(focused as HTMLElement);
+  const next = key === "ArrowDown" ? (at + 1) % items.length : (at <= 0 ? items.length : at) - 1;
+  items[next].focus();
+  return true;
+}
+
+/**
+ * A labelled group of items in a menu: a heading row in the menus' heading style (`.code-menu-heading`, as
+ * `SelectMenu`'s groups), which takes no focus and which ↑/↓ step over, then the items. For `CodeMenu` and `PointMenu`.
+ */
+export function MenuGroup({ label, children }: { label: string; children: React.ReactNode }) {
+  const id = React.useId();
+  return (
+    <div role="group" aria-labelledby={id}>
+      <p id={id} className="code-menu-heading" role="presentation">
+        {label}
+      </p>
+      {children}
+    </div>
+  );
+}
+
+/** The first item of a menu that just opened takes focus. */
+export function focusFirstMenuItem(menu: HTMLElement | null): void {
+  menu?.querySelector<HTMLElement>(ITEMS)?.focus({ preventScroll: true });
+}
+
+/**
  * A small menu in the app's menu style (`.sidebar-dropdown`), anchored under its trigger: a ⋯ on a file
  * or a list, the branch chip's details. Closes on a click outside, Escape (taken, so a floating panel
  * around it stays open), Tab (focus goes on from the trigger) or a choice; arrow keys move between items.
@@ -32,8 +69,19 @@ export default function CodeMenu({
   gap = 6,
   rootClassName = "",
   onOpenChange,
+  openAt = null,
+  disabled = false,
+  triggerId,
+  labelledBy,
   children,
 }: {
+  /** The trigger can't be pressed (what the menu acts on isn't there yet). */
+  disabled?: boolean;
+  /** The trigger's id (a `<label htmlFor>`, or a `labelledBy` naming the trigger's own text). */
+  triggerId?: string;
+  /** Ids whose text names the trigger (`aria-labelledby`), in place of `label`: a settings row's name and the choice
+   *  shown on the trigger (SelectMenu). The menu itself is still named by `label`. */
+  labelledBy?: string;
   label: string;
   title?: string;
   trigger: React.ReactNode;
@@ -50,12 +98,18 @@ export default function CodeMenu({
   rootClassName?: string;
   /** Told when the menu opens or closes (to refresh what it shows). */
   onOpenChange?: (open: boolean) => void;
+  /** Opens the menu at a point instead of at its trigger (a right-click on the row the trigger is in, or Shift+F10 on
+   *  it): each new `token` opens it there, its top-left corner on the point (flipped and kept on screen like any other).
+   *  The trigger still toggles it as usual; clear `openAt` when told it closed, so a remount doesn't open it again. */
+  openAt?: { x: number; y: number; token: number } | null;
   children: (close: () => void) => React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  // The point it was opened at (openAt), while it is open there; null when it hangs from its trigger.
+  const pointRef = useRef<{ x: number; y: number } | null>(null);
   const close = useCallback(() => setOpen(false), []);
 
   // Where it goes, from the trigger's rect. Written as custom properties the stylesheet reads (`.code-menu-pop`), so a
@@ -64,22 +118,24 @@ export default function CodeMenu({
     const button = buttonRef.current;
     const menu = menuRef.current;
     if (!button || !menu) return;
-    const r = button.getBoundingClientRect();
+    const point = pointRef.current;
+    const r = point ? new DOMRect(point.x, point.y, 0, 0) : button.getBoundingClientRect();
+    const space = point ? 2 : gap;
     const s = menu.style;
-    s.setProperty("--code-menu-trigger-width", `${Math.round(r.width)}px`);
+    s.setProperty("--code-menu-trigger-width", `${Math.round(button.getBoundingClientRect().width)}px`);
     const width = menu.offsetWidth;
     const height = menu.offsetHeight;
-    const roomBelow = window.innerHeight - r.bottom - gap - EDGE;
-    const roomAbove = r.top - gap - EDGE;
+    const roomBelow = window.innerHeight - r.bottom - space - EDGE;
+    const roomAbove = r.top - space - EDGE;
     const up = keepSide && menu.dataset.side
       ? menu.dataset.side === "above"
-      : above ? !(height > roomAbove && roomBelow > roomAbove) : height > roomBelow && roomAbove > roomBelow;
-    s.setProperty("--code-menu-left", `${Math.round(align === "right" ? r.right - width : r.left)}px`);
+      : above && !point ? !(height > roomAbove && roomBelow > roomAbove) : height > roomBelow && roomAbove > roomBelow;
+    s.setProperty("--code-menu-left", `${Math.round(align === "right" && !point ? r.right - width : r.left)}px`);
     if (up) {
       s.setProperty("--code-menu-top", "auto");
-      s.setProperty("--code-menu-bottom", `${Math.round(window.innerHeight - r.top + gap)}px`);
+      s.setProperty("--code-menu-bottom", `${Math.round(window.innerHeight - r.top + space)}px`);
     } else {
-      s.setProperty("--code-menu-top", `${Math.round(r.bottom + gap)}px`);
+      s.setProperty("--code-menu-top", `${Math.round(r.bottom + space)}px`);
       s.setProperty("--code-menu-bottom", "auto");
     }
     menu.dataset.side = up ? "above" : "below";
@@ -96,6 +152,19 @@ export default function CodeMenu({
   // A menu opened from a trigger near an edge (the environment pill after a long title, a narrow window) is moved back
   // inside the window rather than running past it.
   useKeepInView(menuRef, open);
+  // Opened at a point (openAt): open there, or move there when it is open already.
+  const atToken = openAt?.token;
+  useLayoutEffect(() => {
+    if (!openAt) return;
+    pointRef.current = { x: openAt.x, y: openAt.y };
+    setOpen(true);
+    if (menuRef.current) {
+      place();
+      fitInView(menuRef.current);
+    }
+    // Only a new token opens it; the point travels with it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [atToken]);
   const placeRef = useRef(place);
   placeRef.current = place;
   const onOpenChangeRef = useRef(onOpenChange);
@@ -105,9 +174,14 @@ export default function CodeMenu({
   useEffect(() => {
     if (wasOpen.current !== open) onOpenChangeRef.current?.(open);
     wasOpen.current = open;
-    if (!open) return;
+    if (!open) {
+      pointRef.current = null;
+      return;
+    }
     const inMenu = (node: Node | null) => !!node && (!!rootRef.current?.contains(node) || !!menuRef.current?.contains(node));
-    menuRef.current?.querySelector<HTMLElement>(ITEMS)?.focus({ preventScroll: true });
+    // The first item takes focus, unless the menu marks another element for it (`data-menu-focus`: SelectMenu's find
+    // field, or the choice already made).
+    (menuRef.current?.querySelector<HTMLElement>("[data-menu-focus]") ?? menuRef.current?.querySelector<HTMLElement>(ITEMS))?.focus({ preventScroll: true });
     const onDown = (e: PointerEvent) => {
       if (!inMenu(e.target as Node)) setOpen(false);
     };
@@ -130,15 +204,7 @@ export default function CodeMenu({
         buttonRef.current?.focus();
         return;
       }
-      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-      // ↑/↓ keep to the menu that has focus: the main one, or a submenu inside it (SubmenuRow), never moving between.
-      const scope = (focused && menuRef.current?.contains(focused) ? focused.closest<HTMLElement>("[role=menu]") : null) ?? menuRef.current;
-      const items = Array.from(scope?.querySelectorAll<HTMLElement>(ITEMS) ?? []).filter((el) => el.closest("[role=menu]") === scope);
-      if (items.length === 0) return;
-      e.preventDefault();
-      const at = items.indexOf(document.activeElement as HTMLElement);
-      const next = e.key === "ArrowDown" ? (at + 1) % items.length : (at <= 0 ? items.length : at) - 1;
-      items[next].focus();
+      if ((e.key === "ArrowDown" || e.key === "ArrowUp") && moveMenuFocus(menuRef.current, e.key)) e.preventDefault();
     };
     // Its trigger's list or panel scrolled: the menu follows the trigger while the trigger is still in view there, and
     // closes once it has scrolled out. Following rather than always closing, since a list may scroll by itself (a
@@ -149,6 +215,11 @@ export default function CodeMenu({
       const button = buttonRef.current;
       const menu = menuRef.current;
       if (!(target instanceof Element) || !button || !menu || menu.contains(target) || !target.contains(button)) return;
+      // Opened at a point: that point has moved away under it.
+      if (pointRef.current) {
+        setOpen(false);
+        return;
+      }
       const r = button.getBoundingClientRect();
       const view = target.getBoundingClientRect();
       if (r.bottom <= view.top || r.top >= view.bottom || r.right <= view.left || r.left >= view.right) {
@@ -172,13 +243,19 @@ export default function CodeMenu({
     <div className={`code-menu ${rootClassName}`} ref={rootRef}>
       <button
         ref={buttonRef}
+        id={triggerId}
         type="button"
         className={`${triggerClassName}${open ? " active" : ""}`}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          pointRef.current = null;
+          setOpen((v) => !v);
+        }}
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label={label}
+        aria-label={labelledBy ? undefined : label}
+        aria-labelledby={labelledBy}
         title={title ?? label}
+        disabled={disabled}
       >
         {trigger}
       </button>

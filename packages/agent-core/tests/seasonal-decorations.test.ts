@@ -5,13 +5,16 @@ import {
   BULBS,
   bulbStyleFrom,
   LOWEST_BELOW_SAG,
+  nextBulbStyle,
   type BulbStyle,
 } from "../../../apps/web/src/components/seasonal/bulbs";
 import {
   BAUBLE_COLS,
   BAUBLE_ROWS,
   batPlaces,
+  BULB_HIT,
   BULB_STYLE,
+  bulbHitBoxes,
   CAP_BELOW,
   HALO,
   HOLLY_COLS,
@@ -19,6 +22,7 @@ import {
   PHONE_SAG,
   planString,
   SAG,
+  storedBulbStyle,
   wireY,
 } from "../../../apps/web/src/components/seasonal/wire";
 
@@ -164,11 +168,11 @@ describe("seasonal decorations: the Christmas string", () => {
   });
 
   test("every bulb style: planned the same every time, and no bulb lower than the mini string's lowest", () => {
-    // The shipped default is still the mini bulb, and planning with it named is planning with nothing named.
-    expect(BULB_STYLE).toBe("mini");
+    // The shipped default is C9 (the user's pick, 2026-12-12), and planning with it named is planning with nothing named.
+    expect(BULB_STYLE).toBe("c9");
     for (const [width, px] of headers) {
-      expect(planString(width, px, { bulb: "mini" })).toEqual(planString(width, px));
-      const mini = planString(width, px);
+      expect(planString(width, px, { bulb: "c9" })).toEqual(planString(width, px));
+      const mini = planString(width, px, { bulb: "mini" });
       // The mini string's lowest possible foot: its larger bulb on no lead at the bottom of the deepest swag.
       expect(mini.sag + CAP_BELOW + BIG_ROWS).toBe(mini.sag + LOWEST_BELOW_SAG);
       for (const bulb of BULB_STYLES) for (const seed of [0, 1, 2, 3]) {
@@ -243,9 +247,11 @@ describe("seasonal decorations: the Christmas string", () => {
     for (let i = 1; i < plan.lights.length; i++) expect(plan.lights[i].colour).not.toBe(plan.lights[i - 1].colour);
     const order = plan.lights.map((l) => l.colour).join("");
     expect(order).not.toBe("01234".repeat(20).slice(0, order.length));
-    const big = plan.lights.filter((l) => l.big).length;
+    // A few larger bulbs: only the mini style has them (the shipped C9 is one size).
+    const mini = planString(1440, 1.5, { bulb: "mini" });
+    const big = mini.lights.filter((l) => l.big).length;
     expect(big).toBeGreaterThan(0);
-    expect(big).toBeLessThan(plan.lights.length / 4);
+    expect(big).toBeLessThan(mini.lights.length / 4);
     // The same every time it is planned.
     expect(planString(1440, 1.5)).toEqual(plan);
   });
@@ -316,5 +322,65 @@ describe("seasonal decorations: steady while the sidebar slides", () => {
       expect(places.floating[0]).toBeLessThan(places.fixed[0] - 30);
     }
     expect(batPlaces(0, 390, 2, true)).toEqual({ fixed: [0.3, 0.74].map((s) => Math.round(s * 195) * 2), floating: [] });
+  });
+});
+
+describe("seasonal decorations: clicking a bulb cycles the style", () => {
+  test("the cycle: the shipped default first, then vintage, globe, C7, mini, and round again", () => {
+    expect(BULB_STYLES).toEqual(["c9", "vintage", "globe", "c7", "mini"]);
+    expect(BULB_STYLES[0]).toBe(BULB_STYLE);
+    const seen: BulbStyle[] = [];
+    let style: BulbStyle = BULB_STYLE;
+    for (let i = 0; i < BULB_STYLES.length; i++) {
+      seen.push(style);
+      style = nextBulbStyle(style);
+    }
+    expect(seen).toEqual([...BULB_STYLES]);
+    expect(style).toBe(BULB_STYLE);
+    expect(nextBulbStyle("mini")).toBe("c9");
+  });
+
+  test("the stored choice: read as written, else the shipped style", () => {
+    for (const style of BULB_STYLES) expect(storedBulbStyle(style)).toBe(style);
+    expect(storedBulbStyle(" Vintage ")).toBe("vintage");
+    expect(storedBulbStyle(null)).toBe(BULB_STYLE);
+    expect(storedBulbStyle(undefined)).toBe(BULB_STYLE);
+    expect(storedBulbStyle("")).toBe(BULB_STYLE);
+    expect(storedBulbStyle("bubble")).toBe(BULB_STYLE);
+    expect(storedBulbStyle("lively")).toBe(BULB_STYLE);
+  });
+
+  test("a bulb's click target: round the bulb, never above the rule, a small margin below its foot", () => {
+    const headers = [[390, 5 / 3], [390, 2], [768, 2], [1440, 1.5], [1440, 2], [2400, 1.5]] as const;
+    for (const [width, px] of headers) for (const bulb of BULB_STYLES) for (const seed of [0, 1, 2]) {
+      const plan = planString(width, px, { bulb, seed });
+      const hits = bulbHitBoxes(plan, px);
+      expect(hits.length).toBe(plan.lights.length);
+      const boxes = plan.lights.map((l, i) => ({ l, box: hits[i] }));
+      for (const { l, box } of boxes) {
+        const sprite = l.big ? BULBS[bulb].big! : BULBS[bulb].small;
+        const cols = sprite[0].length;
+        // Nothing above the header's rule takes the pointer: the holly and the buttons under it stay clickable.
+        expect(box.top).toBeGreaterThanOrEqual(0);
+        // It covers the bulb's drawn pixels, with at most a few pixels to spare at the sides.
+        const glassLeft = (l.centre - Math.floor(cols / 2)) * px;
+        expect(box.left).toBeLessThanOrEqual(glassLeft + 1e-9);
+        expect(box.left).toBeGreaterThanOrEqual(glassLeft - BULB_HIT.side - 1e-9);
+        expect(box.left + box.width).toBeGreaterThanOrEqual(glassLeft + cols * px - 1e-9);
+        expect(box.left + box.width).toBeLessThanOrEqual(glassLeft + cols * px + BULB_HIT.side + 1e-9);
+        expect(box.top).toBeLessThanOrEqual(l.top * px);
+        const foot = (l.top + sprite.length) * px;
+        expect(box.top + box.height).toBeCloseTo(foot + BULB_HIT.below, 6);
+        // Never more than the mini string's lowest foot plus a pixel: on a phone (a 3× screen) the first message's
+        // text starts at about 30 px under the rule, and the target stays above it.
+        expect(box.top + box.height).toBeLessThanOrEqual((plan.sag + LOWEST_BELOW_SAG) * px + BULB_HIT.below + 1e-9);
+        if (width < 600 && px < 2) expect(box.top + box.height).toBeLessThan(30);
+      }
+      // Targets keep at least 2 px apart, so the gaps between bulbs stay click-through.
+      const sorted = [...hits].sort((a, b) => a.left - b.left);
+      for (let i = 1; i < sorted.length; i++) {
+        expect(sorted[i].left - (sorted[i - 1].left + sorted[i - 1].width)).toBeGreaterThanOrEqual(2 - 1e-9);
+      }
+    }
   });
 });

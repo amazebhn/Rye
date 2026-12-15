@@ -1,6 +1,6 @@
 /**
- * `bites.db` (docs/design/bites.md §7.1): the bites the user defined. Written only by the user (Settings → Bites),
- * like `agents.db`.
+ * `bites.db` (docs/design/bites.md §7.1): the bites the user defined, in Settings → Bites or by asking the agent
+ * (save_bite_tool: `source` "agent", `source_ref` "session:<the chat's session>").
  *
  * - **The schema is additive and versioned**, like `code.db` and `tasks.db` (`meta.schema_version`,
  *   `SCHEMA_VERSION`): a new column goes in its `…_COLUMNS` list and is added with `ALTER TABLE … ADD COLUMN` behind

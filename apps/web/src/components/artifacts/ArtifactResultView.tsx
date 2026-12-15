@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Check, Copy, Download, FileCheck2, FilePlus2, FileText, Table2, X } from "lucide-react";
 import type { Artifact, StoredResultSummary } from "../../utils/types";
 import ResultDataGrid from "../results/ResultDataGrid";
-import { downloadText, toCsv, type StoredResult } from "../results/ResultTable";
+import { copiedResult, downloadText, toCsv, useResultCopyLabel, type StoredResult } from "../results/ResultTable";
 import { MaximizeArtifactButton } from "./ArtifactCard";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -148,6 +148,7 @@ export function ResultToolbar({ sessionId, result, savedFile, onSaved, onError, 
 }) {
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
+  const copyLabel = useResultCopyLabel(result);
 
   useEffect(() => {
     if (!copied) return;
@@ -179,9 +180,9 @@ export function ResultToolbar({ sessionId, result, savedFile, onSaved, onError, 
       <button
         type="button"
         className="btn btn--sm btn--ghost"
-        onClick={() => void navigator.clipboard.writeText(toCsv(result)).then(() => setCopied(true), () => {})}
-        title="Copy as CSV"
-        aria-label={copied ? "Copied" : "Copy as CSV"}
+        onClick={() => void navigator.clipboard.writeText(copiedResult(result)).then(() => setCopied(true), () => {})}
+        title={copyLabel}
+        aria-label={copied ? "Copied" : copyLabel}
       >
         {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
         <span className="artifact-btn-label">{copied ? "Copied" : "Copy"}</span>

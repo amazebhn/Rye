@@ -16,10 +16,11 @@ import { useSyncRefresh } from "./sync";
 
 export type SidebarNotesMode = "off" | "mixed" | "separate";
 
-export const SIDEBAR_NOTES_CHOICES: Array<{ key: SidebarNotesMode; name: string }> = [
-  { key: "off", name: "Off" },
-  { key: "mixed", name: "Mixed with chats" },
-  { key: "separate", name: "Separate section" },
+/** `short` is the segmented control's label in Settings → General → Sidebar; `name` its tooltip. */
+export const SIDEBAR_NOTES_CHOICES: Array<{ key: SidebarNotesMode; name: string; short: string }> = [
+  { key: "off", name: "Off", short: "Off" },
+  { key: "mixed", name: "Mixed with chats", short: "Mixed" },
+  { key: "separate", name: "Separate section", short: "Separate" },
 ];
 
 const MODE_KEY = "rye-sidebar-notes";

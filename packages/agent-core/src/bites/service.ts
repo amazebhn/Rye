@@ -54,6 +54,11 @@ export interface BitesServiceOptions {
    * for a column never connects to a database.
    */
   catalog?: () => BiteCatalogSource | null;
+  /**
+   * The chat a session belongs to, so a bite the agent made in a chat (`sourceRef` "session:<id>") is listed with
+   * that chat ("Made by Rye in …"). Absent, or a session with no stored chat: nothing is shown.
+   */
+  chatForSession?: (sessionId: string) => { id: string; title?: string } | undefined;
 }
 
 /** What the column picker needs of the knowledge map (relations/map.ts `KnowledgeMap`). */
@@ -125,10 +130,22 @@ export class BitesService {
     const here = new Set(connections.map((c) => c.name.toLowerCase()));
     const bites: BiteView[] = this.all().map((b) => {
       const lookups = b.lookups.map((l) => ({ ...l, available: here.has(l.connection.toLowerCase()) }));
-      return { ...b, lookups, underline: b.enabled && (lookups.length === 0 || lookups.some((l) => l.available)) };
+      return { ...b, lookups, underline: b.enabled && (lookups.length === 0 || lookups.some((l) => l.available)), madeIn: this.madeIn(b) };
     });
     const listed: BitesConnection[] = connections.map((c) => ({ name: c.name, engine: c.type, database: c.database }));
     return { bites, definitionsVersion: this.definitionsVersion(), env, connections: listed };
+  }
+
+  /** The chat an agent-made bite came from, when its session's chat is still there. */
+  private madeIn(b: Bite): { chatId: string; title: string } | null {
+    const session = b.source === "agent" && b.sourceRef?.startsWith("session:") ? b.sourceRef.slice("session:".length) : "";
+    if (!session || !this.options.chatForSession) return null;
+    try {
+      const chat = this.options.chatForSession(session);
+      return chat ? { chatId: chat.id, title: chat.title?.trim() || "a chat" } : null;
+    } catch {
+      return null;
+    }
   }
 
   /** The engine of a connection name in any environment (the default first), or null when none has it. */
@@ -157,10 +174,13 @@ export class BitesService {
     if (problem) throw new BiteError(`Lookup ${index + 1}: ${problem}`);
   }
 
-  /** `source` "agent": made in the AI authoring chat (save_bite_tool), through the same checks as the routes. */
-  create(raw: unknown, source: BiteSource = "user"): Bite {
+  /**
+   * `source` "agent": made by save_bite_tool (in a chat, or the AI authoring chat), through the same checks as the
+   * routes; `sourceRef` is then the chat's session ("session:<id>").
+   */
+  create(raw: unknown, source: BiteSource = "user", sourceRef: string | null = null): Bite {
     const draft = this.draftOf(raw);
-    const bite = this.open().create(draft, this.now(), source);
+    const bite = this.open().create(draft, this.now(), source, sourceRef);
     this.lookups.clear();
     return bite;
   }

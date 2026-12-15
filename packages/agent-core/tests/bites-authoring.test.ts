@@ -1,5 +1,6 @@
 // The bite authoring chat (bites/authoring.ts, tools/bites.ts): its tools save through the same checks as the routes,
-// never run a query, are refused outside that chat, and its hidden group leaves every other prompt as it was.
+// never run a query, its catalog tool is refused outside that chat, and its hidden group stays out of every other
+// prompt. The ordinary `bites` group, in any chat, is tests/bites-tools.test.ts.
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,9 +10,9 @@ import type { SqlDriver } from "../src/db/drivers.js";
 import { BitesService, type BiteCatalogSource } from "../src/bites/service.js";
 import { bitesRoutes } from "../src/bites/routes.js";
 import { BITE_AUTHOR_ID, authoringAgentFor } from "../src/bites/authoring.js";
-import { BITE_TOOL_NAMES, biteTools, runBiteTool, setBiteToolService } from "../src/tools/bites.js";
+import { BITE_TOOL_NAMES, BITES_GROUP_TOOLS, biteTools, runBiteTool, setBiteToolService } from "../src/tools/bites.js";
 import { TOOLS } from "../src/tools/index.js";
-import { BITE_AUTHORING_GROUP, HIDDEN_GROUPS, buildToolGroups, formatGroupList, getToolGroups, toolsForExactGroups, CORE_GROUP, LOAD_TOOLS_TOOL_NAME } from "../src/tools/groups.js";
+import { BITE_AUTHORING_GROUP, BITES_GROUP, HIDDEN_GROUPS, buildToolGroups, formatGroupList, getToolGroups, toolsForExactGroups, CORE_GROUP, LOAD_TOOLS_TOOL_NAME } from "../src/tools/groups.js";
 import { toolTitle, groupTitle } from "../src/tools/titles.js";
 import { readFileSync, writeFileSync } from "node:fs";
 
@@ -55,7 +56,7 @@ function setup(catalog?: BiteCatalogSource | null) {
   return { service, queries: () => queries };
 }
 
-const run = (name: string, args: Record<string, unknown>) => runBiteTool(name, args, BITE_AUTHOR_ID);
+const run = (name: string, args: Record<string, unknown>) => runBiteTool(name, args, { agentId: BITE_AUTHOR_ID, exactGroups: [BITE_AUTHORING_GROUP, BITES_GROUP] });
 
 const ORDER = {
   name: "Order number",
@@ -124,7 +125,7 @@ describe("read_bite_tool and bite_catalog_tool", () => {
     setup();
     expect(run("read_bite_tool", {})).toBe("No bites yet.");
     run("save_bite_tool", ORDER);
-    expect(run("read_bite_tool", {})).toBe("Order number (id 1): ORD- + 2 capital letters + 6 digits · 1 column · 1 lookup");
+    expect(run("read_bite_tool", {})).toBe("Order number (id 1): ORD- + 2 capital letters + 6 digits · in shop / shop.orders.order_no · 1 lookup");
     const one = run("read_bite_tool", { bite: "order number" });
     expect(one).toContain("Column: shop / shop.orders.order_no");
     expect(one).toContain("SELECT status, total FROM orders WHERE order_no = :value");
@@ -159,23 +160,22 @@ describe("read_bite_tool and bite_catalog_tool", () => {
 });
 
 describe("only the bite authoring chat", () => {
-  test("the tools refuse any other run, even one that names them", () => {
-    const { service } = setup();
+  test("the catalog tool refuses any other run, even one that names it", () => {
+    setup({ searchTables: () => [] });
     for (const agentId of [undefined, "agt_12345678", "rye"]) {
-      expect(runBiteTool("save_bite_tool", ORDER, agentId)).toStartWith("Error: bites are defined in Settings");
+      expect(runBiteTool("bite_catalog_tool", { query: "orders" }, { agentId })).toStartWith("Error: bite_catalog_tool is only for the bite authoring chat.");
     }
-    expect(service.all()).toEqual([]);
   });
 
-  test("the persona: a low-context run with exactly the bite group, for the authoring suffix only", () => {
+  test("the persona: a low-context run with exactly its hidden group and the bites group, for the authoring suffix only", () => {
     const agent = authoringAgentFor("You are in BITE CREATION MODE.\n\nRules…")!;
     expect(agent.id).toBe(BITE_AUTHOR_ID);
     expect(agent.skip_base_prompt).toBe(true);
-    expect(agent.tool_groups).toEqual([BITE_AUTHORING_GROUP]);
+    expect(agent.tool_groups).toEqual([BITE_AUTHORING_GROUP, BITES_GROUP]);
     expect(authoringAgentFor("You are in BITE EDITING MODE.\nBite id: 3")).not.toBeNull();
     expect(authoringAgentFor("You are in SKILL CREATION MODE.")).toBeNull();
     expect(authoringAgentFor(undefined)).toBeNull();
-    // What that run is sent: the three bite tools and nothing else (no SQL, no core, no load_tools_tool).
+    // What that run is sent: the four bite tools and nothing else (no SQL, no core, no load_tools_tool).
     const groups = buildToolGroups(TOOLS);
     expect(toolsForExactGroups(groups, agent.tool_groups).map((t) => t.name).sort()).toEqual([...BITE_TOOL_NAMES].sort());
   });
@@ -187,7 +187,8 @@ describe("only the bite authoring chat", () => {
     const groups = buildToolGroups(TOOLS);
     expect(formatGroupList(groups)).not.toContain(BITE_AUTHORING_GROUP);
     const load = groups.find((g) => g.id === CORE_GROUP)!.tools.find((t) => t.name === LOAD_TOOLS_TOOL_NAME)!;
-    expect(load.description).not.toContain("bite");
+    expect(load.description).not.toContain(BITE_AUTHORING_GROUP);
+    expect(load.description).not.toContain("bite_catalog_tool");
     // Subagents are given every tool but a few: these are among the few.
     const subagent = readFileSync(join(import.meta.dir, "../src/agent/subagent.ts"), "utf8");
     for (const name of BITE_TOOL_NAMES) expect(subagent).toContain(`"${name}"`);
@@ -201,7 +202,7 @@ describe("only the bite authoring chat", () => {
 });
 
 describe("the authoring run through the real loop (a process of its own)", () => {
-  test("is sent only the bite tools and the environment's connections; an ordinary run is sent neither", () => {
+  test("is sent only the bite tools and the environment's connections; an ordinary run is sent neither, until asked for a bite", () => {
     const root = mkdtempSync(join(tmpdir(), "rye-bite-author-run-"));
     dirs.push(root);
     const data = join(root, "data");
@@ -219,7 +220,14 @@ describe("the authoring run through the real loop (a process of its own)", () =>
       stderr: "pipe",
     });
     if (proc.exitCode !== 0) throw new Error(`the run failed (exit ${proc.exitCode}):\n${`${proc.stdout.toString()}\n${proc.stderr.toString()}`.slice(-4000)}`);
-    const r = JSON.parse(readFileSync(outFile, "utf8")) as { author: Array<{ system: string; tools: string[] }>; ordinary: Array<{ system: string; tools: string[] }>; queries: number };
+    const r = JSON.parse(readFileSync(outFile, "utf8")) as {
+      author: Array<{ system: string; tools: string[] }>;
+      ordinary: Array<{ system: string; tools: string[] }>;
+      asked: Array<{ system: string; tools: string[] }>;
+      saved: Array<{ name: string; source: string; sourceRef: string | null }>;
+      results: string[];
+      queries: number;
+    };
     expect(r.author.length).toBeGreaterThan(0);
     for (const call of r.author) {
       expect([...call.tools].sort()).toEqual([...BITE_TOOL_NAMES].sort());
@@ -234,6 +242,15 @@ describe("the authoring run through the real loop (a process of its own)", () =>
       expect(call.system).not.toContain("bite_authoring");
       expect(call.system).not.toContain("in a bite's columns");
     }
+    // An ordinary chat whose user asks for a bite: `bites` loads by keyword (not the catalog), and Rye's save lands,
+    // attributed to the agent and that chat's session.
+    expect(r.asked.length).toBeGreaterThan(0);
+    for (const call of r.asked) {
+      for (const name of BITES_GROUP_TOOLS) expect(call.tools).toContain(name);
+      expect(call.tools).not.toContain("bite_catalog_tool");
+    }
+    expect(r.results.some((t) => t.startsWith("Bite created: 1"))).toBe(true);
+    expect(r.saved).toEqual([{ name: "Order number", source: "agent", sourceRef: "session:bite-chat-session" }]);
     expect(r.queries).toBe(0);
   }, 60_000);
 });

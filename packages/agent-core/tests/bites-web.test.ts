@@ -22,6 +22,20 @@ import {
   splitBites,
   stateMessage,
   waitingFields,
+  LOOKUP_ERROR_MS,
+  LOOKUP_FRESH_MS,
+  LOOKUP_KEEP_MS,
+  allFields,
+  answerForLookup,
+  checkedAgo,
+  isLastingError,
+  keepsAnswer,
+  lookupCacheKey,
+  lookupFreshness,
+  lookupPlan,
+  replacesEntry,
+  waitingToDrop,
+  type LookupAnswer,
 } from "../../../apps/web/src/utils/biteView";
 
 type Node = { type: string; value?: string; children?: Node[]; data?: { hProperties?: Record<string, string> } };
@@ -225,10 +239,131 @@ describe("the card", () => {
     expect(formatCell("two\nlines")).toBe("two lines");
   });
 
+  test("the ⓘ says when the answer was checked, and that it is being checked again", () => {
+    const b = bite({ columns: [] });
+    const at = 1_000_000;
+    expect(infoRows(b, { kind: "found", result: result([{ status: "x" }]) }, { at, now: at + 10_000 }).find((r) => r.label === "Checked")?.value).toBe("just now");
+    expect(infoRows(b, { kind: "found", result: result([{ status: "x" }]) }, { at, now: at + 6 * 60_000, refreshing: true }).find((r) => r.label === "Checked")?.value).toBe(
+      "6 min ago (checking again…)",
+    );
+    expect(checkedAgo(at, at + 3 * 3_600_000)).toBe("3 h ago");
+    // Not given: no row (the shape the tests above pin).
+    expect(infoRows(b, { kind: "found", result: result([{ status: "x" }]) }).some((r) => r.label === "Checked")).toBe(false);
+  });
+
   test("what it says when nothing was found or a connection is missing", () => {
     expect(stateMessage({ kind: "empty", result: result([]) }, bite(), "ORD-AB123456", null)).toBe("No order number ORD-AB123456 in shop / shop_v2.");
     expect(stateMessage({ kind: "error", error: { error: "x", code: "no_connection", connections: ["shop"] } }, bite(), "ORD-AB123456", "staging")).toBe(
       "Order numbers are looked up in shop, which the staging environment doesn't have.",
     );
+  });
+});
+
+describe("the tab's lookup cache", () => {
+  const found = (lookup = 0, rows: BiteLookupResult["rows"] = [{ status: "shipped" }]): LookupAnswer => ({
+    result: { lookup, connection: "shop", database: "shop_v2", columns: ["status"], rows, more: false, ms: 9 },
+  });
+
+  test("the key: environment, definitions version, bite, lookup and value all count", () => {
+    const base = { env: null, version: 3, bite: 1, value: "ORD-AB123456" };
+    const k = lookupCacheKey(base);
+    expect(lookupCacheKey({ ...base })).toBe(k);
+    // The card's answer ("*") and one lookup's own are different answers.
+    expect(lookupCacheKey({ ...base, lookup: 0 })).not.toBe(k);
+    expect(lookupCacheKey({ ...base, lookup: 0 })).not.toBe(lookupCacheKey({ ...base, lookup: 1 }));
+    for (const other of [{ env: "staging" }, { version: 4 }, { bite: 2 }, { value: "ORD-AB123457" }]) expect(lookupCacheKey({ ...base, ...other })).not.toBe(k);
+    // No separator in a value can make two keys meet.
+    expect(lookupCacheKey({ ...base, env: "a", value: "b" })).not.toBe(lookupCacheKey({ ...base, env: "a\u00003", value: "b" }));
+  });
+
+  test("ages: fresh for 5 minutes, then shown stale and asked again, gone after 30", () => {
+    const at = 50_000;
+    const entry = { at, answer: found() };
+    expect(lookupFreshness(undefined, at)).toBe("miss");
+    expect(lookupFreshness(entry, at)).toBe("fresh");
+    expect(lookupFreshness(entry, at + LOOKUP_FRESH_MS - 1)).toBe("fresh");
+    expect(lookupFreshness(entry, at + LOOKUP_FRESH_MS)).toBe("stale");
+    expect(lookupFreshness(entry, at + LOOKUP_KEEP_MS - 1)).toBe("stale");
+    expect(lookupFreshness(entry, at + LOOKUP_KEEP_MS)).toBe("miss");
+    // Nothing found is an answer like any other.
+    expect(lookupFreshness({ at, answer: found(0, []) }, at + 60_000)).toBe("fresh");
+    // An error asking again won't change is kept like an answer; one that may pass, 30 s and never shown stale.
+    expect(lookupFreshness({ at, answer: { error: { error: "x", code: "no_connection" } } }, at + 10 * 60_000)).toBe("stale");
+    expect(lookupFreshness({ at, answer: { error: { error: "x", code: "timeout" } } }, at + LOOKUP_ERROR_MS - 1)).toBe("fresh");
+    expect(lookupFreshness({ at, answer: { error: { error: "x", code: "failed" } } }, at + LOOKUP_ERROR_MS)).toBe("miss");
+    expect(isLastingError("refused")).toBe(true);
+    expect(isLastingError("busy")).toBe(false);
+    // "Busy" is the server's limit, not an answer: never kept.
+    expect(keepsAnswer({ error: { error: "x", code: "busy" } })).toBe(false);
+    expect(keepsAnswer({ error: { error: "x", code: "timeout" } })).toBe(true);
+    expect(keepsAnswer(found())).toBe(true);
+  });
+
+  test("what a card does: show what it may, ask only when nothing fresh and no request is going", () => {
+    expect(lookupPlan("fresh", false)).toEqual({ show: true, ask: false });
+    expect(lookupPlan("stale", false)).toEqual({ show: true, ask: true });
+    expect(lookupPlan("stale", true)).toEqual({ show: true, ask: false });
+    expect(lookupPlan("miss", false)).toEqual({ show: false, ask: true });
+    expect(lookupPlan("miss", true)).toEqual({ show: false, ask: false });
+  });
+
+  test("five hovers of one value ask once (the cache's decisions, replayed)", () => {
+    let entry: { at: number; answer: LookupAnswer } | undefined;
+    let asked = 0;
+    const t0 = 1_000;
+    // Hovers a few seconds to a few minutes apart, the first left before its answer arrived: the request still lands.
+    for (const now of [t0, t0 + 2_000, t0 + 30_000, t0 + 90_000, t0 + 4 * 60_000]) {
+      if (lookupPlan(lookupFreshness(entry, now), false).ask) {
+        asked++;
+        entry = { at: now + 500, answer: found() };
+      }
+    }
+    expect(asked).toBe(1);
+    // Ten minutes on, the next hover shows the answer at once and checks it again in the background.
+    expect(lookupPlan(lookupFreshness(entry, t0 + 10 * 60_000), false)).toEqual({ show: true, ask: true });
+  });
+
+  test("a later request's answer wins (Look up again), an earlier one never overwrites it", () => {
+    expect(replacesEntry(undefined, 5)).toBe(true);
+    expect(replacesEntry({ requestedAt: 5 }, 5)).toBe(true);
+    expect(replacesEntry({ requestedAt: 5 }, 9)).toBe(true);
+    expect(replacesEntry({ requestedAt: 9 }, 5)).toBe(false);
+  });
+
+  test("a full queue drops the oldest request nobody is watching, else the oldest", () => {
+    expect(waitingToDrop([{ watched: true }, { watched: false }, { watched: false }])).toBe(1);
+    expect(waitingToDrop([{ watched: false }, { watched: true }])).toBe(0);
+    expect(waitingToDrop([{ watched: true }, { watched: true }])).toBe(0);
+  });
+});
+
+describe("the expanded view", () => {
+  const view = {
+    lookups: [
+      { connection: "shop", database: "", sql: "", fields: [{ column: "status", label: "Status" }, { column: "email", label: "Email" }], timeoutMs: 5000, available: true },
+      { connection: "shop", database: "", sql: "", fields: [], timeoutMs: 5000, available: true },
+    ],
+  } as unknown as BiteView;
+
+  test("every field: the configured ones first with their labels, then every other column", () => {
+    const fields = allFields(view, { lookup: 0, columns: ["id", "email", "status", "notes", "region"] });
+    expect(fields.map((f) => [f.column, f.label])).toEqual([["status", "Status"], ["email", "Email"], ["id", "id"], ["notes", "notes"], ["region", "region"]]);
+    // Long text still spans its row.
+    expect(fields.find((f) => f.column === "email")?.wide).toBe(true);
+    // More than the card's twelve.
+    const many = Array.from({ length: 18 }, (_, i) => `c${i}`);
+    expect(allFields(view, { lookup: 1, columns: many })).toHaveLength(18);
+    // A configured field the answer lacks is left out.
+    expect(allFields(view, { lookup: 0, columns: ["status"] }).map((f) => f.column)).toEqual(["status"]);
+  });
+
+  test("the card's answer stands in for the one lookup that gave it", () => {
+    const answer: LookupAnswer = { result: { lookup: 1, connection: "shop", database: "", columns: ["a"], rows: [{ a: 1 }], more: false, ms: 3 } };
+    expect(answerForLookup(answer, 1)).toBe(answer);
+    expect(answerForLookup(answer, 0)).toBeUndefined();
+    expect(answerForLookup(undefined, 0)).toBeUndefined();
+    // Nothing found tells nothing about one lookup alone (the card tried them all).
+    expect(answerForLookup({ result: { ...(answer as { result: BiteLookupResult }).result, rows: [] } }, 1)).toBeUndefined();
+    expect(answerForLookup({ error: { error: "x", code: "timeout" } }, 0)).toBeUndefined();
   });
 });

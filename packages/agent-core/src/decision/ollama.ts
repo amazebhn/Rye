@@ -8,13 +8,19 @@ import { helperSkipReason, keepAliveFor, noteHelperModel, ollamaResidency, track
 import { systemOneDecide } from "./clef.js";
 import type { Answers, DecideOptions, Questions } from "./types.js";
 
-// Kept loaded for `[ollama] helper_keep_alive` after each call (3 minutes by default; it used to be 30), and unloaded
-// sooner when memory is tight (ollama/residency.ts). A cold load takes seconds and blows the decision timeout, so a
-// message after a long pause may fall back to keywords while the failure's warm-up loads it again.
+// Kept loaded for `[ollama] decision_keep_alive` after each call (30 minutes by default; the other helpers get
+// `helper_keep_alive`, 3), and unloaded sooner when memory is tight (ollama/residency.ts). A cold load takes seconds and
+// blows the decision timeout, so a message after a longer pause may fall back to keywords while the failure's warm-up
+// loads it again. The user tried 3 minutes (2026-12-11) and went back to 30 (2026-12-12): it was cold after any pause.
 const CONTEXT_WINDOW = 65_536;
 const LIST_CACHE_MS = 60_000;
 
 let listCache: { baseUrl: string; models: string[]; at: number } | null = null;
+
+/** Drops the cached list (setup calls it after a download, setup/ollama.ts). */
+export function forgetOllamaDecisionModels(): void {
+  listCache = null;
+}
 
 /** Installed Ollama models that report the "decision" capability. Throws when Ollama is unreachable. */
 export async function listOllamaDecisionModels(settings: Settings): Promise<string[]> {
@@ -49,12 +55,16 @@ export async function listOllamaDecisionModels(settings: Settings): Promise<stri
 /** Same list, or [] when Ollama is unreachable. */
 export const ollamaDecisionModelsOrEmpty = (settings: Settings) => listOllamaDecisionModels(settings).catch(() => [] as string[]);
 
-/** The configured model, else the first installed decision model. */
+/**
+ * The configured model, else the first installed decision model. A model resolved from a blank setting is noted, so
+ * every helper call to it (the reranker on the same model) sends the decision keep-alive (`keepAliveFor`).
+ */
 export async function resolveOllamaDecisionModel(settings: Settings): Promise<string> {
   const configured = settings.decision.model.trim();
   if (configured) return configured;
   const [first] = await listOllamaDecisionModels(settings);
   if (!first) throw new Error("no Ollama decision model installed (try: ollama pull clef-flash)");
+  if (settings.decision.provider === "ollama") noteHelperModel(first, "decision");
   return first;
 }
 

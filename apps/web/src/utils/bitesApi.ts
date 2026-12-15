@@ -15,12 +15,24 @@ import {
 } from "@rye/shared";
 import { publish, useSyncRefresh } from "./sync";
 import { openAppPath, settingsPath } from "./routes";
-import { underlinesOn } from "./biteView";
+import {
+  LOOKUP_CACHE_MAX,
+  keepsAnswer,
+  lookupCacheKey,
+  lookupFreshness,
+  lookupPlan,
+  replacesEntry,
+  underlinesOn,
+  waitingToDrop,
+  type LookupAnswer,
+  type LookupEntry,
+} from "./biteView";
 
 /*
  * Bites in the web app (docs/design/bites.md §7.3): one copy of the definitions per tab, for the chat's environment,
- * compiled once per definitions version (like utils/profile.ts). Lookups are cached in the tab for 2 minutes, at most
- * 2 run at once (6 more wait; the oldest waiting is dropped), and a card that closes aborts its request.
+ * compiled once per definitions version (like utils/profile.ts). Lookups are cached in the tab (fresh 5 minutes,
+ * shown stale while checked again up to 30), at most 2 run at once (6 more wait), and none is ever aborted ("Lookups"
+ * below).
  *
  * A Rye with no bites asks `GET /bites/` once per tab (and when the environment changes), which creates nothing.
  */
@@ -70,7 +82,7 @@ export function setBitesEnv(env: string | null | undefined): void {
   const next = env && env !== "default" ? env : null;
   if (next === requestedEnv && !stale) return;
   requestedEnv = next;
-  clearLookupCache();
+  // Lookups aren't cleared: the environment is part of their key.
   void refresh();
 }
 
@@ -87,8 +99,9 @@ export function useBites(): State & { loaded: boolean } {
   useEffect(() => {
     if (stale) void refresh();
   }, []);
+  // This runs on every focus of the window too, so it must not clear the lookups (it did, and every hover after
+  // switching back to the window asked again); an edited bite has a new definitions version, so a new key.
   useSyncRefresh("bites", () => {
-    clearLookupCache();
     void refresh();
   });
   return { ...current, loaded: current.list !== null };
@@ -117,48 +130,91 @@ export function bitesEnv(): string | null {
 
 // ── Lookups ──────────────────────────────────────────────────────────────────
 
-export type LookupAnswer = { result: BiteLookupResult } | { error: BiteLookupError };
+/*
+ * The tab's answers, shared by every card and expanded view (any message, any chat): keyed by environment,
+ * definitions version, bite, lookup and value (`lookupCacheKey`), fresh for 5 minutes and shown stale while asked
+ * again up to 30 (`lookupFreshness` in biteView.ts says why). Requests are never aborted: one a card stopped waiting
+ * for still finishes into the cache, so the next hover shows it at once. At most 2 run at once and 6 wait; when the
+ * queue is full the oldest waiting request nobody is watching is dropped (`waitingToDrop`).
+ *
+ * The cache is never cleared: a new environment or an edited bite is a new key. (It used to be cleared on every
+ * `bites` sync refresh, which runs whenever the window is focused or shown again, and a card that closed before its
+ * answer aborted the request: both made a hover ask again.)
+ */
 
-const TAB_CACHE_MS = 120_000;
+export type { LookupAnswer };
+
 const MAX_RUNNING = 2;
 const MAX_WAITING = 6;
-const cache = new Map<string, { at: number; answer: LookupAnswer }>();
-const shared = new Map<string, { promise: Promise<LookupAnswer>; users: number; controller: AbortController }>();
+
+/** What a card or view sees for one key: the cached answer, whether a request is going, and whether it was forced. */
+export interface LookupSnapshot {
+  entry?: LookupEntry;
+  pending: boolean;
+  forced: boolean;
+}
+
+const cache = new Map<string, LookupEntry>();
+const requests = new Map<string, { forced: boolean; requestedAt: number }>();
+const watchers = new Map<string, number>();
+const snapshots = new Map<string, LookupSnapshot>();
+const lookupListeners = new Set<() => void>();
+const NOTHING: LookupSnapshot = { pending: false, forced: false };
 let running = 0;
-const waiting: Array<{ start: () => void; drop: () => void }> = [];
+const waiting: Array<{ key: string; start: () => void; drop: () => void }> = [];
 
-function clearLookupCache() {
-  cache.clear();
+function lookupChanged(key: string) {
+  snapshots.delete(key);
+  for (const l of lookupListeners) l();
 }
 
-/** A cached answer, if one is fresh. */
-export function cachedLookup(bite: number, value: string): LookupAnswer | null {
-  const hit = cache.get(`${state.env ?? ""}|${bite}|${value}`);
-  return hit && Date.now() - hit.at < TAB_CACHE_MS ? hit.answer : null;
+function subscribeLookups(listener: () => void) {
+  lookupListeners.add(listener);
+  return () => {
+    lookupListeners.delete(listener);
+  };
 }
 
-function slot(signal: AbortSignal): Promise<void> {
+/** The snapshot for a key, the same object until it changes (for `useSyncExternalStore`). */
+function lookupSnapshot(key: string): LookupSnapshot {
+  let snap = snapshots.get(key);
+  if (!snap) {
+    const entry = cache.get(key);
+    const going = requests.get(key);
+    snap = entry || going ? { entry, pending: Boolean(going), forced: going?.forced ?? false } : NOTHING;
+    snapshots.set(key, snap);
+  }
+  return snap;
+}
+
+function remember(key: string, entry: LookupEntry) {
+  cache.delete(key);
+  cache.set(key, entry);
+  while (cache.size > LOOKUP_CACHE_MAX) {
+    const oldest = cache.keys().next().value as string;
+    cache.delete(oldest);
+    snapshots.delete(oldest);
+  }
+}
+
+function slot(key: string): Promise<void> {
   if (running < MAX_RUNNING) {
     running++;
     return Promise.resolve();
   }
   return new Promise<void>((resolve, reject) => {
-    const entry = {
+    waiting.push({
+      key,
       start: () => {
         running++;
         resolve();
       },
       drop: () => reject(new DOMException("Dropped", "AbortError")),
-    };
-    waiting.push(entry);
-    if (waiting.length > MAX_WAITING) waiting.shift()!.drop();
-    signal.addEventListener("abort", () => {
-      const i = waiting.indexOf(entry);
-      if (i !== -1) {
-        waiting.splice(i, 1);
-        entry.drop();
-      }
-    }, { once: true });
+    });
+    if (waiting.length > MAX_WAITING) {
+      const i = waitingToDrop(waiting.map((w) => ({ watched: (watchers.get(w.key) ?? 0) > 0 })));
+      waiting.splice(i, 1)[0].drop();
+    }
   });
 }
 
@@ -167,62 +223,112 @@ function release() {
   waiting.shift()?.start();
 }
 
+interface LookupTarget {
+  bite: number;
+  value: string;
+  /** One lookup alone (the expanded view); none: the first that finds a row (the card). */
+  lookup?: number;
+}
+
+/** The key for a target in the environment and definitions the tab has now. */
+function keyFor(t: LookupTarget): string {
+  return lookupCacheKey({ env: state.env, version: state.list?.definitionsVersion ?? 0, ...t });
+}
+
 /**
- * A bite's answer for a value in the chat's environment. Identical requests share one; `signal` lets a card that
- * closes stop waiting (the request is aborted when no card waits for it any more). `force` skips the tab's cache.
+ * Asks the server for a target's answer and puts it in the cache. A request for the same key already going is
+ * shared, unless `force` ("Look up again"), whose later answer then wins. Never aborted.
  */
-export async function lookupBite(bite: number, value: string, opts: { signal?: AbortSignal; force?: boolean } = {}): Promise<LookupAnswer> {
+function requestLookup(t: LookupTarget, key: string, force = false): void {
+  if (requests.has(key) && !force) return;
   const env = state.env;
-  const key = `${env ?? ""}|${bite}|${value}`;
-  if (!opts.force) {
-    const hit = cachedLookup(bite, value);
-    if (hit) return hit;
-  } else cache.delete(key);
-  let entry = shared.get(key);
-  if (!entry || opts.force || entry.controller.signal.aborted) {
-    const controller = new AbortController();
-    const promise = (async (): Promise<LookupAnswer> => {
-      try {
-        await slot(controller.signal);
-      } catch (err) {
-        if (shared.get(key)?.controller === controller) shared.delete(key);
-        throw err;
-      }
-      try {
-        const res = await fetch("/bites/lookup", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ bite, value, env: env ?? "default" }),
-          signal: controller.signal,
-        });
-        const json = (await res.json().catch(() => ({ error: `HTTP ${res.status}`, code: "failed" }))) as BiteLookupResult | BiteLookupError;
-        const answer: LookupAnswer = res.ok ? { result: json as BiteLookupResult } : { error: json as BiteLookupError };
-        // A busy server isn't an answer to keep.
-        if (res.ok || (json as BiteLookupError).code !== "busy") cache.set(key, { at: Date.now(), answer });
-        return answer;
-      } finally {
-        release();
-        if (shared.get(key)?.controller === controller) shared.delete(key);
-      }
-    })();
-    entry = { promise, users: 0, controller };
-    shared.set(key, entry);
-  }
-  const current = entry;
-  current.users++;
-  const leave = () => {
-    current.users--;
-    if (current.users <= 0) current.controller.abort();
-  };
-  opts.signal?.addEventListener("abort", leave, { once: true });
-  try {
-    return await (opts.signal
-      ? Promise.race([current.promise, new Promise<never>((_, reject) => opts.signal!.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true }))])
-      : current.promise);
-  } finally {
-    opts.signal?.removeEventListener("abort", leave);
-    if (!opts.signal?.aborted) current.users--;
-  }
+  const requestedAt = Date.now();
+  const mine = { forced: force, requestedAt };
+  requests.set(key, mine);
+  lookupChanged(key);
+  void (async () => {
+    try {
+      await slot(key);
+    } catch {
+      if (requests.get(key) === mine) requests.delete(key);
+      lookupChanged(key);
+      return;
+    }
+    let answer: LookupAnswer;
+    try {
+      const res = await fetch("/bites/lookup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bite: t.bite, value: t.value, env: env ?? "default", ...(t.lookup === undefined ? {} : { lookup: t.lookup }) }),
+      });
+      const json = (await res.json().catch(() => ({ error: `HTTP ${res.status}`, code: "failed" }))) as BiteLookupResult | BiteLookupError;
+      answer = res.ok ? { result: json as BiteLookupResult } : { error: json as BiteLookupError };
+    } catch {
+      answer = { error: { error: "The lookup couldn't be run.", code: "failed" } };
+    } finally {
+      release();
+    }
+    if (keepsAnswer(answer) && replacesEntry(cache.get(key), requestedAt)) remember(key, { at: Date.now(), requestedAt, answer });
+    if (requests.get(key) === mine) requests.delete(key);
+    lookupChanged(key);
+  })();
+}
+
+/** What a card or view shows for a target: the answer it may show, whether it is (re)checking, and Look up again. */
+export interface BiteLookupState {
+  /** Null before anything is known; `loading` while asking with nothing to show (or after Look up again). */
+  lookup: { loading: boolean; result?: BiteLookupResult; error?: BiteLookupError } | null;
+  /** When the shown answer was looked up. */
+  at?: number;
+  /** A request is going while an answer is shown (a stale one being checked again). */
+  refreshing: boolean;
+  again: () => void;
+}
+
+/**
+ * A bite's answer for a value in the chat's environment, from the tab's cache at once whenever it has one. While
+ * `active` (a card that has stayed open a moment, a pinned card, the expanded view) it asks when the cache has nothing
+ * fresh. `standIn` gives an answer to show (and not ask for) while this key has none: in the expanded view, the
+ * card's answer for the one lookup that gave it (`answerForLookup`).
+ */
+export function useBiteLookup(
+  target: LookupTarget & { hasLookups: boolean },
+  active: boolean,
+  standIn?: (any: LookupAnswer | undefined) => LookupAnswer | undefined,
+): BiteLookupState {
+  useBites();
+  const { bite, value, lookup, hasLookups } = target;
+  const key = keyFor({ bite, value, lookup });
+  const anyKey = keyFor({ bite, value });
+  const snap = useSyncExternalStore(subscribeLookups, () => lookupSnapshot(key));
+  const anySnap = useSyncExternalStore(subscribeLookups, () => lookupSnapshot(anyKey));
+  const now = Date.now();
+  const freshness = lookupFreshness(snap.entry, now);
+  const anyEntry = lookupFreshness(anySnap.entry, now) === "fresh" ? anySnap.entry : undefined;
+  const borrowed = freshness === "miss" && !snap.pending && standIn ? standIn(anyEntry?.answer) : undefined;
+
+  useEffect(() => {
+    if (!active || !hasLookups) return;
+    watchers.set(key, (watchers.get(key) ?? 0) + 1);
+    return () => {
+      const n = (watchers.get(key) ?? 1) - 1;
+      if (n <= 0) watchers.delete(key);
+      else watchers.set(key, n);
+    };
+  }, [active, hasLookups, key]);
+
+  const borrowing = Boolean(borrowed);
+  useEffect(() => {
+    if (!active || !hasLookups || borrowing) return;
+    if (lookupPlan(lookupFreshness(snap.entry, Date.now()), snap.pending).ask) requestLookup({ bite, value, lookup }, key);
+  }, [active, hasLookups, key, snap, borrowing, bite, value, lookup]);
+
+  const again = () => requestLookup({ bite, value, lookup }, key, true);
+  if (snap.forced && snap.pending) return { lookup: { loading: true }, refreshing: false, again };
+  if (lookupPlan(freshness, snap.pending).show && snap.entry) return { lookup: { loading: false, ...snap.entry.answer }, at: snap.entry.at, refreshing: snap.pending, again };
+  if (borrowed && anyEntry) return { lookup: { loading: false, ...borrowed }, at: anyEntry.at, refreshing: false, again };
+  if (snap.pending) return { lookup: { loading: true }, refreshing: false, again };
+  return { lookup: null, refreshing: false, again };
 }
 
 // ── Definitions ──────────────────────────────────────────────────────────────
@@ -240,17 +346,25 @@ async function send<T>(method: string, path: string, body?: unknown): Promise<T>
 
 async function changed<T>(p: Promise<T>): Promise<T> {
   const out = await p;
-  clearLookupCache();
   await refresh();
   return out;
 }
 
 /**
- * After the authoring chat saved a bite (its save goes through POST /chat/, which the sync topics don't see): re-read
- * the list here and tell the other tabs.
+ * Re-read the list (Settings → Bites on opening): a bite the agent saved in a chat names that chat only once the
+ * chat is stored, which is after the save's own re-read.
+ */
+export function refreshBites(): Promise<void> {
+  return inflight ? inflight.then(() => refresh()) : refresh();
+}
+
+/**
+ * After the agent saved a bite, in the authoring chat or any chat (save_bite_tool; its save goes through POST /chat/,
+ * which the sync topics don't see): re-read the list here and tell the other tabs.
  */
 export async function reloadBites(): Promise<void> {
-  clearLookupCache();
+  // A read already under way may have started before the save: wait for it, then read again.
+  if (inflight) await inflight;
   await refresh();
   publish({ kind: "changed", topic: "bites" });
 }

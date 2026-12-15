@@ -907,14 +907,24 @@ td.diff-num.is-noted { box-shadow: inset 2px 0 0 var(--main-accent); }
 @media (max-width: 767px) {
   .code-setup-dialog .modal-footer .btn--ghost:not(.code-setup-settings) { display: none; }
 }
-.code-setup-card {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 16px;
-  border: 1px solid color-mix(in srgb, var(--main-fg-faint) 35%, var(--main-border));
-  border-radius: var(--radius-xl);
+/* Settings → Code before it is set up: three numbered steps on one ruled list; the snippet fills its row. */
+.code-setup-steps { margin: 0; padding: 0; list-style: none; }
+.code-setup-step {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-right: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--main-surface-alt);
+  color: var(--main-fg-muted);
+  font-size: 11px;
+  font-weight: 600;
+  vertical-align: 1px;
 }
+.code-setup-steps .settings-task-desc { line-height: 1.5; }
+.code-setup-steps .code-setup .code-form-hint { margin: 0; }
 
 /* A live approval (PromptWidget with prompt.live): the run waits on it rather than ending. */
 .prompt-live-note { margin: 8px 0 0; font-size: 12px; color: var(--main-fg-muted); }
@@ -928,63 +938,81 @@ td.diff-num.is-noted { box-shadow: inset 2px 0 0 var(--main-accent); }
 
 /* ── Settings → Code ── */
 
-.code-settings { gap: 28px; }
-.code-settings-group { display: flex; flex-direction: column; gap: 10px; }
-.code-settings-heading {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  margin: 0;
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--main-fg);
-}
-.code-settings-sub { font-size: 12px; font-weight: 400; color: var(--main-fg-muted); }
+/* Five parts (CodeSettingsSection): Sessions, Repos, Engines, Limits, Sandbox and command rules. Each is a
+   heading the size of a form page's section title with one line under it and its one action on the right,
+   then a ruled list (settings-task-list). Nothing scrolls inside the page. */
+.code-settings { gap: 32px; }
+.code-settings-group { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.code-settings-group-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; min-height: 32px; }
+.code-settings-group-text { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.code-settings-heading { margin: 0; font-size: 15px; font-weight: 600; color: var(--main-fg); }
+.code-settings-group-desc { margin: 0; font-size: 13px; line-height: 1.5; color: var(--main-fg-muted); }
+.code-settings-group-desc code { font-size: 12px; }
+.code-settings-group-aside { flex-shrink: 0; display: flex; align-items: center; }
+.code-settings-group-aside .sop-diff-tabs { height: 30px; }
+/* A problem that stops every session from starting: one line above the parts, nothing otherwise. */
+.code-settings-blocker { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; color: var(--main-fg); }
 .code-settings-name { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .code-settings-name .settings-source { margin-left: 0; font-size: 12px; }
 .code-settings .settings-task-desc.code-mono { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.code-settings .settings-task-desc code { overflow-wrap: anywhere; }
 .code-settings .settings-task.is-off .settings-task-name { color: var(--main-fg-muted); }
-.code-settings-sandbox {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  font-size: 13px;
-  color: var(--main-fg);
-}
-.code-settings-sandbox > svg { color: var(--diff-add-fg); flex-shrink: 0; }
-.code-settings-sandbox.is-off > svg { color: var(--color-danger); }
-.code-settings-table-wrap {
-  border: 1px solid color-mix(in srgb, var(--main-fg-faint) 35%, var(--main-border));
-  border-radius: var(--radius-xl);
-  overflow: auto;
-  max-height: 360px;
-}
-.code-settings-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-.code-settings-table th {
-  position: sticky;
-  top: 0;
-  padding: 8px 14px;
-  background: var(--main-surface);
-  color: var(--main-fg-muted);
-  font-size: 12px;
-  font-weight: 500;
-  text-align: left;
-}
-.code-settings-table td { padding: 8px 14px; border-top: 1px solid var(--main-border); vertical-align: top; color: var(--main-fg); }
-.code-settings-pattern { font-size: 12px; overflow-wrap: anywhere; }
-.code-settings-reason { display: block; margin-top: 2px; font-size: 12px; color: var(--main-fg-muted); }
-.code-settings-from { color: var(--main-fg-muted); white-space: nowrap; }
-.code-verdict { display: inline-block; padding: 1px 8px; border-radius: var(--radius-pill); font-size: 12px; font-weight: 500; white-space: nowrap; }
+.settings-task.code-settings-row { padding-top: 12px; padding-bottom: 12px; }
+.code-settings-problem { color: var(--color-danger); }
+.code-settings-problem code { color: inherit; }
+/* A session's state, coloured by its dot only; the words stay muted except while it needs you. */
+.code-settings-meta { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.code-settings-state { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; white-space: nowrap; }
+.code-settings-state.is-needs_approval, .code-settings-state.is-error { color: var(--main-fg); }
+.code-settings-meta-rest { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.code-settings-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.code-settings-actions .settings-reset { height: 28px; }
+/* Fixed widths so a row's button doesn't change size with its label (Show 26 / Hide, Checking…). */
+.code-settings-fixed-btn { min-width: 96px; justify-content: center; }
+.code-settings-open { gap: 4px; }
+.code-settings-actions .sop-menu-btn { opacity: 1; }
+/* A running session has no menu; its place is kept so its Open lines up with the others'. */
+.code-settings-menu-gap { display: inline-block; width: 20px; }
+.code-settings-cards .sop-card-footer { align-items: center; justify-content: space-between; gap: 8px; }
+.code-settings-card.is-off .sop-card-title { color: var(--main-fg-muted); }
+/* Limits: a setting's name and key on the left, its value on the right (a definition list). */
+.code-settings-limits { margin: 0; }
+.code-settings-limits dt { margin: 0; }
+.code-settings-value { margin: 0; flex-shrink: 0; font-size: 13px; font-weight: 500; color: var(--main-fg); font-variant-numeric: tabular-nums; text-align: right; }
+.code-settings-key { margin-left: 4px; color: var(--main-fg-faint); }
+/* Rules: the pattern in code, why under it, the verdict and where it comes from on the right. */
+.code-settings-pattern { font-size: 12.5px; color: var(--main-fg); overflow-wrap: anywhere; }
+.code-settings-rule-meta { display: inline-flex; align-items: center; gap: 10px; flex-shrink: 0; }
+.code-settings-from { width: 76px; font-size: 12px; color: var(--main-fg-muted); white-space: nowrap; }
+.code-settings-shield { color: var(--indicator-ok); flex-shrink: 0; }
+.code-settings-shield.is-off { color: var(--indicator-fail); }
+.code-verdict { display: inline-block; min-width: 64px; padding: 1px 8px; border-radius: var(--radius-pill); font-size: 12px; font-weight: 500; text-align: center; white-space: nowrap; }
 .code-verdict--allow { background: var(--diff-add-bg); color: var(--diff-add-sign); }
 .code-verdict--ask { background: var(--main-warning-bg); color: var(--main-warning-text); }
 .code-verdict--deny { background: var(--diff-del-bg); color: var(--diff-del-sign); }
-.code-settings-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
-.code-settings-actions .btn { display: inline-flex; align-items: center; gap: 4px; }
-.code-settings-delete { width: 28px; height: 28px; color: var(--main-fg-muted); }
-.code-settings-delete:hover:not(:disabled) { background: var(--color-danger-bg); color: var(--color-danger); }
-.code-settings-cards .sop-card-footer { align-items: center; }
-.code-settings-card.is-off .sop-card-title { color: var(--main-fg-muted); }
+/* Repos: what reads each one, two quiet marks after its name (Search, Sessions); the off one fainter with a dash. */
+.code-repo-uses { display: inline-flex; align-items: center; gap: 10px; }
+.code-repo-use { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; font-weight: 400; color: var(--main-fg-faint); white-space: nowrap; }
+.code-repo-use.is-on { color: var(--main-fg-muted); }
+.code-repo-use svg { flex-shrink: 0; }
+.code-settings-repo-btn { min-width: 124px; white-space: nowrap; }
+/* The older repo keys are still in use: one line, its Show at the right. */
+.code-settings-legacy { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0; padding: 8px 12px; border: 1px solid var(--main-border); border-radius: var(--radius-md); font-size: 12.5px; line-height: 1.5; color: var(--main-fg-muted); }
+.code-settings-legacy code { font-size: 12px; }
+.code-settings-legacy .settings-reset { flex-shrink: 0; height: 28px; }
+@media (max-width: 780px) {
+  /* settings.css stacks a row's control under its text there; these keep theirs on the right where they fit. */
+  .code-settings .settings-task.code-settings-row { flex-direction: row; align-items: center; }
+  .code-settings .settings-task.code-settings-rule { flex-direction: column; align-items: flex-start; gap: 6px; }
+  .code-settings-group-head { flex-wrap: wrap; align-items: flex-start; }
+  .code-settings-meta { flex-wrap: wrap; row-gap: 2px; }
+  .code-settings-meta-rest { white-space: normal; }
+  .code-settings-from { width: auto; }
+}
+@media (max-width: 767px) {
+  .code-settings .code-settings-fixed-btn { min-width: 80px; }
+  .code-settings .code-settings-repo-btn { min-width: 0; }
+}
 
 /* ── Phone width: read-only review with approvals; the same tabs in a row of their own under the header ── */
 

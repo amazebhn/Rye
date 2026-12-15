@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { ChatStore } from "../src/chat/store.js";
 import { CodeEngineRegistry } from "../src/code/engine.js";
 import { scriptedCodeEngine, type FakeScript } from "../src/code/engines/fake.js";
-import { CodeRunner, userGitIdentity } from "../src/code/runner.js";
+import { CodeRunner, userGitIdentity, type CodeRunnerDeps } from "../src/code/runner.js";
 import { CodeStore } from "../src/code/store.js";
 import { CODE_CONFIG_DEFAULTS, type CodeConfig } from "../src/code/types.js";
 import { createWorkspaceManager } from "../src/code/workspace.js";
@@ -65,7 +65,7 @@ export interface CodeHarness {
   engine: ReturnType<typeof scriptedCodeEngine>;
 }
 
-export function codeHarness(script: FakeScript, configPatch: Partial<CodeConfig> = {}): CodeHarness {
+export function codeHarness(script: FakeScript, configPatch: Partial<CodeConfig> = {}, deps: Partial<CodeRunnerDeps> = {}): CodeHarness {
   const base = tmp("rye-code-data-");
   const repo = makeRepo();
   const root = join(base, "code");
@@ -91,6 +91,7 @@ export function codeHarness(script: FakeScript, configPatch: Partial<CodeConfig>
     userIdentity: (ws) => userGitIdentity(workspaces.git, ws, HOME, join(HOME, ".config")),
     processEnv: { PATH: process.env.PATH, HOME },
     log: () => {},
+    ...deps,
   });
   return { runner, store, chats, repo, root, config, engine };
 }

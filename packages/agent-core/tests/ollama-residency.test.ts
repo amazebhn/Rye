@@ -19,6 +19,8 @@ import { callRole, withOllamaResidency } from "../src/ollama/models.js";
 import {
   beginOllamaCall,
   chatModelKeys,
+  decisionKeepAlive,
+  decisionModelKey,
   describeKeepAlive,
   helperKeepAlive,
   helperModelKeys,
@@ -26,6 +28,7 @@ import {
   keepAliveFor,
   modelKey,
   noteChatModel,
+  noteHelperModel,
   OllamaResidency,
   parseMacPressureLevel,
   parseMeminfo,
@@ -103,12 +106,60 @@ beforeEach(() => resetOllamaTrackingForTests());
 afterEach(() => setOllamaResidencyForTests(null));
 
 describe("keep-alive", () => {
-  test("helpers get the helper keep-alive; the chat model, by any of its names, gets none", () => {
+  test("helpers get the helper keep-alive; the decision model, by any of its names, 30 minutes; the chat model none", () => {
     const s = makeSettings();
-    expect(keepAliveFor(s, "clef-flash")).toEqual({ keep_alive: "3m" });
+    expect(keepAliveFor(s, "clef-flash")).toEqual({ keep_alive: "30m" });
+    expect(keepAliveFor(s, "clef-flash:latest")).toEqual({ keep_alive: "30m" });
     expect(keepAliveFor(s, "nomic-embed-text:latest")).toEqual({ keep_alive: "3m" });
+    expect(keepAliveFor(s, "gemma3:4b")).toEqual({ keep_alive: "3m" });
     expect(keepAliveFor(s, "qwen3.8:27b")).toEqual({});
     expect(keepAliveFor(makeSettings({ model: "qwen3" }), "qwen3:latest")).toEqual({});
+    // A decision model that is also the chat model is a chat model.
+    expect(keepAliveFor(makeSettings({ model: "clef-flash" }), "clef-flash")).toEqual({});
+  });
+
+  test("the decision keep-alive: its own setting, durations as Ollama takes them, anything else 30 minutes", () => {
+    expect(decisionKeepAlive(makeSettings())).toBe("30m");
+    expect(decisionKeepAlive(makeSettings({ decision_keep_alive: "45m" }))).toBe("45m");
+    expect(decisionKeepAlive(makeSettings({ decision_keep_alive: "600" }))).toBe(600);
+    expect(decisionKeepAlive(makeSettings({ decision_keep_alive: "forever" }))).toBe("30m");
+    expect(keepAliveFor(makeSettings({ decision_keep_alive: "1h", helper_keep_alive: "90s" }), "clef-flash")).toEqual({ keep_alive: "1h" });
+    expect(keepAliveFor(makeSettings({ decision_keep_alive: "1h", helper_keep_alive: "90s" }), "nomic-embed-text")).toEqual({ keep_alive: "90s" });
+  });
+
+  test("a blank decision model counts once resolved (or asked); before that nothing is guessed", () => {
+    const s = makeSettings({}, { decision: { provider: "ollama", model: "", timeout_ms: 2500, tool_threshold: 0.5 } } as never);
+    expect(decisionModelKey(s)).toBe("");
+    expect(keepAliveFor(s, "clef-flash")).toEqual({ keep_alive: "3m" });
+    noteHelperModel("clef-flash", "decision");
+    expect(decisionModelKey(s)).toBe("clef-flash:latest");
+    expect(keepAliveFor(s, "clef-flash:latest")).toEqual({ keep_alive: "30m" });
+    // A named model is compared as named, whatever was resolved before.
+    expect(keepAliveFor(makeSettings({}, { decision: { provider: "ollama", model: "clef:9b", timeout_ms: 2500, tool_threshold: 0.5 } } as never), "clef-flash")).toEqual({ keep_alive: "3m" });
+    resetOllamaTrackingForTests();
+    beginOllamaCall("clef-flash", "decision")();
+    expect(decisionModelKey(s)).toBe("clef-flash:latest");
+  });
+
+  test("the chat decision provider: its named model, else the low tier's explicit one; none for other providers", () => {
+    const chat = (model: string) => makeSettings({}, { decision: { provider: "chat", model, timeout_ms: 2500, tool_threshold: 0.5 } } as never);
+    expect(keepAliveFor(chat("gemma3:4b"), "gemma3:4b")).toEqual({ keep_alive: "30m" });
+    expect(decisionModelKey(chat(""))).toBe("llama3.2:3b");
+    expect(keepAliveFor(chat(""), "llama3.2:3b")).toEqual({ keep_alive: "30m" });
+    expect(keepAliveFor(chat("clef-flash"), "clef-flash")).toEqual({ keep_alive: "3m" });
+    expect(decisionModelKey(makeSettings({}, { decision: { provider: "clef", model: "clef-flash", timeout_ms: 2500, tool_threshold: 0.5 } } as never))).toBe("");
+  });
+
+  test("the follow-up keep_alive after an OpenAI-endpoint call: the decision keep-alive for the decision model", async () => {
+    const settings = makeSettings({}, { decision: { provider: "chat", model: "llama3.2:3b", timeout_ms: 2500, tool_threshold: 0.5 } } as never);
+    const { r, ollama } = residency({ settings, ps: () => [], memory: () => mem(32, 16) });
+    await r.touch("llama3.2:3b");
+    await r.touch("gemma3:4b");
+    await r.touch("qwen3.8:27b");
+    expect(ollama.requests.map((q) => [q.url, q.body])).toEqual([
+      ["http://ollama.test/api/generate", { model: "llama3.2:3b", keep_alive: "30m" }],
+      ["http://ollama.test/api/generate", { model: "gemma3:4b", keep_alive: "3m" }],
+    ]);
   });
 
   test("a model the agent loop ran (an agent's own, the picker's) is a chat model for half an hour", () => {
@@ -170,7 +221,7 @@ describe("keep-alive", () => {
       return JSON.parse(readFileSync(outFile, "utf8")) as Record<string, unknown>;
     }
 
-    const CONFIG = (ollamaExtra: string, vision = "gemma3:4b") => `
+    const CONFIG = (ollamaExtra: string, vision = "gemma3:4b", { decisionModel = "clef-flash", rerankModel = "clef-flash" } = {}) => `
 [ollama]
 base_url = "http://ollama.test"
 model = "qwen3"
@@ -179,26 +230,37 @@ ${ollamaExtra}
 
 [decision]
 provider = "ollama"
-model = "clef-flash"
+model = "${decisionModel}"
 
 [rerank]
 provider = "ollama"
-model = "clef-flash"
+model = "${rerankModel}"
 
 [attachments]
 vision_model = "${vision}"
 `;
 
-    test("decision, rerank, embeddings (and the settings probe) and vision: the configured value; the chat model: none", () => {
+    test("helpers: the configured value; the decision model (call, warm-up, the reranker on it): 30 min; the chat model: none", () => {
       const result = run(CONFIG(`helper_keep_alive = "2m"`));
-      expect(result).toMatchObject({ setting: "2m", manage_memory: true, decision: "2m", rerank: "2m", embedding: "2m", probe: "2m", vision: "2m", chat_model: null, chat_model_latest: null });
+      expect(result).toMatchObject({ setting: "2m", decision_setting: "30m", manage_memory: true, decision: "30m", warm_up: "30m", rerank: "30m", embedding: "2m", probe: "2m", vision: "2m", chat_model: null, chat_model_latest: null });
     });
 
-    test("3 minutes by default; the env override wins; a vision model that is the chat model keeps Ollama's own", () => {
-      expect(run(CONFIG(""))).toMatchObject({ setting: "3m", decision: "3m", vision: "3m" });
-      expect(run(CONFIG(""), { RYE_OLLAMA_HELPER_KEEP_ALIVE: "90s", RYE_OLLAMA_MANAGE_MEMORY: "false" })).toMatchObject({ setting: "90s", manage_memory: false, embedding: "90s" });
-      expect(run(CONFIG(`helper_keep_alive = "whenever"`))).toMatchObject({ setting: "3m", rerank: "3m" });
-      expect(run(CONFIG("", "qwen3"))).toMatchObject({ vision: null, decision: "3m" });
+    test("a reranker on another model gets the helper keep-alive", () => {
+      expect(run(CONFIG("", "gemma3:4b", { rerankModel: "llama3.2:3b" }))).toMatchObject({ rerank: "3m", decision: "30m", warm_up: "30m" });
+    });
+
+    test("a blank decision model is resolved before the reranker's first call, so the reranker on it already sends 30 min", () => {
+      expect(run(CONFIG("", "gemma3:4b", { decisionModel: "" }))).toMatchObject({ rerank: "30m", decision: "30m", warm_up: "30m" });
+    });
+
+    test("defaults 3 and 30 minutes; config and env override each; anything else is the default; a vision model that is the chat model keeps Ollama's own", () => {
+      expect(run(CONFIG(""))).toMatchObject({ setting: "3m", decision_setting: "30m", decision: "30m", vision: "3m" });
+      expect(run(CONFIG(`decision_keep_alive = "45m"`))).toMatchObject({ decision_setting: "45m", decision: "45m", warm_up: "45m", rerank: "45m", embedding: "3m" });
+      expect(run(CONFIG(""), { RYE_OLLAMA_HELPER_KEEP_ALIVE: "90s", RYE_OLLAMA_MANAGE_MEMORY: "false" })).toMatchObject({ setting: "90s", manage_memory: false, embedding: "90s", decision: "30m" });
+      expect(run(CONFIG(`decision_keep_alive = "45m"`), { RYE_OLLAMA_DECISION_KEEP_ALIVE: "1h" })).toMatchObject({ decision_setting: "1h", decision: "1h", rerank: "1h", embedding: "3m" });
+      expect(run(CONFIG(`helper_keep_alive = "whenever"`, "gemma3:4b", { rerankModel: "llama3.2:3b" }))).toMatchObject({ setting: "3m", rerank: "3m" });
+      expect(run(CONFIG(`decision_keep_alive = "whenever"`))).toMatchObject({ decision_setting: "30m", decision: "30m", rerank: "30m" });
+      expect(run(CONFIG("", "qwen3"))).toMatchObject({ vision: null, decision: "30m" });
     });
   });
 });
@@ -392,10 +454,11 @@ describe("the residency manager", () => {
     expect(await r.beforeChatCall("qwen3.8:27b")).toEqual([]);
     expect(await r.helperSkipReason("clef-flash", "decision")).toBeNull();
     expect(await r.mayWarm(settings)).toBe(true);
-    expect(await r.status()).toMatchObject({ manage_memory: false, pressure: "unknown", helper_keep_alive: "3 min" });
+    expect(await r.status()).toMatchObject({ manage_memory: false, pressure: "unknown", helper_keep_alive: "3 min", decision_keep_alive: "30 min" });
     expect(ollama.requests).toEqual([]);
     expect(readMemory).not.toHaveBeenCalled();
-    expect(keepAliveFor(settings, "clef-flash")).toEqual({ keep_alive: "3m" });
+    expect(keepAliveFor(settings, "clef-flash")).toEqual({ keep_alive: "30m" });
+    expect(keepAliveFor(settings, "nomic-embed-text")).toEqual({ keep_alive: "3m" });
   });
 });
 

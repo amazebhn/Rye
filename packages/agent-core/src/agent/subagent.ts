@@ -58,8 +58,9 @@ async function mcpGate(tool: string, args: unknown, sessionId: string | undefine
 // Subagents bypass the approval flow, so they never get the script runner, and they don't start or collect
 // subagents of their own (only the main agent's run has a pool).
 // Built per call: tools/index.ts imports this module, so its tool list isn't initialised at load time.
-// The bite authoring tools belong to their own chat only (tools/bites.ts), so a subagent's tool list is unchanged.
-const NOT_FOR_SUBAGENTS = new Set([RUN_SKILL_SCRIPT_TOOL_NAME, "spawn_subagents_tool", "subagent_results_tool", "read_bite_tool", "save_bite_tool", "bite_catalog_tool"]);
+// Bites (tools/bites.ts) are the user's chat furniture, saved only when the user asks the main agent in the chat, and
+// listing them is no help to an investigation: left out, so a subagent's tool list is unchanged by them.
+const NOT_FOR_SUBAGENTS = new Set([RUN_SKILL_SCRIPT_TOOL_NAME, "spawn_subagents_tool", "subagent_results_tool", "list_bites_tool", "read_bite_tool", "save_bite_tool", "bite_catalog_tool", "board_read_tool", "board_edit_tool"]);
 // MCP servers' tools (and custom tools) are offered too: an MCP tool a subagent calls is approved by the user in the
 // chat, live, the way the main agent's is (`mcpGate`). They used to be left out, and one a model named anyway ran unasked.
 const subagentTools = () => getTools().filter((t) => !NOT_FOR_SUBAGENTS.has(t.name));

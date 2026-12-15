@@ -7,7 +7,8 @@
  * recording stand-in for `fetch` (never a real Ollama), and the residency manager is never turned on, so no memory
  * is read and nothing is unloaded.
  *
- * KEEP_ALIVE_OUT: where the result is written as JSON: for each helper call, the keep_alive in its body (or null).
+ * KEEP_ALIVE_OUT: where the result is written as JSON: for each helper call, the keep_alive in its body (or null),
+ * the decision model's warm-up included.
  */
 
 import { writeFileSync } from "node:fs";
@@ -38,6 +39,9 @@ const recording = (async (input: string | URL | Request, init?: RequestInit) => 
   if (url.endsWith("/api/generate")) return Response.json({ response: "yes", logprobs: [{ token: "yes", logprob: -0.1, top_logprobs: [{ token: "yes", logprob: -0.1 }] }] });
   if (url.endsWith("/api/embed")) return Response.json({ embeddings: ((body.input as string[]) ?? []).map(() => [0.1, 0.2, 0.3]) });
   if (url.endsWith("/api/chat")) return Response.json({ message: { content: '{"description": "A chart.", "tags": ["chart"]}' } });
+  // A blank decision model resolves to the first installed model with the "decision" capability: clef-flash.
+  if (url.endsWith("/api/tags")) return Response.json({ models: [{ name: "clef-flash:latest" }, { name: "qwen3:latest" }] });
+  if (url.endsWith("/api/show")) return Response.json({ capabilities: String(body.model).startsWith("clef") ? ["decision"] : ["completion"] });
   return new Response("not found", { status: 404 });
 }) as unknown as typeof fetch;
 globalThis.fetch = recording;
@@ -47,7 +51,7 @@ if (resolve(DATA_DIR) !== resolve(dataDir)) {
   console.error("the data dir is not the temporary one");
   process.exit(2);
 }
-const { ollamaDecide } = await import("../../src/decision/ollama.js");
+const { ollamaDecide, ollamaDecisionWarming, warmOllamaDecisionModel } = await import("../../src/decision/ollama.js");
 const { rerankWithOllama } = await import("../../src/embeddings/rerank.js");
 const { embedBatchLocal } = await import("../../src/embeddings/index.js");
 const { probeEmbeddingModel } = await import("../../src/embeddings/models.js");
@@ -60,15 +64,27 @@ const keepAliveOf = (suffix: string) => {
 };
 
 const settings = getSettings();
-const result: Record<string, unknown> = { setting: settings.ollama.helper_keep_alive, manage_memory: settings.ollama.manage_memory };
+const result: Record<string, unknown> = {
+  setting: settings.ollama.helper_keep_alive,
+  decision_setting: settings.ollama.decision_keep_alive,
+  manage_memory: settings.ollama.manage_memory,
+};
 
 // Only the request each sends is looked at: whatever is made of the stand-in's answer doesn't matter here.
 const ignore = () => {};
+// The reranker first, before any decision call: a reranker that is the decision model must already send its
+// keep-alive (a blank decision model is resolved for it).
+await rerankWithOllama("why", ["a passage"]).catch(ignore);
+result.rerank = keepAliveOf("/api/generate");
+
 await ollamaDecide(settings, "state", { q: { type: "noul", instructions: "Is it?" } }).catch(ignore);
 result.decision = keepAliveOf("/v1/systemone");
 
-await rerankWithOllama("why", ["a passage"]).catch(ignore);
-result.rerank = keepAliveOf("/api/generate");
+// The warm-up (one request to /v1/systemone, in the background).
+bodies.length = 0;
+warmOllamaDecisionModel(settings);
+for (let i = 0; i < 200 && ollamaDecisionWarming(); i++) await new Promise((res) => setTimeout(res, 5));
+result.warm_up = keepAliveOf("/v1/systemone");
 
 await embedBatchLocal(["some text"]).catch(ignore);
 result.embedding = keepAliveOf("/api/embed");

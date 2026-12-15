@@ -11,7 +11,8 @@
 
 import { type Tool } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { UI_CATALOG, UI_LIMITS, UI_SPAN_DOC } from "@rye/shared";
+import { BITE_LIMITS, UI_CATALOG, UI_LIMITS, UI_SPAN_DOC } from "@rye/shared";
+import { BITE_RECOGNIZER_HELP } from "./bites.js";
 
 export const GUIDE_TOOL_NAME = "guide_tool";
 
@@ -19,6 +20,11 @@ interface Guide {
   /** When to read it, for the tool's description: one short clause. */
   when: string;
   text: string;
+  /**
+   * Read only from the one chat it is for (the board's, through `board_read_tool(guide=true)`): left out of
+   * guide_tool's description and name list, so every other chat's prompt is unchanged.
+   */
+  hidden?: boolean;
 }
 
 /**
@@ -119,20 +125,81 @@ Example:
 \`\`\`
 `;
 
+/**
+ * Creating or changing a bite from a chat (tools/bites.ts, group `bites`). The authoring chat's persona
+ * (bites/authoring.ts) has no guide_tool and carries the same recognizer text in its own instructions.
+ */
+const BITES = `# Creating and editing bites
+
+A bite is a kind of identifier (an order number, a customer ref, an account id) that Rye underlines wherever it appears in a chat. Hovering one shows its card: what it is, and the answer of a read-only lookup query for that value. Saving one changes what every chat underlines, so save only when the user asked for it in this chat; if they only might want one, offer it.
+
+A bite has: \`name\` (short, e.g. "Order number"); \`description\` (one line for its card); \`recognizer\`; \`columns\` (where such values live); up to ${BITE_LIMITS.lookups} \`lookups\`; \`enabled\`.
+
+${BITE_RECOGNIZER_HELP}
+
+Pass the user's example values (or ones you saw in query results) as \`samples\`: the result marks each ✓ or ✗ and names ordinary text the recognizer would also match. Fix a ✗ or an ordinary match by saving again with the bite's \`id\`. Samples are only checked, never stored.
+
+## Columns and lookups
+
+- \`connection\` is a name from "Databases in this environment"; \`database\` is optional (the connection's default).
+- \`columns\`: \`{connection, database, table, column}\` for each column that holds these values. Use the tables you have already looked at; find_tables_tool (group sql) finds others.
+- A lookup is one read-only SELECT in that connection's dialect with exactly one \`:value\` where the value goes, outside quotes: \`SELECT status, total, placed_at FROM orders WHERE order_no = :value\`. Rye binds the value as a parameter (never quote \`:value\`) and limits the rows itself.
+- \`fields\` pick the answer's columns the card shows, at most ${BITE_LIMITS.fields}, each \`{column, label}\` with a short label ("Status", "Placed"). Without fields it shows the first columns.
+- Lookups are tried in order; the first that finds a row answers. Write SQL only from columns you have seen or the user named. Saving never runs it: say the user can try it from the bite's editor in Settings → Bites.
+
+## Editing
+
+Read the bite first (read_bite_tool) and pass its \`id\` with only the fields that change. \`columns\` and \`lookups\` replace the whole list, so send every lookup you keep. To stop underlining one, \`enabled: false\`. Never create a second bite for the same thing: list_bites_tool shows what exists.
+
+After saving, say in a sentence or two what it recognises and what its card shows. Don't paste the definition.
+`;
+
+/** Read in a board's chat only (`board_read_tool(guide=true)`, boards/agent.ts). */
+export const BOARD = `# Working on a board
+
+A board holds an investigation as notes, the results and charts they rest on, and links. The user moves cards around; you say what a card is and what it links to, and Rye places it. Never give positions or sizes.
+
+## board_edit_tool
+Up to 12 ops, all or nothing. Cards are "c7"; \`as\` ("r1") names a card added in the same call.
+- add: kind, body (Markdown), title
+  - note: a sticky note, just its body. \`question: true\` asks something; \`answers\` names the question it answers. A note stating something should cite \`sources\`: the results, charts or notes it rests on (without one it shows "No source yet"; \`claim: false\` for a plain remark).
+  - text: a few bold words heading a group of cards.
+  - result: result_id ("res_…" from this chat); the rows are copied. Never paste rows.
+  - chart: chart (a \`\`\`chart spec as JSON) and \`draws\`: its result card.
+  - link: link {type: chat | note | task | url | artifact, ref, label}.
+- update: card, then what changes: title, body, chart, link, sources (added), \`answered: true\` on a question, \`ruled_out: true\` on a note shown wrong.
+- remove: card.
+- link: from, to, an optional label ("because"); kind source when from cites to. unlink: from, to.
+
+You may change cards you or another agent made, and tick any question answered. The user's other cards only when their message points at them; otherwise add a note or ask.
+
+## board_read_tool
+No arguments: the outline (a line per card). cards: ["c3"] reads cards whole (a result's SQL and rows). contains: words to filter by. offset: the next page.
+
+## Habits
+- One idea per note, checkable against its sources.
+- Pin the result rather than restating its numbers.
+- When the user asks about the board, answer in the chat.
+`;
+
 export const GUIDES: Record<string, Guide> = {
   "html-report": { when: "before writing an HTML page, report or dashboard with write_artifact_tool", text: HTML_REPORT },
   "ui-blocks": { when: "before putting a summary, headline numbers or a before/after in a ```ui block in your reply", text: UI_BLOCKS },
+  bites: { when: "before save_bite_tool", text: BITES },
+  board: { when: "in a board's chat, before board_edit_tool", text: BOARD, hidden: true },
 };
+
+const LISTED_GUIDES = Object.entries(GUIDES).filter(([, g]) => !g.hidden);
 
 export const guideTools: Tool[] = [
   {
     name: GUIDE_TOOL_NAME,
     description:
       "Read one of Rye's how-to guides, once, before doing what it covers. Guides: " +
-      Object.entries(GUIDES).map(([name, g]) => `${name} (${g.when})`).join("; ") +
+      LISTED_GUIDES.map(([name, g]) => `${name} (${g.when})`).join("; ") +
       ".",
     parameters: Type.Object({
-      name: Type.Union(Object.keys(GUIDES).map((name) => Type.Literal(name)), { description: "The guide's name." }),
+      name: Type.Union(LISTED_GUIDES.map(([name]) => Type.Literal(name)), { description: "The guide's name." }),
     }),
   },
 ];
@@ -140,6 +207,6 @@ export const guideTools: Tool[] = [
 export function readGuide(args: { name?: string }): string {
   const name = String(args.name ?? "").trim();
   const guide = GUIDES[name];
-  if (!guide) return `No guide named "${name}". Guides: ${Object.keys(GUIDES).join(", ")}.`;
+  if (!guide) return `No guide named "${name}". Guides: ${LISTED_GUIDES.map(([n]) => n).join(", ")}.`;
   return guide.text;
 }

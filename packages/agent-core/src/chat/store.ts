@@ -87,6 +87,12 @@ export interface ChatHistoryRecord {
   /** Server-owned: the chat a code session was started from (`chats.parent_chat_id`). */
   parentChatId?: string;
   /**
+   * Server-owned (`chats.board_id`, docs/design/board.md §8): the board this chat is docked in. Set only by
+   * `createBoardChat` / `setBoardId` (boards/service.ts); a client save never writes the column, so it can't change it.
+   * The chat is otherwise a plain chat on the plain path.
+   */
+  boardId?: string;
+  /**
    * Server-owned (`chats.revision`): bumped by every write that changes the chat's messages or its pending
    * question. A save carrying messages names the revision it started from (`baseRevision`) and is refused when
    * the chat has moved on since (docs/design/cli.md §3.2). Chats from before read as 0.
@@ -197,6 +203,7 @@ interface ChatRow {
   // Added by `addKindColumns`; absent only in a database that predates them.
   kind?: string | null;
   parent_chat_id?: string | null;
+  board_id?: string | null;
   // Added by `addKindColumns` too (the revision of docs/design/cli.md §3.2).
   revision?: number;
   server_revision?: number;
@@ -225,6 +232,7 @@ function rowToSummary(row: ChatRow): ChatSummary {
     agentId: row.agent_id ?? undefined,
     ...(row.kind && row.kind !== "chat" ? { kind: row.kind as ChatKind } : {}),
     ...(row.parent_chat_id ? { parentChatId: row.parent_chat_id } : {}),
+    ...(row.board_id ? { boardId: row.board_id } : {}),
     revision: row.revision ?? 0,
     messageCount: row.message_count,
   };
@@ -401,6 +409,8 @@ export class ChatStore {
     // seen it.
     if (!have.has("revision")) this.db.exec("ALTER TABLE chats ADD COLUMN revision INTEGER NOT NULL DEFAULT 0");
     if (!have.has("server_revision")) this.db.exec("ALTER TABLE chats ADD COLUMN server_revision INTEGER NOT NULL DEFAULT 0");
+    // The board a chat is docked in (docs/design/board.md §8). Server-owned: `write` never touches it.
+    if (!have.has("board_id")) this.db.exec("ALTER TABLE chats ADD COLUMN board_id TEXT");
   }
 
   close(): void {
@@ -791,7 +801,33 @@ export class ChatStore {
     const behind = detailsOnly && stored && kind.kind === undefined && !this.saveIsCurrent(parsed.id, base)
       ? { pendingPrompt: stored.pendingPrompt, updatedAt: Math.max(parsed.updatedAt, stored.updatedAt) }
       : {};
-    return { ...parsed, ...(stored ? { messages: stored.messages } : {}), ...behind, ...serverOwned(kind.kind, parsed, stored), ...this.folderFields(parsed.id), ...kind };
+    return { ...parsed, ...(stored ? { messages: stored.messages } : {}), ...behind, ...serverOwned(kind.kind, parsed, stored), ...this.folderFields(parsed.id), ...kind, ...this.boardField(parsed.id) };
+  }
+
+  /** The stored board id (server-owned; never written by a client save). */
+  private boardField(id: string): Pick<ChatHistoryRecord, "boardId"> {
+    const row = this.db.query("SELECT board_id FROM chats WHERE id = ?").get(id) as { board_id: string | null } | null;
+    return row?.board_id ? { boardId: row.board_id } : {};
+  }
+
+  /**
+   * A board's docked chat (docs/design/board.md §8): an ordinary chat, made by the server when a board is created, with
+   * its `board_id` set. Not a server-written turn (the tab writes its messages as for any chat), so `server_revision`
+   * stays 0. Null when the id is taken or was deleted.
+   */
+  createBoardChat(record: ChatHistoryRecord, boardId: string): ChatHistoryRecord | null {
+    const parsed = normalizeChat(record);
+    if (!parsed || this.isDeleted(parsed.id) || this.revisionOf(parsed.id)) return null;
+    this.db.transaction(() => {
+      this.write(parsed);
+      this.db.query("UPDATE chats SET board_id = ? WHERE id = ?").run(boardId, parsed.id);
+    })();
+    return { ...parsed, boardId };
+  }
+
+  /** Docks a chat in a board, or (null) takes it out: the board was deleted or restored. False for no such chat. */
+  setBoardId(id: string, boardId: string | null): boolean {
+    return this.db.query("UPDATE chats SET board_id = ? WHERE id = ?").run(boardId, id).changes > 0;
   }
 
   private folderFields(id: string): FolderFields {
@@ -984,8 +1020,17 @@ export class ChatStore {
       existed = this.db.query("DELETE FROM chats WHERE id = ?").run(id).changes > 0;
     })();
     this.vectors = null;
+    // A board's chat: the board forgets it (and keeps every card). Set by the server.
+    try {
+      this.onRemoved?.(id);
+    } catch (err) {
+      console.error(`[${new Date().toISOString()}] [chat] removing chat ${id}: a listener failed:`, err);
+    }
     return existed;
   }
+
+  /** Called with every removed chat's id, after it is gone (the board store drops it from its board). */
+  onRemoved: ((id: string) => void) | null = null;
 
   // ── Search ─────────────────────────────────────────────────────────────────
 

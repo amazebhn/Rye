@@ -9,6 +9,8 @@
  *   /sops, /memory, /agents   the other sidebar pages
  *   /tasks                    Tasks
  *   /tasks/<id>               the Tasks page with one task open in its side sheet
+ *   /boards/<id>              one board, with its docked chat (boards are rows of the sidebar's chat list)
+ *   /boards                   moved: there is no list page; goes Home (MOVED_PATHS)
  *   /notes                    Notes (the vault's tree; the last note open, on a wide screen)
  *   /notes/<path>             one note: its path in the vault without ".md" (/notes/Ideas/Returns)
  *   /analytics                moved: replaced by /settings/usage (MOVED_PATHS)
@@ -24,7 +26,7 @@
 
 // In the order of Settings' side list (ALL_PAGES in SettingsPanel.tsx). "code" (Settings → Code) is listed only while
 // the server has code sessions (utils/codeApi.ts).
-export const SETTINGS_PAGES = ["general", "models", "search", "agents", "skills", "tools", "mcp", "privacy", "bites", "code", "usage", "integrations", "profile", "advanced"] as const;
+export const SETTINGS_PAGES = ["general", "models", "search", "agents", "skills", "tools", "mcp", "privacy", "bites", "code", "usage", "integrations", "profile", "advanced", "setup"] as const;
 export type SettingsPageKey = (typeof SETTINGS_PAGES)[number];
 
 export function settingsPath(page: SettingsPageKey = "general", item?: string): string {
@@ -32,11 +34,24 @@ export function settingsPath(page: SettingsPageKey = "general", item?: string): 
   return `/settings/${page}${item ? `/${encodeURIComponent(item)}` : ""}`;
 }
 
+/**
+ * The first run and "Run setup again" (components/setup/FirstRun.tsx, docs/design/onboarding.md §5). A page of its
+ * own, without the sidebar: main.tsx shows it instead of the app while the address is this. Not an API prefix.
+ */
+export const WELCOME_PATH = "/welcome";
+export const isWelcomePath = (pathname: string) => pathname === WELCOME_PATH || pathname === `${WELCOME_PATH}/`;
+
 export const sopPath = (id: number) => `/sops/${id}`;
 export const toolPath = (name: string) => settingsPath("tools", name);
 
 /** The sidebar pages besides Settings, each at an address of its own. */
 export const PANEL_PATHS = { sops: "/sops", memory: "/memory", agents: "/agents", tasks: "/tasks" } as const;
+/** One board, full panel with its docked chat (docs/design/board.md). There is no list page: boards are sidebar rows. */
+export const boardPath = (id: string) => `/boards/${id}`;
+export function boardIdFromPath(pathname: string): string | null {
+  const m = /^\/boards\/(b[0-9a-f]{12})\/?$/.exec(pathname);
+  return m ? m[1] : null;
+}
 /** One task, open in the Tasks page's side sheet (the page reads the id from the address: `taskIdFromPath`). */
 export const taskPath = (id: number) => `${PANEL_PATHS.tasks}/${id}`;
 export function taskIdFromPath(pathname: string): number | null {
@@ -71,6 +86,7 @@ export type AppRoute =
   | { kind: "panel"; panel: PanelKey }
   /** `path`: the note open (its vault path, with ".md"), or null for the page itself. */
   | { kind: "notes"; path: string | null }
+  | { kind: "board"; id: string }
   | { kind: "other" };
 
 /** What an address points at. Chats (/c/<id>), Home (/) and a blank new chat (/new) are "other" (App.tsx handles them). */
@@ -91,6 +107,8 @@ export function parseAppPath(pathname: string): AppRoute {
   if (sop) return { kind: "sop", id: Number(sop[1]) };
   // A task's address is the Tasks page: the page itself opens the task the address names.
   if (taskIdFromPath(pathname) !== null) return { kind: "panel", panel: "tasks" };
+  const board = boardIdFromPath(pathname);
+  if (board) return { kind: "board", id: board };
   const notes = /^\/notes(?:\/(.*?))?\/?$/.exec(pathname);
   if (notes) return { kind: "notes", path: notes[1] ? notePathFromAddress(notes[1]) : null };
   const panel = PANEL_BY_PATH.get(pathname.length > 1 ? pathname.replace(/\/$/, "") : pathname);
@@ -101,6 +119,8 @@ export function parseAppPath(pathname: string): AppRoute {
 /** Addresses that moved, and where they live now (old links and bookmarks keep working). */
 const MOVED_PATHS: Record<string, string> = {
   "/analytics": settingsPath("usage"),
+  // The Boards list page was dropped (2026-12-13; the user: "'All boards' section doesn't need to be a thing").
+  "/boards": "/",
 };
 
 /** Rewrites the current address in place (no history entry) if it is one that moved. */

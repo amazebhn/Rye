@@ -15,6 +15,45 @@ html.companion-petting,
 html.companion-petting * {
   cursor: grab !important;
 }
+/* Carried (Companion.tsx, carry.ts): a closed hand while it is held, and nothing on the page is selected meanwhile. */
+html.companion-grabbing,
+html.companion-grabbing * {
+  cursor: grabbing !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+/* A finger held on it, about to pick it up: no long-press callout or text selection. */
+html.companion-arming,
+html.companion-arming * {
+  -webkit-touch-callout: none !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+/* While it is held the layer comes up over every panel, menu and dialog (layers: above the selection bar, 850), and a
+   clear cover over the whole window, under the animal's picture, takes the pointer, so nothing under the hand is
+   hovered, dragged over or selected (Companion.tsx `showBlocker`). Back to 140 the moment it is let go. */
+.companion-layer.is-carrying {
+  z-index: 880;
+}
+.companion-blocker {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+  cursor: grabbing;
+  touch-action: none;
+}
+.companion-blocker[hidden] {
+  display: none;
+}
+/* The trampoline a very high drop lands on: pixel art on the perch, seen a little from above, its bed dipping under
+   the animal. Its back is drawn under the animal and its near side over it (trampoline.ts). */
+.companion-tramp {
+  position: absolute;
+  top: 0;
+  left: 0;
+  line-height: 0;
+}
+.companion-tramp svg { display: block; }
 /* Drawn small and scaled up with hard edges: a little pixelated. Its size is set by the renderer, so that each drawn
    pixel covers a whole number of screen pixels. */
 .companion {

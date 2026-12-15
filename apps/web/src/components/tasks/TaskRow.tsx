@@ -5,6 +5,7 @@ import { whenLabel } from "../../utils/tasksApi";
 import { AssigneeAvatar } from "./Assignee";
 import { PriorityMark } from "./Priority";
 import { RunChip } from "./TaskRun";
+import { BOARD_REF_MIME, taskDragPayload } from "../board/boardDrop";
 
 /*
  * One task as a row: a checkbox, the title and small chips (its priority when it has one, when it is due, when it
@@ -160,7 +161,17 @@ interface TaskRowProps {
 export const TaskRow = React.memo(function TaskRow({ task, now, timeZone, onToggle, onOpen, active = false, fresh = false, impliedDay }: TaskRowProps) {
   const closed = isClosed(task);
   return (
-    <div className={`task-row${closed ? " is-done" : ""}${active ? " is-active" : ""}${fresh ? " is-fresh" : ""}`} data-task={task.id}>
+    <div
+      className={`task-row${closed ? " is-done" : ""}${active ? " is-active" : ""}${fresh ? " is-fresh" : ""}`}
+      data-task={task.id}
+      // Dragged onto a Rye board (a board's sidebar row opens it on the way), it becomes a link card to the task.
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.setData(BOARD_REF_MIME, taskDragPayload(task));
+        e.dataTransfer.setData("text/plain", formatTaskRef(task));
+        e.dataTransfer.effectAllowed = "copy";
+      }}
+    >
       <TaskCheck checked={closed} onChange={() => onToggle(task)} label={closed ? `Reopen “${task.title}”` : `Mark “${task.title}” done`} />
       <button type="button" className="task-row-main" onClick={() => onOpen(task)} aria-label={`Open ${formatTaskRef(task)} “${task.title}”`}>
         <span className="task-title"><TaskNumber task={task} />{task.title}</span>

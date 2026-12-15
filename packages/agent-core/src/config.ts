@@ -128,11 +128,15 @@ const OllamaSchema = z.object({
   embedding_model: z.string().default("nomic-embed-text"),
   // Tokens; drives when compaction starts. Should match Ollama's num_ctx / OLLAMA_CONTEXT_LENGTH.
   context_window: z.number().int().positive().default(32768),
-  // How long Ollama keeps a helper model (decision, reranker, embeddings, vision, titles and step labels) loaded after
+  // How long Ollama keeps a helper model (reranker, embeddings, vision, titles and step labels) loaded after
   // its last call, when it isn't also the chat model: Ollama's keep_alive, e.g. "90s", "3m", "1h", or seconds. The chat
   // model is never given one, so it keeps Ollama's own (OLLAMA_KEEP_ALIVE, 5 minutes by default). Anything else is
   // taken as the default (ollama/residency.ts).
   helper_keep_alive: z.string().regex(/^(\d+(\.\d+)?(ms|s|m|h))+$|^\d+$/).catch("3m"),
+  // The same for the decision model, which is asked on nearly every message: cold, it misses the decision timeout and
+  // the tool groups fall back to keywords. Sent by every helper call to it (the reranker on the same model too), since
+  // Ollama keeps a model for the keep_alive of its latest request. Memory pressure still unloads it.
+  decision_keep_alive: z.string().regex(/^(\d+(\.\d+)?(ms|s|m|h))+$|^\d+$/).catch("30m"),
   // Unload idle helper models when memory is tight or a chat model needs the room, and don't load the decision
   // model while it is (ollama/residency.ts). Off: only helper_keep_alive applies.
   manage_memory: z.boolean().default(true),
@@ -258,7 +262,8 @@ const SkillsSchema = z.object({
 });
 
 // Code sessions (docs/design/code-sessions.md §7; the shapes are `CodeConfig` in code/types.ts).
-// Nothing about code sessions is visible until at least one [[code.repos]] entry is listed.
+// Nothing about code sessions is visible until at least one repo allows them (`[[repos]] sessions = true`, or the older
+// `[[code.repos]]`; repos.ts `sessionRepos`).
 const CodePolicySchema = z.object({
   // Hosts sandboxed commands may reach without asking; empty denies the network.
   allowed_domains: z.array(z.string()).default([]),
@@ -281,6 +286,13 @@ const CodeRepoSchema = z.object({
   policy: CodePolicySchema.optional(),
   allow_write: z.array(z.string()).optional(),
 });
+// `[[repos]]`: one list of the user's code (repos.ts). Each repo is read by code search, read_code and the git tools
+// (`search`, on by default) and/or allowed for code sessions (`sessions`, off by default), with the session fields of
+// `[[code.repos]]`. The older `[[code_search.repos]]` and `[[code.repos]]` still work and are merged into the same list.
+const RepoSchema = CodeRepoSchema.extend({
+  search: z.boolean().default(true),
+  sessions: z.boolean().default(false),
+});
 const CodeSchema = z.object({
   enabled: z.boolean().default(true),
   engine: CodeEngineIdSchema.default("claude"),
@@ -297,6 +309,7 @@ const CodeSchema = z.object({
   // The GitHub Copilot CLI for the "acp:copilot" engine. Blank: `copilot` on PATH.
   copilot_path: z.string().default(""),
   policy: CodePolicySchema.default({}),
+  // The older form of `[[repos]] sessions = true`; read only through repos.ts.
   repos: z.array(CodeRepoSchema).default([]),
 });
 
@@ -422,6 +435,9 @@ const SettingsSchema = z.object({
   jira: JiraSchema.default({}),
   git: GitSchema.default({}),
   code_search: CodeSearchSchema.default({}),
+  // Your code: one list for search and code sessions. Read only through repos.ts (`configuredRepos`), which merges in
+  // the older `code_search.repos` and `code.repos`.
+  repos: z.array(RepoSchema).default([]),
   skills: SkillsSchema.default({}),
   // Code sessions; settingsForEnv leaves this alone (a code session ignores the chat's environment).
   code: CodeSchema.default({}),
@@ -462,6 +478,8 @@ export function autoTierProvider(s: Pick<Settings, "harness" | "llm_provider">):
 
 export type CodeSearchConfig = z.infer<typeof CodeSearchSchema>;
 export type RepoEntry = z.infer<typeof RepoEntrySchema>;
+/** One `[[repos]]` entry. */
+export type RepoSettings = z.infer<typeof RepoSchema>;
 /** `[code]`; the same shape as `CodeConfig` (code/types.ts). */
 export type CodeSettings = z.infer<typeof SettingsSchema>["code"];
 export type EnvironmentOverride = z.infer<typeof SettingsSchema>["environments"][string];
@@ -578,6 +596,7 @@ function applyEnvOverrides(raw: Record<string, unknown>): Record<string, unknown
   maybe(num("RYE_TASKS_MAX_PARALLEL"), ["tasks", "max_parallel"]);
   maybe(num("RYE_OLLAMA_CONTEXT_WINDOW"), ["ollama", "context_window"]);
   maybe(str("RYE_OLLAMA_HELPER_KEEP_ALIVE"), ["ollama", "helper_keep_alive"]);
+  maybe(str("RYE_OLLAMA_DECISION_KEEP_ALIVE"), ["ollama", "decision_keep_alive"]);
   maybe(bool("RYE_OLLAMA_MANAGE_MEMORY"), ["ollama", "manage_memory"]);
 
   // Copilot
@@ -683,6 +702,11 @@ export const ModelOverridesSchema = z
       })
       .strict()
       .optional(),
+    // Set by setup's "Use it" buttons and model downloads (setup/routes.ts): the providers to list, the harness, and
+    // the Ollama chat model. Each replaces config.toml's value while set.
+    llm_provider: z.array(z.enum(["ollama", "copilot"])).min(1).max(2).optional(),
+    harness: z.enum(HARNESSES).optional(),
+    ollama_model: ModelIdSchema.optional(),
   })
   .strict();
 export type ModelOverrides = z.infer<typeof ModelOverridesSchema>;
@@ -718,10 +742,29 @@ function applyModelOverrides(s: Settings): void {
   if (overrides.rerank?.provider != null) s.rerank.provider = overrides.rerank.provider;
   if (overrides.rerank?.model != null) s.rerank.model = overrides.rerank.model;
   if (overrides.rerank?.url != null) s.rerank.url = overrides.rerank.url;
+  if (overrides.llm_provider?.length) s.llm_provider = [...new Set(overrides.llm_provider)];
+  if (overrides.harness) s.harness = overrides.harness;
+  if (overrides.ollama_model) s.ollama.model = overrides.ollama_model;
 }
 
 function loadSettings(): Settings {
-  const raw = applyEnvOverrides(interpolateEnvVars(loadToml()) as Record<string, unknown>);
+  const s = settingsFromConfig(applyEnvOverrides(interpolateEnvVars(loadToml()) as Record<string, unknown>));
+  applyModelOverrides(s);
+  // Apply the in-memory model override so UI selections persist across reloads.
+  if (runtimeModelOverride) {
+    const auto = autoTierProvider(s);
+    if (auto === "claude") s.claude.model = runtimeModelOverride;
+    else if (auto === "copilot") s.copilot.model = runtimeModelOverride;
+    else s.ollama.model = runtimeModelOverride;
+  }
+  return s;
+}
+
+/**
+ * config.toml's contents (parsed) as settings: defaults filled in and `~` expanded, without the environment
+ * variables, model settings or runtime model applied. Also what tests read a config through.
+ */
+export function settingsFromConfig(raw: Record<string, unknown>): Settings {
   const s = SettingsSchema.parse(raw);
   // Expand ~ in paths post-parse (Zod transforms on optional fields are unreliable)
   if (s.code_search.repos_root) {
@@ -734,17 +777,9 @@ function loadSettings(): Settings {
   if (s.code.worktree_root) s.code.worktree_root = expandHome(s.code.worktree_root);
   if (s.code.copilot_path) s.code.copilot_path = expandHome(s.code.copilot_path);
   if (s.notes.dir) s.notes.dir = expandHome(s.notes.dir);
-  for (const repo of s.code.repos) {
+  for (const repo of [...s.code.repos, ...s.repos]) {
     repo.path = expandHome(repo.path);
     if (repo.allow_write) repo.allow_write = repo.allow_write.map(expandHome);
-  }
-  applyModelOverrides(s);
-  // Apply the in-memory model override so UI selections persist across reloads.
-  if (runtimeModelOverride) {
-    const auto = autoTierProvider(s);
-    if (auto === "claude") s.claude.model = runtimeModelOverride;
-    else if (auto === "copilot") s.copilot.model = runtimeModelOverride;
-    else s.ollama.model = runtimeModelOverride;
   }
   return s;
 }

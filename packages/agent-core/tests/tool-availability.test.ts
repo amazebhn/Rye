@@ -99,8 +99,8 @@ describe("tool availability per environment", () => {
   });
 
   test("code sessions: off without allowed repos or when disabled, ready with repos that exist, the same in every environment", () => {
-    const withCode = (code: Partial<Settings["code"]>): AvailabilityInput => ({ ...input("prod"), settings: { ...settings, code: { ...settings.code, enabled: true, repos: [], ...code } } });
-    expect(groupAvailability("code", withCode({}))).toMatchObject({ state: "off", reason: expect.stringContaining("[[code.repos]]") });
+    const withCode = (code: Partial<Settings["code"]>, repos: Settings["repos"] = []): AvailabilityInput => ({ ...input("prod"), settings: { ...settings, repos, code: { ...settings.code, enabled: true, repos: [], ...code } } });
+    expect(groupAvailability("code", withCode({}))).toMatchObject({ state: "off", reason: expect.stringContaining("[[repos]] with sessions = true") });
     const here = { name: "rye", path: process.cwd().replace(/\/packages\/agent-core$/, ""), isolation: "clone" as const, setup: [], checks: [], base: "main" };
     const gone = { name: "gone", path: "/nonexistent/repo", isolation: "clone" as const, setup: [], checks: [] };
     expect(groupAvailability("code", withCode({ repos: [here], enabled: false })).state).toBe("off");
@@ -109,6 +109,21 @@ describe("tool availability per environment", () => {
     expect(partial.state).toBe("partial");
     expect(partial.items?.map((i) => [i.name, i.state])).toEqual([["rye", "ready"], ["gone", "off"]]);
     expect(groupAvailability("code", withCode({ repos: [here] }))).toMatchObject({ state: "ready", reason: "1 repository: rye." });
+    // The same from the one list: [[repos]] with sessions on counts, one for search only doesn't.
+    const listed = { ...here, search: true, sessions: true };
+    expect(groupAvailability("code", withCode({}, [listed]))).toMatchObject({ state: "ready", reason: "1 repository: rye." });
+    expect(groupAvailability("code", withCode({}, [{ ...listed, sessions: false }])).state).toBe("off");
+  });
+
+  test("code search and git list each repo with its folder when the folders are known", () => {
+    const repos = [{ name: "api", path: "/code/api" }, { name: "web", path: "/code/web" }];
+    expect(groupAvailability("code_search", input("prod", { repos })).items).toEqual([
+      { name: "api", state: "ready", detail: "/code/api" },
+      { name: "web", state: "ready", detail: "/code/web" },
+    ]);
+    expect(groupAvailability("code_search", input("prod")).reason).toContain("[[repos]]");
+    // Names only (an older caller): no rows.
+    expect(groupAvailability("code_search", input("prod", { repos: [{ name: "api" }] })).items).toBeUndefined();
   });
 
   test("MCP servers: connected, off, failing, waiting for sign-in, and listed even without tools", () => {

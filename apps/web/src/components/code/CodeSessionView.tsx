@@ -72,7 +72,7 @@ function writeTab(chatId: string, tab: CodeTab) {
 }
 
 let reposCache: Promise<CodeReposResponse> | null = null;
-/** Whether the repo has checks configured (`checks` in `[[code.repos]]`); read once per page. */
+/** Whether the repo has checks configured (`checks` in its `[[repos]]` entry); read once per page. */
 function useRepoHasChecks(repo: string | undefined): boolean {
   const [has, setHas] = useState(false);
   useEffect(() => {

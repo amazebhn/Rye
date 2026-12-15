@@ -87,7 +87,7 @@ export function streamCodeEvents(c: Context, open: (signal: AbortSignal) => Asyn
 export interface CodeRoutesOptions {
   /** The runner (built lazily, on the first request that needs it). */
   runner: () => CodeRunner;
-  /** Whether code sessions are on: `[code] enabled` and at least one `[[code.repos]]`. */
+  /** Whether code sessions are on: `[code] enabled` and at least one repo allowing sessions (repos.ts). */
   enabled: () => boolean;
 }
 
@@ -96,7 +96,7 @@ export function codeRoutes(o: CodeRoutesOptions): Hono {
 
   // Off: as if the routes didn't exist.
   r.use("*", async (c, next) => {
-    if (!o.enabled()) return c.json({ error: "Code sessions are not set up ([code] with [[code.repos]] in config.toml).", code: "not_found" }, 404);
+    if (!o.enabled()) return c.json({ error: "Code sessions are not set up (a [[repos]] entry with sessions = true in config.toml).", code: "not_found" }, 404);
     await next();
   });
 
@@ -127,7 +127,13 @@ export function codeRoutes(o: CodeRoutesOptions): Hono {
 
   r.get("/sessions", read(async (c, runner) => {
     const status = c.req.query("status") as "active" | "archived" | "all" | undefined;
-    return { sessions: await runner.list({ ...(status ? { status } : {}), ...(c.req.query("chat") ? { chat: c.req.query("chat") } : {}) }) };
+    return {
+      sessions: await runner.list({
+        ...(status ? { status } : {}),
+        ...(c.req.query("chat") ? { chat: c.req.query("chat") } : {}),
+        ...(c.req.query("disk") === "1" ? { disk: true } : {}),
+      }),
+    };
   }));
   r.post("/sessions", write(async (_c, runner, body) => {
     const parentChatId = typeof body.parentChatId === "string" && body.parentChatId ? body.parentChatId : undefined;

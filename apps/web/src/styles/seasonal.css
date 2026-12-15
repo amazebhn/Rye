@@ -1,5 +1,5 @@
 /* Seasonal decorations (components/seasonal/): pixel art hanging under the chat header's rule. One absolutely placed
-   layer that takes no pointer and isn't laid out, so nothing in the header or under it moves; drawn pixels at the
+   layer that takes no pointer (but for the Christmas bulbs' click targets, .seasonal-bulb-hit) and isn't laid out, so nothing in the header or under it moves; drawn pixels at the
    companion's scale (--seasonal-px, a whole number of device pixels), crisp. Colours are the --seasonal-* tokens.
 
    Nothing moves position: lights brighten and dim, tinsel glints, bats now and then stretch (a swap of sprites). Only
@@ -31,7 +31,10 @@
 
 /* The left end's baubles and bat follow the visible edge: out while it moves (the sidebar sliding), back in where it
    settles. Opacity only; they never slide. */
-.seasonal .is-floating { transition: opacity 0.32s ease; }
+.seasonal .is-floating { transition: opacity 0.32s ease; animation: seasonal-fade-in 0.32s ease; }
+/* A left-end bauble put somewhere new (the edge settled elsewhere, or other bulbs were hung and it took the nearest
+   gap between them) comes in faded, never sliding. */
+@keyframes seasonal-fade-in { from { opacity: 0; } }
 .seasonal .is-floating.is-away { opacity: 0; transition-duration: 0.1s; }
 
 /* The light snow (SeasonalSnow.tsx): one canvas over the window, drawn only inside the chat's area. */
@@ -130,6 +133,19 @@
   animation: seasonal-twinkle var(--twinkle) ease-in-out var(--twinkle-delay) infinite alternate;
 }
 @keyframes seasonal-twinkle { from { opacity: 1; } to { opacity: 0.5; } }
+
+/* A bulb's click target (ChristmasLights, wire.ts `bulbHitBox`): the one thing in the layer that takes the pointer.
+   A click hangs the next bulb style. A small box round the bulb, never above the header's rule, so the holly over
+   the header's buttons and the gaps between bulbs stay click-through. Invisible; nothing is laid out. */
+.seasonal-bulb-hit {
+  position: absolute;
+  pointer-events: auto;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
 
 /* Baubles near the ends, each on a thread from the garland. */
 .seasonal-bauble { position: absolute; }

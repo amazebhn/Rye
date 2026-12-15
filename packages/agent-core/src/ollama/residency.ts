@@ -9,7 +9,8 @@
  * Two parts:
  *
  * - **Keep-alive (always).** Every helper call sends `[ollama] helper_keep_alive` (3 minutes by default) unless its
- *   model is also a chat model, which is never given one (Ollama's own default stands). Helper calls Rye makes to
+ *   model is also a chat model, which is never given one (Ollama's own default stands), or the decision model, which
+ *   gets `[ollama] decision_keep_alive` (30 minutes) from every helper that calls it. Helper calls Rye makes to
  *   Ollama's native API carry it in the body (`keepAliveFor`); titles, labels and the other `models.*` calls go through
  *   Ollama's OpenAI endpoint, which has no keep_alive, so `withOllamaResidency` sets it with an empty
  *   `/api/generate` once the call ends (`OllamaResidency.touch`, server only).
@@ -29,12 +30,19 @@ import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { freemem, platform, totalmem } from "node:os";
 import { getRuntimeModel, getSettings, type Settings } from "../config.js";
+import { isClefModel } from "../decision/clef.js";
 
 export type HelperRole = "decision" | "rerank" | "embedding" | "vision" | "labels" | "task";
 export type CallRole = "chat" | HelperRole;
 export type PressureLevel = "normal" | "tight" | "critical";
 
 export const DEFAULT_HELPER_KEEP_ALIVE = "3m";
+/**
+ * The decision model's keep-alive (`[ollama] decision_keep_alive`). Longer than the other helpers' (the user,
+ * 2026-12-12): at 3 minutes Clef was cold after any pause and messages fell back to keywords (about a quarter more
+ * tokens), and memory pressure already unloads it when memory is really tight.
+ */
+export const DEFAULT_DECISION_KEEP_ALIVE = "30m";
 /** A model the agent loop ran counts as a chat model for this long after. */
 export const CHAT_REMEMBER_MS = 30 * 60_000;
 /** A call still marked in flight after this long is taken to have been lost (a stream that never ended). */
@@ -69,6 +77,11 @@ const calls = new Map<string, Map<number, { role: CallRole; at: number }>>();
 let callSeq = 0;
 const chatSeen = new Map<string, number>();
 const helpersSeen = new Map<string, HelperRole>();
+/**
+ * The decision model a blank `[decision] model` last resolved to (decision/ollama.ts, `resolveOllamaDecisionModel`),
+ * or the last model asked as the decision model. Read only while the setting is blank: a named model is compared as named.
+ */
+let decisionResolved = "";
 
 /** The agent loop is about to run on this model: it is a chat model for the next 30 minutes. */
 export function noteChatModel(id: string, at = Date.now()): void {
@@ -79,7 +92,9 @@ export function noteChatModel(id: string, at = Date.now()): void {
 /** `id` is a helper Rye uses (e.g. the decision model resolved from a blank setting), so an idle copy may be unloaded. */
 export function noteHelperModel(id: string, role: HelperRole): void {
   const key = modelKey(id);
-  if (key) helpersSeen.set(key, role);
+  if (!key) return;
+  helpersSeen.set(key, role);
+  if (role === "decision") decisionResolved = key;
 }
 
 /** A request to Ollama for `id` is starting; call the result when it has ended. */
@@ -88,6 +103,7 @@ export function beginOllamaCall(id: string, role: CallRole, at = Date.now()): ()
   if (!key) return () => {};
   if (role === "chat") chatSeen.set(key, at);
   else helpersSeen.set(key, role);
+  if (role === "decision") decisionResolved = key;
   const seq = ++callSeq;
   let open = calls.get(key);
   if (!open) calls.set(key, (open = new Map()));
@@ -120,6 +136,7 @@ export function resetOllamaTrackingForTests(): void {
   calls.clear();
   chatSeen.clear();
   helpersSeen.clear();
+  decisionResolved = "";
 }
 
 /** Explicit model of a tier ("" when the tier is on Auto, which on Ollama is `ollama.model`). */
@@ -163,17 +180,60 @@ export function helperModelKeys(settings: Settings, now = Date.now()): Set<strin
   return keys;
 }
 
-/** `[ollama] helper_keep_alive` as Ollama takes it: a duration string, or a number of seconds. */
-export function helperKeepAlive(settings: Settings): string | number {
-  const raw = String(settings.ollama?.helper_keep_alive ?? "").trim();
+/** A keep-alive setting as Ollama takes it: a duration string, or a number of seconds; anything else is `fallback`. */
+function parseKeepAlive(value: unknown, fallback: string): string | number {
+  const raw = String(value ?? "").trim();
   if (/^\d+$/.test(raw)) return Number(raw);
-  return /^(\d+(\.\d+)?(ms|s|m|h))+$/.test(raw) ? raw : DEFAULT_HELPER_KEEP_ALIVE;
+  return /^(\d+(\.\d+)?(ms|s|m|h))+$/.test(raw) ? raw : fallback;
 }
 
-/** The keep_alive field for a helper request to `id`: the helper keep-alive, or nothing when `id` is a chat model. */
-export function keepAliveFor(settings: Settings, id: string): { keep_alive?: string | number } {
-  return isChatModel(settings, id) ? {} : { keep_alive: helperKeepAlive(settings) };
+/** `[ollama] helper_keep_alive` as Ollama takes it: a duration string, or a number of seconds. */
+export function helperKeepAlive(settings: Settings): string | number {
+  return parseKeepAlive(settings.ollama?.helper_keep_alive, DEFAULT_HELPER_KEEP_ALIVE);
 }
+
+/** `[ollama] decision_keep_alive` as Ollama takes it (30 minutes by default). */
+export function decisionKeepAlive(settings: Settings): string | number {
+  return parseKeepAlive(settings.ollama?.decision_keep_alive, DEFAULT_DECISION_KEEP_ALIVE);
+}
+
+/**
+ * The decision model, as far as it is known without asking Ollama: the `ollama` provider's named model, else what a
+ * blank setting last resolved to (`noteHelperModel(id, "decision")`, which the resolver, the skip check and every
+ * decision call do); the `chat` provider's named model, else the low tier's explicit model (on Auto the low tier is
+ * the chat model, never given a keep-alive). "" when there is none or it isn't known yet.
+ */
+export function decisionModelKey(settings: Settings): string {
+  const decision = settings.decision;
+  if (!decision) return "";
+  const named = (decision.model ?? "").trim();
+  if (decision.provider === "ollama") return named ? modelKey(named) : decisionResolved;
+  if (decision.provider === "chat") {
+    // A Clef id left over from switching providers means the low tier (decision/chat.ts).
+    const model = named && !isClefModel(named) ? named : (settings.models?.low ?? "").trim();
+    return model ? modelKey(model) : "";
+  }
+  return "";
+}
+
+export const isDecisionModel = (settings: Settings, id: string) => {
+  const key = decisionModelKey(settings);
+  return key !== "" && key === modelKey(id);
+};
+
+/**
+ * The keep_alive field for a helper request to `id`: nothing when `id` is a chat model; the decision keep-alive when it
+ * is the decision model, whichever helper is asking (Ollama resets a model's timer to the keep_alive of its latest
+ * request, so the reranker on Clef sending 3 minutes would cut the decision model's 30 back to 3); else the helper one.
+ */
+export function keepAliveFor(settings: Settings, id: string): { keep_alive?: string | number } {
+  if (isChatModel(settings, id)) return {};
+  return { keep_alive: isDecisionModel(settings, id) ? decisionKeepAlive(settings) : helperKeepAlive(settings) };
+}
+
+/** The Settings line's decision keep-alive: only when the decision model runs in Ollama. */
+const decisionKeepAliveShown = (settings: Settings): string | null =>
+  settings.decision?.provider === "ollama" ? describeKeepAlive(decisionKeepAlive(settings)) : null;
 
 /** "3m" → "3 min", for the Settings line. */
 export function describeKeepAlive(value: string | number): string {
@@ -394,6 +454,8 @@ export interface UnloadRecord {
 /** What Settings → Models shows (`GET /models/settings`'s `ollama_memory`). */
 export interface ResidencyStatus {
   helper_keep_alive: string;
+  /** "30 min": how long the decision model stays loaded; null when the decision model isn't Ollama's. */
+  decision_keep_alive: string | null;
   manage_memory: boolean;
   /** Whether this process manages it (only the server does). */
   active: boolean;
@@ -594,8 +656,9 @@ export class OllamaResidency {
 
   /**
    * After a helper's call through Ollama's OpenAI endpoint (titles, step labels, the journal, compaction on another
-   * tier…), which takes no keep_alive: an empty `/api/generate` sets it. Skipped while another call to it is in flight
-   * (that one's end does it) and for a chat model.
+   * tier…), which takes no keep_alive: an empty `/api/generate` sets it (`keepAliveFor`: the decision keep-alive when
+   * it is the decision model, e.g. the `chat` decision provider on an Ollama model). Skipped while another call to it
+   * is in flight (that one's end does it) and for a chat model.
    */
   async touch(id: string): Promise<void> {
     const settings = this.settings();
@@ -604,7 +667,7 @@ export class OllamaResidency {
       const res = await this.fetchFn(`${this.baseUrl(settings)}/api/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: id, keep_alive: helperKeepAlive(settings) }),
+        body: JSON.stringify({ model: id, ...keepAliveFor(settings, id) }),
         signal: AbortSignal.timeout(5000),
       });
       await res.body?.cancel().catch(() => {});
@@ -619,6 +682,7 @@ export class OllamaResidency {
     const snap = manage ? await this.snapshot() : null;
     return {
       helper_keep_alive: describeKeepAlive(helperKeepAlive(settings)),
+      decision_keep_alive: decisionKeepAliveShown(settings),
       manage_memory: manage,
       active: true,
       pressure: snap?.level ?? "unknown",
@@ -661,6 +725,7 @@ export async function residencyStatus(settings: Settings = getSettings()): Promi
   if (active) return active.status();
   return {
     helper_keep_alive: describeKeepAlive(helperKeepAlive(settings)),
+    decision_keep_alive: decisionKeepAliveShown(settings),
     manage_memory: settings.ollama?.manage_memory !== false,
     active: false,
     pressure: "unknown",

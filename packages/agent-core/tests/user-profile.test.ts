@@ -76,7 +76,8 @@ describe("profile routes", () => {
   test("PUT rejects bad bodies without changing the file", withTempFile(async (file) => {
     const app = profileRoutes(file);
     writeUserProfile({ name: "Sam" }, file);
-    for (const body of [{ name: 5 }, { name: "x".repeat(61) }, { name: "Sam", role: "admin" }, null]) {
+    // `role` is a field since setup's About you; an unknown key or a background outside the list is still refused.
+    for (const body of [{ name: 5 }, { name: "x".repeat(61) }, { name: "Sam", admin: true }, { background: "expert" }, { role: "x".repeat(41) }, null]) {
       const res = await app.request(put(body));
       expect(res.status).toBe(400);
       expect(typeof ((await res.json()) as { error: unknown }).error).toBe("string");

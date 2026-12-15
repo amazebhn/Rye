@@ -1,7 +1,10 @@
 /**
  * The sidebar's pages (Settings → General → Sidebar), per browser: which are pinned in the sidebar and which sit
  * under "More". The order is fixed (the user's: Home, Notes, Tasks, Agents, Memory, SOPs); Settings isn't one of
- * them, it is in the profile menu at the sidebar's foot. Every page is pinned until the user unpins it.
+ * them, it is in the profile menu at the sidebar's foot. Every page is pinned until the user unpins it. Boards are not a
+ * page: each board is a row of the chat list (the user: "I want boards to be sidebar items like chat and notes not a
+ * section", then "'All boards' section doesn't need to be a thing", 2026-12-13). A stored "boards" from the day it was a
+ * page is ignored (`isPage`).
  */
 
 import { useEffect, useState } from "react";
@@ -21,13 +24,26 @@ const KEY = "rye-sidebar-unpinned";
 const CHANGED = "rye-sidebar-pages-changed";
 const isPage = (v: unknown): v is SidebarPage => SIDEBAR_PAGES.some((p) => p.key === v);
 
+/** Under "More" while nothing is stored. */
+export const DEFAULT_UNPINNED: readonly SidebarPage[] = [];
+
+/** The pages under "More", from what is stored (`null`: nothing, the default). Plain, for the tests. */
+export function unpinnedFrom(stored: string | null): ReadonlySet<SidebarPage> {
+  if (stored === null) return new Set(DEFAULT_UNPINNED);
+  try {
+    const parsed = JSON.parse(stored) as unknown;
+    return new Set(Array.isArray(parsed) ? parsed.filter(isPage) : DEFAULT_UNPINNED);
+  } catch {
+    return new Set(DEFAULT_UNPINNED);
+  }
+}
+
 /** The pages moved under "More". */
 export function readUnpinned(): ReadonlySet<SidebarPage> {
   try {
-    const parsed = JSON.parse(localStorage.getItem(KEY) ?? "[]") as unknown;
-    return new Set(Array.isArray(parsed) ? parsed.filter(isPage) : []);
+    return unpinnedFrom(localStorage.getItem(KEY));
   } catch {
-    return new Set();
+    return new Set(DEFAULT_UNPINNED);
   }
 }
 
@@ -36,8 +52,10 @@ export function setPagePinned(page: SidebarPage, pinned: boolean): void {
   if (pinned) unpinned.delete(page);
   else unpinned.add(page);
   try {
-    if (unpinned.size === 0) localStorage.removeItem(KEY);
-    else localStorage.setItem(KEY, JSON.stringify(SIDEBAR_PAGES.map((p) => p.key).filter((k) => unpinned.has(k))));
+    // Stored even when empty: an empty list ("everything pinned") is a choice, unlike nothing stored (the default).
+    const keys = SIDEBAR_PAGES.map((p) => p.key).filter((k) => unpinned.has(k));
+    if (keys.length === DEFAULT_UNPINNED.length && DEFAULT_UNPINNED.every((k) => unpinned.has(k))) localStorage.removeItem(KEY);
+    else localStorage.setItem(KEY, JSON.stringify(keys));
   } catch {
     // Private mode: the change lasts for this page only.
   }

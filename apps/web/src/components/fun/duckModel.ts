@@ -7,15 +7,21 @@
  */
 
 import {
+  caretEye,
   chain,
   disc,
+  NO_POSE_BOUNCE,
+  floorOf,
   footStep,
   hanging,
+  hangingFoot,
   hex,
   legMatrices,
   loft,
   mix,
+  mixVec,
   place,
+  rootOf,
   rotateX,
   rotateY,
   rotateZ,
@@ -159,6 +165,10 @@ const EYE_AT: Vec3 = [0.035, 0.04, 0.106];
 const EYE_TURN = 0.25;
 const EYE_L = place(disc(0.047, 0.047, 0.014, EYE, 8), chain(translate(EYE_AT[0], EYE_AT[1], EYE_AT[2]), rotateY(-Math.PI / 2 + EYE_TURN)));
 const EYE_R = place(disc(0.047, 0.047, 0.014, EYE, 8), chain(translate(EYE_AT[0], EYE_AT[1], -EYE_AT[2]), rotateY(Math.PI / 2 - EYE_TURN)));
+// Happy, on the trampoline's biggest bounce: its eyes squeezed into "^".
+const CARET = caretEye(0.11, 0.03, 0.014, EYE);
+const HAPPY_L = place(CARET, chain(translate(EYE_AT[0], EYE_AT[1] + 0.01, EYE_AT[2]), rotateY(-Math.PI / 2 + EYE_TURN)));
+const HAPPY_R = place(CARET, chain(translate(EYE_AT[0], EYE_AT[1] + 0.01, -EYE_AT[2]), rotateY(Math.PI / 2 - EYE_TURN)));
 
 // A leg: a feathered thigh from the hip to the joint (which points backward, as a bird's does), an orange shank, and
 // a flat webbed foot kept level.
@@ -230,8 +240,14 @@ function build(pose: Pose, frame: Frame): void {
   /** How much of a hurry it is in, 0 at a walk to 1 at its quickest: it leans into it and holds its wings out. */
   const hurry = smooth(0.95, 1.2, pose.walk);
   const cycle = phase / (Math.PI * 2);
-  // A hop lifts all of it, feet too.
-  const root = chain(translate(0, pose.hop, 0), rotateY(pose.yaw));
+  const dangle = pose.dangle ?? 0;
+  // On a trampoline (carry.ts): hips down into a crouch with the feet where they are, the body squashing and
+  // stretching, wings out and feet tucked in the air, neck and tail following a beat behind.
+  const b = pose.bounce ?? NO_POSE_BOUNCE;
+  // A hop lifts all of it, feet too. Picked up or falling, it is placed by its hold instead (`rootOf`), and nothing is
+  // pressed flat on a ground it isn't on.
+  const root = rootOf(pose);
+  const floor = floorOf(pose);
   // Waddling (the user found the first one stiff): the body rolls well over onto the planted foot and shifts over it,
   // swings its front toward the stepping side (the tail the other way), rises over each planted foot with a little
   // bounce as it lands, and rocks nose-down into each step. Every part is big enough to move a drawn pixel. A shake
@@ -246,8 +262,9 @@ function build(pose: Pose, frame: Frame): void {
   // drawn pixel.
   const breath = Math.sin((pose.time * Math.PI * 2) / 2.6) * Math.max(0, 1 - walk) * (1 + 0.6 * pose.doze);
   // Eating, it tips forward over its feet, tail up, and reaches down with its neck. Flapping, it rises onto its toes.
+  // Petted, it sinks a drawn pixel further into its rest as it settles into it.
   const body = chain(
-    translate(0, bob - SETTLE * sit + 0.025 * pose.flap, shift),
+    translate(0, bob - SETTLE * sit + 0.025 * pose.flap - b.crouch - 0.02 * pose.pet, shift),
     translate(HIP_X, HIP_Y, 0),
     rotateZ(-0.4 * pose.eat + rock + 0.12 * pose.flap),
     translate(-HIP_X, -HIP_Y, 0),
@@ -255,15 +272,18 @@ function build(pose: Pose, frame: Frame): void {
     rotateX(roll),
     rotateY(twist),
     translate(0, BELLY - BODY_Y + 0.12, 0),
-    scale(1, (1 + 0.03 * breath) * (1 - 0.04 * sit), (1 + 0.012 * breath) * (1 + 0.05 * sit)),
+    scale(1 + 0.25 * b.squash, (1 + 0.03 * breath) * (1 - 0.04 * sit) * (1 - b.squash), (1 + 0.012 * breath) * (1 + 0.05 * sit) * (1 + 0.6 * b.squash)),
     translate(0, -BELLY, 0),
   );
   const torso = chain(root, body);
-  frame.emit(BODY, torso, 0);
+  frame.emit(BODY, torso, floor);
   // The tail swings with every step, a beat behind the body; it wags on a twitch, in a shake and all the while it is
   // petted, and cocks up flapping.
-  const wag = Math.sin(over - 0.7) * 0.5 * walk + Math.sin(pose.time * 30) * 0.5 * Math.max(pose.twitch, pose.pet * 0.7) + pose.shake * 3;
-  frame.emit(TAIL, chain(torso, translate(TAIL_AT[0], TAIL_AT[1], TAIL_AT[2]), rotateY(wag), rotateZ(0.12 * pose.pet + 0.25 * pose.flap)));
+  // Petted, the wag is slow and contented (a quick one only on a twitch), the tail lowering as it relaxes; on the
+  // trampoline it flops down as it lands and cocks up in the air.
+  const wag =
+    Math.sin(over - 0.7) * 0.5 * walk + Math.sin(pose.time * 30) * 0.5 * pose.twitch + Math.sin(pose.time * 5) * 0.3 * pose.pet * (1 - pose.twitch) + pose.shake * 3;
+  frame.emit(TAIL, chain(torso, translate(TAIL_AT[0], TAIL_AT[1], TAIL_AT[2]), rotateY(wag), rotateZ(-0.12 * pose.pet + 0.25 * pose.flap - 0.45 * b.flop)));
   // Wings: folded; lifted a little off the body when it is petted, twitches, shakes or hurries; raised up over its
   // back in a stretch (seen from the side, a wing only held out sideways is lost against the body); and beaten up
   // over its back and down again in a flap.
@@ -272,9 +292,10 @@ function build(pose: Pose, frame: Frame): void {
     0.3 * pose.pet +
     0.35 * pose.twitch * (0.5 + 0.5 * Math.sin(pose.time * 30)) +
     2 * Math.abs(pose.shake) +
-    0.22 * hurry * walk * (0.6 + 0.4 * Math.sin(over * 2));
-  /** How far the wings are raised about the shoulder, near the top of the body, radians. */
-  const raise = 2.3 * pose.stretch + 2.7 * beat;
+    0.22 * hurry * walk * (0.6 + 0.4 * Math.sin(over * 2)) +
+    0.35 * b.air;
+  /** How far the wings are raised about the shoulder, near the top of the body, radians: spread a bit in a bounce. */
+  const raise = 2.3 * pose.stretch + 2.7 * beat + 0.9 * b.air;
   for (const side of [1, -1]) {
     frame.emit(
       WING_MESH,
@@ -295,7 +316,9 @@ function build(pose: Pose, frame: Frame): void {
   // one "a bit much"), sinks into the shoulders when it settles, and stretches down to eat. Asleep, it draws back and
   // the head turns round to rest on the back, bill tucked in; preening, it turns round to its wing the same way, head
   // up. Stretching, it reaches up tall.
-  const lean = NECK_ANGLE - Math.cos(over * 2 - 0.9) * 0.07 * walk + 0.1 * sit + 0.12 * pose.pet - 1.2 * pose.eat + 0.3 * pose.doze + 0.22 * pose.preen + 0.28 * pose.stretch + 0.15 * pose.flap;
+  // On the trampoline the neck dips forward a beat after the body lands.
+  const lean =
+    NECK_ANGLE - Math.cos(over * 2 - 0.9) * 0.07 * walk + 0.1 * sit + 0.12 * pose.pet - 1.2 * pose.eat + 0.3 * pose.doze + 0.22 * pose.preen + 0.28 * pose.stretch + 0.15 * pose.flap - 0.3 * b.headDip;
   const shorten = (1 - 0.18 * sit - 0.22 * pose.doze - 0.1 * pose.preen) * (1 + 0.16 * pose.stretch);
   const reach = NECK_LENGTH * shorten;
   frame.emit(NECK, chain(torso, translate(NECK_BASE[0], NECK_BASE[1], NECK_BASE[2]), rotateZ(lean), scale(shorten, 1, 1)));
@@ -307,7 +330,7 @@ function build(pose: Pose, frame: Frame): void {
     translate(NECK_BASE[0] + Math.cos(lean) * reach + thrust, NECK_BASE[1] + Math.sin(lean) * reach + 0.015 + dip, 0),
     rotateY(pose.headYaw - twist - 2.5 * pose.doze - 2.3 * pose.preen),
     rotateX(-(roll - pose.shake) * 0.85 + pose.shake * 0.6 + pose.tilt),
-    rotateZ(pose.headPitch - rock * 0.8 - 0.15 * pose.doze - 0.35 * pose.preen + 0.5 * pose.yawn + 0.25 * pose.stretch),
+    rotateZ(pose.headPitch - rock * 0.8 - 0.15 * pose.doze - 0.35 * pose.preen + 0.5 * pose.yawn + 0.25 * pose.stretch - 0.2 * b.headDip),
   );
   frame.emit(HEAD, head);
   // The bill opens to quack, to yawn, a little in a stretch, and nibbles while it preens.
@@ -319,10 +342,15 @@ function build(pose: Pose, frame: Frame): void {
   pose.hatBase = null;
   if (pose.hat && pose.doze < 0.35) emitHat(frame, pose, head, [-0.01, 0.105, 0], 0.22, 0.72, 0.4);
   // A shut eye stays a line one drawn pixel thick. Yawning, it screws its eyes shut.
-  const lid = Math.max(0.34, pose.eyes * (1 - 0.8 * pose.yawn));
-  for (const [eye, side] of [[EYE_L, 1], [EYE_R, -1]] as const) {
+  // Happy on the trampoline it squints, and on its biggest bounce its eyes are "^".
+  const lid = Math.max(0.34, pose.eyes * (1 - 0.8 * pose.yawn) * (1 - 0.6 * Math.min(1, 2 * b.joy)));
+  for (const [eye, happy, side] of [[EYE_L, HAPPY_L, 1], [EYE_R, HAPPY_R, -1]] as const) {
     // Not the far eye when its back is to you (it showed past the head as a sliver).
     if (towardCamera(head, [Math.sin(EYE_TURN), 0, Math.cos(EYE_TURN) * side]) < EYE_HIDDEN_BELOW) continue;
+    if (b.joy > 0.5) {
+      frame.emit(happy, head);
+      continue;
+    }
     frame.emit(eye, chain(head, translate(EYE_AT[0], EYE_AT[1], EYE_AT[2] * side), scale(1, lid, 1), translate(-EYE_AT[0], -EYE_AT[1], -EYE_AT[2] * side)));
   }
 
@@ -339,7 +367,13 @@ function build(pose: Pose, frame: Frame): void {
     const swing = step.lift > 0 ? Math.acos(Math.max(-1, Math.min(1, -step.x))) / Math.PI : 0;
     // Up early and steeply (the fold), and down onto the heel at the end.
     const rise = step.lift > 0 ? Math.sin(Math.PI * Math.pow(swing, 0.7)) : 0;
-    const ahead: Vec3 = [HIP_X + 0.01 + REACH * step.x * stride + 0.05 * sit, ANKLE + LIFT * (1 + 0.3 * hurry) * rise * walk, leg.z * 1.1];
+    // On the trampoline its feet reach down as it leaves the bed and for it as it comes back, and in the air they
+    // tuck up and trail back happily, a little apart.
+    const ahead: Vec3 = [
+      HIP_X + 0.01 + REACH * step.x * stride + 0.05 * sit - 0.05 * b.air,
+      ANKLE + LIFT * (1 + 0.3 * hurry) * rise * walk - b.reach + 0.05 * b.air,
+      leg.z * (1.1 + 0.3 * b.air),
+    ];
     // Turning, the feet paddle round: a planted one stays put while the body comes round over it.
     const { foot, yaw } = turnedFoot(ahead, 0, step.x, pose.turn, DUTY);
     let pitch: number;
@@ -355,10 +389,15 @@ function build(pose: Pose, frame: Frame): void {
       pitch = 0.3 * (1 - smooth(0, 0.18, along)) - 0.3 * smooth(0.78, 1, along);
       toe = -Math.sign(leg.z) * 0.14;
     }
-    const parts = legMatrices(root, hip, solveLeg(hip, foot, UPPER, LOWER, -1), UPPER, LOWER, pitch * walk, yaw + toe * walk);
-    frame.emit(THIGH, parts.upper, 0);
-    frame.emit(SHANK, parts.lower, 0);
-    frame.emit(FOOT, parts.foot, 0);
+    // Off the ground its legs hang and paddle slowly in the air, each on its own beat, webbed toes hanging down.
+    const tilt = pose.hold?.tilt ?? 0;
+    const hung = dangle > 0 ? mixVec(foot, hangingFoot(hip, (UPPER + LOWER) * 0.92, tilt, pose.time, leg.at + 0.2, pose.paddle ?? 0), dangle) : foot;
+    // Reaching or tucked on the trampoline, its webbed toes point down a little.
+    const footPitch = pitch * walk * (1 - dangle) + (-tilt - 0.7) * dangle - 2 * b.reach - 0.4 * b.air;
+    const parts = legMatrices(root, hip, solveLeg(hip, hung, UPPER, LOWER, -1), UPPER, LOWER, footPitch, (yaw + toe * walk) * (1 - dangle));
+    frame.emit(THIGH, parts.upper, floor);
+    frame.emit(SHANK, parts.lower, floor);
+    frame.emit(FOOT, parts.foot, floor);
   }
 }
 
@@ -397,4 +436,8 @@ export const duck: Animal = {
   call: "quack",
   acts: { yawn: 0.5, stretch: 0.9, tilt: 1, shake: 1, hop: 0.25, preen: 1.4, flap: 0.8 },
   hatFeel: CLOTH,
+  // Held by the middle of its back, between the wings: it hangs level, tail a touch down.
+  grip: [-0.03, 0.57, 0],
+  holdTilt: 0.03,
+  core: [-0.03, 0.38, 0],
 };

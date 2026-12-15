@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { formatModelName } from "../../utils/modelNames";
+import SelectMenu from "../shared/SelectMenu";
 import {
   fetchTierModels,
   KOKORO_VOICES,
@@ -50,20 +51,17 @@ export default function VoiceSetting() {
           </div>
           {/* The same control box as the decision model rows: 260px beside the label, full width under it on a phone. */}
           <div className="settings-decision-control">
-            <select
-              className="settings-select"
+            <SelectMenu<VoiceModelChoice>
               value={prefs.model}
-              onChange={(e) => setVoicePrefs({ model: e.target.value as VoiceModelChoice })}
-              aria-label="Voice mode model"
-            >
-              {VOICE_MODEL_CHOICES.map((choice) => (
-                <option key={choice} value={choice}>
-                  {choice === "chat"
-                    ? "Same as chat"
-                    : `${choice === "low" ? "Low" : "Medium"} tier${tiers[choice] ? ` · ${formatModelName(tiers[choice]!)}` : ""}`}
-                </option>
-              ))}
-            </select>
+              onChange={(v) => setVoicePrefs({ model: v })}
+              label="Voice mode model"
+              options={VOICE_MODEL_CHOICES.map((choice) => {
+                if (choice === "chat") return { value: choice, label: "Same as chat" };
+                const name = `${choice === "low" ? "Low" : "Medium"} tier`;
+                const model = tiers[choice] ? formatModelName(tiers[choice]!) : undefined;
+                return { value: choice, label: name, detail: model, triggerLabel: model ? `${name} · ${model}` : undefined };
+              })}
+            />
           </div>
         </div>
         <div className="settings-task">
@@ -135,34 +133,34 @@ export default function VoiceSetting() {
             <span className="settings-task-desc">One of Kokoro's voices.</span>
           </div>
           <div className="settings-decision-control">
-            <select
-              className="settings-select"
+            <SelectMenu
               value={prefs.voice}
-              onChange={(e) => setVoicePrefs({ voice: e.target.value })}
+              onChange={(v) => setVoicePrefs({ voice: v })}
               disabled={prefs.engine !== "kokoro"}
-              aria-label="Kokoro voice"
-            >
-              {KOKORO_VOICES.map((v) => (
-                <option key={v.id} value={v.id}>{`${v.name} · ${v.accent} ${v.gender.toLowerCase()}`}</option>
-              ))}
-            </select>
+              label="Kokoro voice"
+              findPlaceholder="Find a voice"
+              options={KOKORO_VOICES.map((v) => ({
+                value: v.id,
+                label: v.name,
+                group: v.accent,
+                detail: v.gender,
+                triggerLabel: `${v.name} · ${v.accent} ${v.gender.toLowerCase()}`,
+              }))}
+            />
           </div>
         </div>
         <div className="settings-task">
           <div className="settings-task-text">
-            <span className="settings-task-name">Speed</span>
+            <span className="settings-task-name" id="settings-voice-speed">Speed</span>
           </div>
           <div className="settings-decision-control">
-            <select
-              className="settings-select"
+            <SelectMenu
               value={String(prefs.speed)}
-              onChange={(e) => setVoicePrefs({ speed: Number(e.target.value) })}
-              aria-label="Speaking speed"
-            >
-              {SPEEDS.map((s) => (
-                <option key={s} value={String(s)}>{s === 1 ? "Normal" : `${s}×`}</option>
-              ))}
-            </select>
+              onChange={(v) => setVoicePrefs({ speed: Number(v) })}
+              label="Speaking speed"
+              labelledBy="settings-voice-speed"
+              options={SPEEDS.map((s) => ({ value: String(s), label: s === 1 ? "Normal" : `${s}×` }))}
+            />
           </div>
         </div>
       </div>

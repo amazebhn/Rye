@@ -1,26 +1,28 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
-import { Check, ChevronLeft, ChevronRight, Copy, ExternalLink, Info, LoaderCircle, MessageSquarePlus, MoreHorizontal, Pencil, RotateCw, EyeOff } from "lucide-react";
-import { IP_LOOKUP_SITE, ipLookupUrl, type BiteLookupError, type BiteLookupResult, type BiteSurface, type BiteView } from "@rye/shared";
+import { ChevronLeft, ChevronRight, Copy, ExternalLink, Info, LoaderCircle, Maximize2, MessageSquarePlus, MoreHorizontal, Pencil, RotateCw, EyeOff } from "lucide-react";
+import { IP_LOOKUP_SITE, ipLookupUrl, type BiteSurface, type BiteView } from "@rye/shared";
 import { HoverCard } from "../shared/HoverCard";
 import CodeMenu from "../code/CodeMenu";
 import { AgentMentionText } from "../agents/AgentHoverCard";
 import { addContextToChat } from "../../utils/contextRefs";
 import { useClockOptions } from "../../utils/clock";
-import { cachedLookup, lookupBite, openBiteEditor, updateBite, useBiteMatcher, useBites, bitesEnv } from "../../utils/bitesApi";
+import { openBiteEditor, updateBite, useBiteLookup, useBiteMatcher, useBites, bitesEnv } from "../../utils/bitesApi";
 import "../../styles/bites.css";
 import { useKeepInView } from "../../utils/keepInView";
 import { cardFields, cardState, formatCell, infoRows, isStatusValue, remarkBites, reservedLayout, splitBites, stateMessage, waitingFields, type RemarkBitesOptions } from "../../utils/biteView";
+import { BiteExpanded, BiteValueButton, useCopyValue } from "./BiteExpanded";
 
 /*
  * Bites in the chat (docs/design/bites.md §3–§4): a recognised value is a quiet dotted underline (`.bite-mark`, a
- * button with no box, so nothing moves); its card says what the bite is and, after a short wait, what the lookup
- * found. The card is the shared `HoverCard` shell, at a fixed width with the answer's rows reserved, so it doesn't
- * grow when the answer arrives.
+ * button with no box, so nothing moves); its card says what the bite is and what the lookup found. The card is the
+ * shared `HoverCard` shell, at a fixed width with the answer's rows reserved, so it doesn't grow when the answer
+ * arrives. A click opens the expanded view (`BiteExpanded`): every field, match and lookup.
  *
- * - Hover: the card after 250 ms, the lookup 400 ms after that while the pointer stays on the value or the card.
- * - A click, a tap or Enter: the card pinned (a dialog), and the lookup at once. Keyboard focus alone opens it
- *   without a lookup. Escape closes it; a pinned card also closes on a press elsewhere.
- * - Closing the card stops waiting for its lookup (the request is aborted when no other card wants it).
+ * - Hover: the card after 250 ms, showing the tab's cached answer at once; asked for (or checked again, when it is
+ *   stale) 400 ms after that while the pointer stays on the value or the card.
+ * - Keyboard focus: the card, with what the cache has, asking nothing. Enter: the expanded view.
+ * - A tap: the card pinned (a dialog), asking at once, with Expand in its head. Escape closes it; a press elsewhere too.
+ * - Closing the card never stops its request: the answer still lands in the tab's cache for the next hover.
  */
 
 /** The remark plugin for a surface, with this tab's bites: added to a reply's `remarkPlugins`. */
@@ -46,15 +48,23 @@ export function BiteText({ text }: { text: string }) {
 const HOVER_OPEN_MS = 250;
 const HOVER_LOOKUP_MS = 400;
 
-/** A value of a bite: the underline, and its card while hovered, focused or pinned. */
+/**
+ * A value of a bite: the underline, its small card while hovered or focused, and the expanded view.
+ *
+ * - Hover (a mouse) or keyboard focus: the small card, from the tab's cache at once when it has the answer.
+ * - A click, or Enter on a focused mark: the expanded view (`BiteExpanded`), the record in full.
+ * - A tap (touch has no hover): the small card, pinned, with Expand in its head; a second tap on the value expands too.
+ */
 export function BiteMark({ bite: biteId, value, children }: { bite: number; value: string; children: React.ReactNode }) {
   const { byId } = useBites();
   const bite = byId.get(biteId);
   const markRef = useRef<HTMLButtonElement>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState<null | { pinned: boolean; lookup: boolean; focus: boolean }>(null);
+  const [expanded, setExpanded] = useState(false);
   const timer = useRef<number | undefined>(undefined);
   const holding = useRef(false);
+  const pointer = useRef<string>("mouse");
 
   const clear = () => window.clearTimeout(timer.current);
   const close = (refocus = false) => {
@@ -95,15 +105,23 @@ export function BiteMark({ bite: biteId, value, children }: { bite: number; valu
 
   if (!bite) return <>{children}</>;
   const label = `${bite.name} ${value}`;
+  const expand = () => {
+    clear();
+    setOpen(null);
+    setExpanded(true);
+  };
   return (
     <>
       <button
         ref={markRef}
         type="button"
-        className={`bite-mark${open ? " is-open" : ""}`}
+        className={`bite-mark${open || expanded ? " is-open" : ""}`}
         aria-haspopup="dialog"
-        aria-expanded={open?.pinned ?? false}
-        aria-label={`${label}. Show what it is.`}
+        aria-expanded={expanded || (open?.pinned ?? false)}
+        aria-label={`${label}. Open what it is.`}
+        onPointerDown={(e) => {
+          pointer.current = e.pointerType;
+        }}
         onPointerEnter={(e) => {
           if (e.pointerType !== "mouse" || open?.pinned) return;
           clear();
@@ -124,8 +142,12 @@ export function BiteMark({ bite: biteId, value, children }: { bite: number; valu
         }}
         onClick={(e) => {
           clear();
-          // A click from the keyboard (Enter) moves focus into the card, and back here when it closes.
-          setOpen({ pinned: true, lookup: true, focus: e.detail === 0 });
+          // A tap pins the small card (a second tap, or its Expand, opens the full view); a click or Enter expands.
+          if (e.detail !== 0 && pointer.current === "touch" && !open?.pinned) {
+            setOpen({ pinned: true, lookup: true, focus: false });
+            return;
+          }
+          expand();
         }}
         onKeyDown={(e) => {
           if (e.key === "Escape" && open) {
@@ -136,6 +158,16 @@ export function BiteMark({ bite: biteId, value, children }: { bite: number; valu
       >
         {children}
       </button>
+      {expanded && (
+        <BiteExpanded
+          bite={bite}
+          value={value}
+          onClose={() => {
+            setExpanded(false);
+            markRef.current?.focus({ preventScroll: true });
+          }}
+        />
+      )}
       {open && markRef.current && (
         <HoverCard
           anchor={markRef.current}
@@ -155,47 +187,18 @@ export function BiteMark({ bite: biteId, value, children }: { bite: number; valu
             }
           }}
         >
-          <BiteCard bite={bite} value={value} lookup={open.lookup} focusFirst={open.pinned && open.focus} onClose={() => close(open.focus)} />
+          <BiteCard bite={bite} value={value} lookup={open.lookup} focusFirst={open.pinned && open.focus} onClose={() => close(open.focus)} onExpand={expand} />
         </HoverCard>
       )}
     </>
   );
 }
 
-type Lookup = { loading: boolean; result?: BiteLookupResult; error?: BiteLookupError };
-
-/** The lookup for a card: the tab's cached answer at once, else a request while `active`; aborted when the card goes. */
-function useLookup(bite: BiteView, value: string, active: boolean): [Lookup | null, () => void] {
-  const [state, setState] = useState<Lookup | null>(() => {
-    const hit = cachedLookup(bite.id, value);
-    return hit ? { loading: false, ...hit } : null;
-  });
-  const [round, setRound] = useState(0);
-  const force = useRef(false);
-  useEffect(() => {
-    if (!active || bite.lookups.length === 0) return;
-    if (round === 0 && state && !state.loading) return;
-    const ctrl = new AbortController();
-    setState((s) => ({ loading: true, result: s?.result, error: undefined }));
-    lookupBite(bite.id, value, { signal: ctrl.signal, force: force.current })
-      .then((answer) => !ctrl.signal.aborted && setState({ loading: false, ...answer }))
-      .catch(() => !ctrl.signal.aborted && setState({ loading: false, error: { error: "The lookup couldn't be run.", code: "failed" } }));
-    force.current = false;
-    return () => ctrl.abort();
-    // `state` is read only to skip a fresh cached answer.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, bite.id, value, round]);
-  return [state, () => {
-    force.current = true;
-    setRound((r) => r + 1);
-  }];
-}
-
 /** What the card holds: the bite, the value, the answer's rows (reserved from the start), and the actions. */
-export function BiteCard({ bite, value, lookup: active, focusFirst, onClose }: { bite: BiteView; value: string; lookup: boolean; focusFirst: boolean; onClose: () => void }) {
-  const [lookup, again] = useLookup(bite, value, active);
+export function BiteCard({ bite, value, lookup: active, focusFirst, onClose, onExpand }: { bite: BiteView; value: string; lookup: boolean; focusFirst: boolean; onClose: () => void; onExpand: () => void }) {
+  const { lookup, at: checkedAt, refreshing, again } = useBiteLookup({ bite: bite.id, value, hasLookups: bite.lookups.length > 0 }, active);
   const clock = useClockOptions();
-  const [copied, setCopied] = useState(false);
+  const [copied, copy] = useCopyValue(value);
   const rootRef = useRef<HTMLDivElement>(null);
   const state = cardState(bite, lookup);
   const reserved = reservedLayout(bite);
@@ -208,13 +211,6 @@ export function BiteCard({ bite, value, lookup: active, focusFirst, onClose }: {
   useEffect(() => {
     if (focusFirst) rootRef.current?.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
   }, [focusFirst]);
-
-  const copy = () => {
-    void navigator.clipboard.writeText(value).then(() => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    }, () => {});
-  };
 
   // The bite's type, its description, where the answer came from and how long it took are in the ⓘ (`infoRows`).
   let body: React.ReactNode;
@@ -302,13 +298,13 @@ export function BiteCard({ bite, value, lookup: active, focusFirst, onClose }: {
     <div ref={rootRef} className="bite-card-inner">
       <div className="bite-card-head">
         <span className="bite-card-id">
-          <button type="button" className={`bite-card-value${copied ? " is-copied" : ""}`} onClick={copy} aria-label={copied ? "Copied" : `Copy ${value}`} title="Click to copy">
-            <code>{value}</code>
-            <span className="bite-card-copied" aria-hidden="true"><Check size={13} /> Copied</span>
-          </button>
-          <BiteInfo rows={infoRows(bite, state)} busy={state.kind === "loading"} />
+          <BiteValueButton value={value} copied={copied} onCopy={copy} />
+          <BiteInfo rows={infoRows(bite, state, checkedAt === undefined ? undefined : { at: checkedAt, now: Date.now(), refreshing })} busy={state.kind === "loading" || refreshing} />
         </span>
         {pager}
+        <button type="button" className="bite-card-icon-btn" onClick={onExpand} aria-label="Expand" title="Expand: every field, match and lookup">
+          <Maximize2 size={13} />
+        </button>
         <button type="button" className="bite-card-icon-btn" onClick={ask} aria-label="Ask about this" title="Ask about this: add the value to your message, with what it is">
           <MessageSquarePlus size={14} />
         </button>

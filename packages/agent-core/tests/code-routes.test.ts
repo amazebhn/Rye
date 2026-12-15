@@ -10,6 +10,7 @@ import { Hono } from "hono";
 import type { SSEEvent } from "@rye/shared";
 import type { FakeScript } from "../src/code/engines/fake.js";
 import { codeRoutes } from "../src/code/routes.js";
+import { cachedDiskUsage, duDiskUsage } from "../src/code/disk.js";
 import { cleanup, codeHarness, git, type CodeHarness } from "./code-test-utils.js";
 
 afterAll(cleanup);
@@ -103,7 +104,20 @@ describe("/code/ routes", () => {
     expect(repos.repos).toEqual([expect.objectContaining({ name: "demo", available: true, base: "main" })]);
     const branches = await (await a.request("/code/repos/demo/branches")).json() as { branches: string[]; defaultBase: string; dirty: boolean };
     expect(branches).toEqual({ branches: ["main"], defaultBase: "main", dirty: false });
-    expect((await (await a.request("/code/policy")).json() as { rules: unknown[] }).rules.length).toBeGreaterThan(0);
+    const policy = await (await a.request("/code/policy")).json() as { rules: unknown[]; settings: Record<string, unknown> };
+    expect(policy.rules.length).toBeGreaterThan(0);
+    // Settings → Code shows [code]'s limits read-only, as they apply now.
+    expect(policy.settings).toEqual({
+      maxSessions: h.config.max_sessions,
+      archiveAfterDays: h.config.archive_after_days,
+      approvalTimeoutMinutes: h.config.approval_timeout_minutes,
+      maxTurns: h.config.max_turns,
+      maxCostUsd: h.config.max_cost_usd,
+      editor: h.config.editor,
+      worktreeRoot: h.root,
+      worktreeRootDefault: true,
+      model: h.config.model,
+    });
 
     const created = await post(a, "/code/sessions", { repo: "demo", task: "Add a feature" });
     expect(created.status).toBe(200);
@@ -111,8 +125,12 @@ describe("/code/ routes", () => {
     expect(session.chatId).toBe(chatId);
     expect(h.chats.get(chatId)?.kind).toBe("code");
 
-    const listed = await (await a.request(`/code/sessions?chat=${chatId}&status=all`)).json() as { sessions: Array<{ id: string }> };
+    const listed = await (await a.request(`/code/sessions?chat=${chatId}&status=all`)).json() as { sessions: Array<{ id: string; diskBytes?: number }> };
     expect(listed.sessions.map((s) => s.id)).toEqual([session.id]);
+    // Disk use is measured only when asked for (Settings → Code), since listings poll.
+    expect(listed.sessions[0].diskBytes).toBeUndefined();
+    const measured = await (await a.request(`/code/sessions?chat=${chatId}&status=all&disk=1`)).json() as { sessions: Array<{ diskBytes?: number }> };
+    expect(measured.sessions[0].diskBytes).toBeGreaterThan(0);
 
     // The event stream: SSE ids are the seqs, every event has its seq; wait for the live prompt.
     const events = await a.request(`/code/sessions/${session.id}/events?after=0`, { headers: { Accept: "text/event-stream" } });
@@ -254,5 +272,20 @@ describe("/code/ routes", () => {
       expect(res.status).toBe(404);
       expect(res.headers.get("content-type")).toContain("application/json");
     }
+  });
+});
+
+describe("disk use (Settings → Code)", () => {
+  test("measured once a minute per folder; a missing folder is unknown", async () => {
+    let now = 0;
+    let calls = 0;
+    const measure = cachedDiskUsage(async () => { calls++; return 4096; }, () => now);
+    expect(await measure("/x")).toBe(4096);
+    expect(await measure("/x")).toBe(4096);
+    expect(calls).toBe(1);
+    now = 61_000;
+    await measure("/x");
+    expect(calls).toBe(2);
+    expect(await duDiskUsage(join("/nonexistent-rye-dir", String(Date.now())))).toBeNull();
   });
 });

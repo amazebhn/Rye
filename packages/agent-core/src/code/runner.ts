@@ -44,6 +44,8 @@ import type {
   CodeErrorResponse,
   CodeFileDiffResponse,
   CodePolicyResponse,
+  CodeRepoCandidate,
+  CodeRepoLegacyKey,
   CodeReposResponse,
   CodeSessionDetail,
   CodeSessionSummary,
@@ -95,6 +97,7 @@ import { RYE_REF_PREFIX } from "./types.js";
 import { SLUG_RE, readWorkspace, workspacePaths } from "./workspace.js";
 import { branchSlug, fallbackTitle, nameWithin } from "./naming.js";
 import { codeLogGist, type CodeChatGist } from "./gist.js";
+import { cachedDiskUsage, duDiskUsage, type DiskUsage } from "./disk.js";
 
 // The approval labels (the same as `APPROVE_ONCE` / `DENY` in mcp/approval.ts, not imported so the
 // runner doesn't load the MCP client).
@@ -197,8 +200,10 @@ export interface CodeRunnerDeps {
   defaultModel?: (engine: CodeEngineId) => string;
   /** Uploaded files, by id (chat/attachments.ts). */
   attachments?: { get(id: string): Attachment | null };
-  /** Repos code search knows of, for "Enable for code sessions". */
-  candidates?: () => Array<{ name: string; path: string }>;
+  /** Repos code search reads (configured, or found under repos_root), for Settings → Code's one list of repos. */
+  candidates?: () => CodeRepoCandidate[];
+  /** The older repo keys config.toml still uses (repos.ts `legacyRepoKeys`). */
+  legacyRepoKeys?: () => CodeRepoLegacyKey[];
   /** The identity for branches the user keeps; default: their own git config, else Rye's. */
   userIdentity?: (ws: Workspace) => Promise<GitIdentity>;
   /** Where `claudeEnv` reads from. Default `process.env`. */
@@ -208,6 +213,8 @@ export interface CodeRunnerDeps {
    * after `NAME_TIMEOUT_MS`; without it, or when it fails, the title is `<repo>: <the task's words>`.
    */
   nameSession?: (task: string, repo: string, signal: AbortSignal) => Promise<string | null>;
+  /** A session directory's size in bytes, for `list({disk: true})`. Default `du -sk` (code/disk.ts), cached a minute. */
+  diskUsage?: DiskUsage;
   now?: () => number;
   timers?: CodeTimers;
   log?: (message: string) => void;
@@ -441,10 +448,12 @@ export class CodeRunner {
   private readonly now: () => number;
   private readonly timers: CodeTimers;
   private readonly log: (message: string) => void;
+  private readonly diskUsage: DiskUsage;
 
   constructor(private readonly deps: CodeRunnerDeps) {
     this.git = deps.git ?? createCodeGit({ git: deps.workspaces.git });
     this.now = deps.now ?? Date.now;
+    this.diskUsage = deps.diskUsage ?? cachedDiskUsage(duDiskUsage, this.now);
     this.timers = deps.timers ?? { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) };
     this.log = deps.log ?? ((m) => console.log(`[${new Date().toISOString()}] [code] ${m}`));
   }
@@ -495,14 +504,18 @@ export class CodeRunner {
     };
   }
 
+  /** `<worktree_root>/<id>` as the session was made, else where it would be now; "" when that can't be worked out. */
+  private sessionDirOf(rec: CodeSessionRow): string {
+    if (rec.sessionDir) return rec.sessionDir;
+    try {
+      return workspacePaths(this.deps.root(), rec.id).sessionDir;
+    } catch {
+      return "";
+    }
+  }
+
   private workspace(rec: CodeSessionRow): Workspace | null {
-    const dir = rec.sessionDir || (() => {
-      try {
-        return workspacePaths(this.deps.root(), rec.id).sessionDir;
-      } catch {
-        return "";
-      }
-    })();
+    const dir = this.sessionDirOf(rec);
     return dir ? readWorkspace(dir) : null;
   }
 
@@ -522,7 +535,7 @@ export class CodeRunner {
 
   private repoConfig(rec: Pick<CodeSessionRow, "repoName">): CodeRepoConfig {
     const repo = this.config().repos.find((r) => r.name === rec.repoName);
-    if (!repo) throw new CodeError(`"${rec.repoName}" is no longer allowed for code sessions ([[code.repos]]).`, "not_found");
+    if (!repo) throw new CodeError(`"${rec.repoName}" is no longer allowed for code sessions ([[repos]] sessions = true).`, "not_found");
     return repo;
   }
 
@@ -719,7 +732,11 @@ export class CodeRunner {
       rows.map(async (rec) => {
         // Listings are polled: the cached status (kept current by code_status) unless there is none yet.
         const cached = this.statusCache.get(rec.id) ?? (rec.status === "active" ? await this.computeStatus(rec.id).catch(() => null) : null);
-        return this.summary(rec, cached);
+        const summary = this.summary(rec, cached);
+        if (!q.disk) return summary;
+        const dir = this.sessionDirOf(rec);
+        const bytes = dir ? await this.diskUsage(dir).catch(() => null) : null;
+        return bytes === null ? summary : { ...summary, diskBytes: bytes };
       }),
     );
   }
@@ -755,6 +772,8 @@ export class CodeRunner {
   async repos(): Promise<CodeReposResponse> {
     const config = this.config();
     const git = this.deps.workspaces.git;
+    const known = this.deps.candidates?.();
+    const searched = known ? new Set(known.map((c) => c.path)) : null;
     const repos = await Promise.all(
       config.repos.map(async (r) => {
         const available = existsSync(r.path) && existsSync(join(r.path, ".git"));
@@ -771,6 +790,8 @@ export class CodeRunner {
           name: r.name,
           path: r.path,
           base: base || "HEAD",
+          ...(r.base ? { configuredBase: r.base } : {}),
+          ...(searched ? { search: searched.has(r.path) } : {}),
           isolation: r.isolation,
           setup: r.setup,
           checks: r.checks,
@@ -781,8 +802,9 @@ export class CodeRunner {
       }),
     );
     const allowed = new Set(config.repos.map((r) => r.path));
-    const candidates = (this.deps.candidates?.() ?? []).filter((c) => !allowed.has(c.path));
-    return { repos, candidates };
+    const candidates = (known ?? []).filter((c) => !allowed.has(c.path));
+    const legacyKeys = this.deps.legacyRepoKeys?.();
+    return { repos, candidates, ...(legacyKeys ? { legacyKeys } : {}) };
   }
 
   async branches(name: string): Promise<CodeBranchesResponse> {
@@ -840,7 +862,22 @@ export class CodeRunner {
     };
     const repo: CodeRepoConfig = { name: "", path: ws.userRepoPath, isolation: "clone", setup: [], checks: [] };
     const compiled = compilePolicy(config.policy, repo, ws, this.deps.scope);
-    return { rules: [...compiled.rules], allowedDomains: [...config.policy.allowed_domains], sandbox: await this.deps.sandboxProbe() };
+    return {
+      rules: [...compiled.rules],
+      allowedDomains: [...config.policy.allowed_domains],
+      sandbox: await this.deps.sandboxProbe(),
+      settings: {
+        maxSessions: config.max_sessions,
+        archiveAfterDays: config.archive_after_days,
+        approvalTimeoutMinutes: config.approval_timeout_minutes,
+        maxTurns: config.max_turns,
+        maxCostUsd: config.max_cost_usd,
+        editor: config.editor,
+        worktreeRoot: this.deps.root(),
+        worktreeRootDefault: !config.worktree_root,
+        model: config.model,
+      },
+    };
   }
 
   // ── Creating a session ───────────────────────────────────────────────────

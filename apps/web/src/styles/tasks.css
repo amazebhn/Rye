@@ -1034,7 +1034,9 @@ span.task-status-icon { display: inline-grid; place-items: center; width: 14px; 
 .task-toast-region {
   position: fixed;
   right: 20px;
-  bottom: 20px;
+  /* A reminder stays up until it is answered, so over a docked composer it sits above it rather than over Send:
+     `--task-toast-bottom` is set by TaskToasts only while a composer is really under the notices. */
+  bottom: var(--task-toast-bottom, 20px);
   z-index: 600;
   display: flex;
   flex-direction: column;
@@ -1043,10 +1045,7 @@ span.task-status-icon { display: inline-grid; place-items: center; width: 14px; 
 }
 .task-toast-region > * { pointer-events: auto; }
 body:has(.folder-toast-region .folder-toast) .task-toast-region,
-body:has(.notify-nudge-region .folder-toast) .task-toast-region { bottom: 140px; }
-/* In a chat the composer is docked at the foot, and a reminder stays up until it is answered: it sits above the
-   composer rather than over the Send button. */
-body:has(.input-bar-wrap:not(.input-bar-wrap--hero):not(.input-bar-wrap--compact)) .task-toast-region { bottom: 152px; }
+body:has(.notify-nudge-region .folder-toast) .task-toast-region { bottom: max(140px, var(--task-toast-bottom, 0px)); }
 .task-toast { grid-template-columns: auto 1fr auto; padding-bottom: 14px; }
 .task-toast-title { font-weight: 600; overflow-wrap: anywhere; }
 .task-toast-detail { font-variant-numeric: normal; overflow-wrap: anywhere; }
@@ -1155,7 +1154,7 @@ body:has(.input-bar-wrap:not(.input-bar-wrap--hero):not(.input-bar-wrap--compact
   .board-card-title { font-size: 15px; }
   .board-card-more { width: 32px; height: 32px; opacity: 1; }
 
-  .task-toast-region { left: 16px; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); }
+  .task-toast-region { left: 16px; right: 16px; bottom: max(calc(16px + env(safe-area-inset-bottom)), var(--task-toast-bottom, 0px)); }
   .task-toast-region .folder-toast { width: auto; max-width: none; }
 
   .home-today { margin: 0; }

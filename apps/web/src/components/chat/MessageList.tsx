@@ -30,7 +30,8 @@ import { StepContext } from "./stepContext";
 import { sentCommandSpan } from "../../utils/slashCommands";
 import AttachmentChips from "./AttachmentChips";
 import SelectionActions, { clipRangeTo, type SelectionAction } from "../shared/SelectionActions";
-import { ListPlus } from "lucide-react";
+import { ListPlus, Pin } from "lucide-react";
+import PinToBoardMenu, { pickBoardFor, selectionCard, useBoardPin, type PinWhat } from "../board/PinToBoard";
 import { addAsTask, AddAsTaskButton, TaskSourceContext } from "../tasks/addAsTask";
 import { remarkTaskRefs, TASK_REF_ATTR } from "../tasks/TaskRefPill";
 import type { AttachmentRef, ContextRef, QuoteSource } from "../../utils/attachments";
@@ -61,6 +62,8 @@ import {
 import { openAppPath, settingsPath } from "../../utils/routes";
 import { openQuickChat } from "../../utils/quickChat";
 import { clockOptions } from "../../utils/clock";
+import { copyTableLabel, domTableCells, tableText, uniqueColumnNames } from "../../utils/tableCopy";
+import { readTableCopyFormat, useTableCopyFormat } from "../../utils/tablePrefs";
 import { clearFind, paintFind, type FindTarget } from "./findHighlight";
 
 // Distance from the bottom that still counts as "at the latest message".
@@ -611,47 +614,35 @@ function remarkTableTitles() {
   };
 }
 
-function markdownTable(table: HTMLTableElement | null): string {
-  if (!table) return "";
-  const rows = Array.from(table.rows).map((row) =>
-    Array.from(row.cells).map(
-      (entry) => entry.textContent?.trim().replace(/\|/g, "\\|") ?? "",
-    ),
-  );
-  if (rows.length === 0) return "";
-  const width = Math.max(...rows.map((row) => row.length));
-  const normalize = (row: string[]) => [
-    ...row,
-    ...Array(Math.max(0, width - row.length)).fill(""),
-  ];
-  const header = normalize(rows[0]);
-  return [
-    `| ${header.join(" | ")} |`,
-    `| ${header.map(() => "---").join(" | ")} |`,
-    ...rows.slice(1).map((row) => `| ${normalize(row).join(" | ")} |`),
-  ].join("\n");
+/** A reply's table as text in the "Copy tables as" format (Settings → General), in the order it is sorted on screen. */
+function copiedTable(table: HTMLTableElement | null): string {
+  const cells = domTableCells(table);
+  return cells ? tableText(readTableCopyFormat(), cells.columns, cells.rows) : "";
 }
 
 // A reply table opened full screen becomes the same grid stored results use: sortable, groupable, chartable.
 function MarkdownTableGrid({ tableRef }: { tableRef: React.RefObject<HTMLTableElement> }) {
   const data = useMemo(() => {
-    const table = tableRef.current;
-    if (!table || table.rows.length === 0) return null;
-    const cells = Array.from(table.rows).map((row) => Array.from(row.cells).map((entry) => entry.textContent?.trim() ?? ""));
+    const cells = domTableCells(tableRef.current);
+    if (!cells) return null;
     // Column names double as row keys, so repeats and blanks are made unique.
-    const seen = new Map<string, number>();
-    const columns = cells[0].map((name, index) => {
-      const base = name || `Column ${index + 1}`;
-      const count = seen.get(base) ?? 0;
-      seen.set(base, count + 1);
-      return count === 0 ? base : `${base} (${count + 1})`;
-    });
-    const rows = cells.slice(1).map((row) => Object.fromEntries(columns.map((column, index) => [column, row[index] ?? ""])));
+    const columns = uniqueColumnNames(cells.columns);
+    const rows = cells.rows.map((row) => Object.fromEntries(columns.map((column, index) => [column, row[index] ?? ""])));
     return { columns, rows };
     // The table's DOM is complete by the time full screen can be opened.
   }, [tableRef]);
   if (!data) return null;
   return <ResultDataGrid columns={data.columns} rows={data.rows} />;
+}
+
+/** A reply's table as a result card for a board ("Pin to board"): its cells as they read, in the order shown. */
+function tableAsCard(table: HTMLTableElement | null, title?: string): PinWhat | null {
+  const cells = domTableCells(table);
+  if (!cells) return null;
+  const columns = uniqueColumnNames(cells.columns);
+  const rows = cells.rows.map((row) => Object.fromEntries(columns.map((column, index) => [column, row[index] ?? ""])));
+  const label = title ?? "Table";
+  return { card: { kind: "result", title: label, data: { result: { label, columns, rows, totalRows: rows.length, takenAt: Date.now() } } } };
 }
 
 // The table as CSV, in the order it is currently sorted. Values a spreadsheet would run as a formula are quoted off.
@@ -692,7 +683,7 @@ function WideTable({
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const tableRef = useRef<HTMLTableElement>(null);
-  const [offset, setOffset] = useState(0);
+  const copyFormat = useTableCopyFormat();
 
   useLayoutEffect(() => {
     // The table is centred in the message list's visible width (its client box: inside any scrollbar, left of a
@@ -708,13 +699,20 @@ function WideTable({
       const width = Math.max(0, Math.min(visible, 1140) - gutter * 2);
       const messageX = el.parentElement?.getBoundingClientRect().x ?? listRect.x;
       el.style.width = width + "px";
-      setOffset(listRect.x + list.clientLeft + (visible - width) / 2 - messageX);
+      // Written straight to the element, not through React state: a state update lands a frame later, so while the
+      // sidebar or the docked Artifacts panel slid (a new width every frame) the table trailed the column it is
+      // centred in and jumped about. A ResizeObserver callback runs before paint, so this frame shows it in place.
+      el.style.transform = `translateX(${listRect.x + list.clientLeft + (visible - width) / 2 - messageX}px)`;
     }
     recalc();
     // Follow the list itself, not the window: pinning the Artifacts panel, collapsing the sidebar or a scrollbar
     // appearing all change its width without a window resize.
     const observer = typeof ResizeObserver !== "undefined" && list ? new ResizeObserver(() => recalc()) : null;
     if (observer && list) observer.observe(list);
+    // And the reply's column: when the list crosses the width where names hang in the margin, the column moves while
+    // the list just keeps resizing, and the table sat a frame off-centre (52px) mid-slide.
+    const column = wrapRef.current?.parentElement;
+    if (observer && column) observer.observe(column);
     window.addEventListener("resize", recalc);
     return () => {
       observer?.disconnect();
@@ -726,17 +724,15 @@ function WideTable({
     <div
       ref={wrapRef}
       className="md-table-wrap"
-      style={{ transform: `translateX(${offset}px)` }}
     >
       <TableFrame
         title={title}
-        onCopy={() =>
-          navigator.clipboard.writeText(markdownTable(tableRef.current))
-        }
+        onCopy={() => navigator.clipboard.writeText(copiedTable(tableRef.current))}
         onDownload={() => downloadCsv(csvTable(tableRef.current), title)}
-        copyLabel="Copy as Markdown"
+        copyLabel={copyTableLabel(copyFormat)}
         downloadLabel="Download CSV"
         fullscreenContent={<MarkdownTableGrid tableRef={tableRef} />}
+        extraAction={<PinToBoardMenu name={title ?? "Table"} build={() => tableAsCard(tableRef.current, title)} />}
       >
         <div className="md-table-scroll">
           <MarkdownTable tableRef={tableRef}>{children}</MarkdownTable>
@@ -884,10 +880,13 @@ export default function MessageList({
 }: Props) {
   // In a chat that offers it (TaskSourceContext, set by App), a selection can also become a task linked to the chat.
   const taskSource = React.useContext(TaskSourceContext);
-  const quoteActions = useMemo<SelectionAction<QuoteSource>[]>(
-    () => (taskSource ? [...QUOTE_ACTIONS, { id: "add-as-task", label: "Add as task", icon: ListPlus, onSelect: (sel) => void addAsTask(sel.text, taskSource) }] : QUOTE_ACTIONS),
-    [taskSource],
-  );
+  // And, outside a board's own chat (BoardPinContext), go on a board as a note card.
+  const pinSource = useBoardPin();
+  const quoteActions = useMemo<SelectionAction<QuoteSource>[]>(() => {
+    const actions: SelectionAction<QuoteSource>[] = taskSource ? [...QUOTE_ACTIONS, { id: "add-as-task", label: "Add as task", icon: ListPlus, onSelect: (sel) => void addAsTask(sel.text, taskSource) }] : QUOTE_ACTIONS;
+    if (!pinSource) return actions;
+    return [...actions, { id: "add-to-board", label: "Add to board", icon: Pin, onSelect: (sel) => pickBoardFor(selectionCard(sel.text), pinSource, pinSource.chatTitle ?? "Untitled board") }];
+  }, [taskSource, pinSource]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   // Whether growing content should keep the view pinned to the bottom.

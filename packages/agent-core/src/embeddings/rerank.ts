@@ -19,7 +19,8 @@
 
 import { getSettings, type Settings } from "../config.js";
 import { decide, type Questions } from "../decision/index.js";
-import { helperSkipReason, keepAliveFor, trackOllamaCall } from "../ollama/residency.js";
+import { resolveOllamaDecisionModel } from "../decision/ollama.js";
+import { decisionModelKey, helperSkipReason, keepAliveFor, trackOllamaCall } from "../ollama/residency.js";
 import { piiActive, piiMasked } from "../pii/service.js";
 
 /** Relevance of each passage to the query, 0 to 1, in the order given. Null when reranking isn't available. */
@@ -122,7 +123,13 @@ export async function rerankWithOllama(query: string, passages: string[], using:
   }
   const signal = AbortSignal.timeout(TOTAL_TIMEOUT_MS);
   const scores = new Array<number | null>(passages.length).fill(null);
-  // The helper keep-alive ([ollama] helper_keep_alive), unless the reranker is also a chat model.
+  // A blank decision model not yet resolved this run: resolve it now (noted by the resolver), so a reranker that is the
+  // decision model doesn't cut its keep-alive short. Not for a call handed its own network (tests, measurements).
+  if (!using.fetch && !using.baseUrl && cfg.decision.provider === "ollama" && !decisionModelKey(cfg)) {
+    await resolveOllamaDecisionModel(cfg).catch(() => "");
+  }
+  // The helper keep-alive ([ollama] helper_keep_alive), the decision one when the reranker is the decision model, and
+  // none when it is also a chat model.
   const keepAlive = keepAliveFor(cfg, model);
   let next = 0;
   const worker = async () => {

@@ -3,7 +3,7 @@
  * React, so the key rules are tested on their own (packages/agent-core/tests/search-tabs.test.ts).
  */
 
-export type SearchTabId = "all" | "chats" | "notes" | "tasks" | "agents";
+export type SearchTabId = "all" | "chats" | "notes" | "tasks" | "boards" | "agents";
 
 export interface SearchTab {
   id: SearchTabId;
@@ -17,6 +17,7 @@ export function searchTabs({ notes }: { notes: boolean }): SearchTab[] {
     { id: "chats", label: "Chats" },
     ...(notes ? [{ id: "notes" as const, label: "Notes" }] : []),
     { id: "tasks", label: "Tasks" },
+    { id: "boards", label: "Boards" },
     { id: "agents", label: "Agents" },
   ];
 }

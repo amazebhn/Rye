@@ -192,6 +192,29 @@ account_id = ""         # Cloudflare Workers AI, used when base_url is blank
 api_token = ""          # e.g. "${CLOUDFLARE_API_TOKEN}"
 
 # ---------------------------------------------------------------------------
+# Your code — one [[repos]] entry per repo. Each is read by code search,
+# read_code and the git tools (search = true, the default), and may be
+# allowed for code sessions (sessions = true; off by default). The session
+# fields (base, isolation, setup, checks, policy, allow_write) matter only
+# with sessions on. Settings → Code lists them all.
+# The older [[code_search.repos]] (= search) and [[code.repos]] (= sessions)
+# still work and are merged into this list; a repo listed under both with
+# the same name and path is one entry.
+# ---------------------------------------------------------------------------
+# [[repos]]
+# name = "my-service"
+# path = "~/Code/my-service"
+# sessions = true                   # let code sessions work in a copy of it
+# base = "main"
+# isolation = "clone"
+# setup = ["bun install --frozen-lockfile"]
+# checks = ["bun test"]
+#
+# [[repos]]
+# name = "shared-lib"               # read by code search only
+# path = "/absolute/path/to/shared-lib"
+
+# ---------------------------------------------------------------------------
 # Code search
 # RYE_CODE_SEARCH_REPOS_ROOT, RYE_CODE_SEARCH_USE_RIPGREP,
 # RYE_CODE_SEARCH_MAX_RESULTS
@@ -220,22 +243,16 @@ file_excludes = [
   "coverage",
 ]
 
-# Explicit repos to include in addition to those auto-discovered under repos_root.
-# Useful for repos that live outside repos_root, or to give them friendlier names.
-# [[code_search.repos]]
-# name = "my-service"
-# path = "/absolute/path/to/my-service"
-#
-# [[code_search.repos]]
-# name = "shared-lib"
-# path = "/absolute/path/to/shared-lib"
+# Repos outside repos_root, or with friendlier names, go under [[repos]] above.
+# (The older [[code_search.repos]] entries, name and path, still work.)
 
 # ---------------------------------------------------------------------------
 # Code sessions — a coding agent (Claude Code through the Agent SDK, or the
 # GitHub Copilot CLI over ACP) working in a sandboxed, Rye-owned clone of an
 # allowed repo, on a branch of its own.
-# Nothing appears in the app until at least one [[code.repos]] entry is listed:
-# being listed for code search does NOT allow code sessions. The agent never
+# Nothing appears in the app until at least one repo allows sessions
+# ([[repos]] with sessions = true, above): being read by code search does NOT
+# allow code sessions. The agent never
 # touches your checkout, refs or remotes; only you (Create branch / Merge with
 # base) write anything back, and then only as a NEW rye/* branch.
 # See docs/design/code-sessions.md.
@@ -265,13 +282,8 @@ file_excludes = [
 # ask = ["bun run dev *"]
 # deny = []
 #
-# [[code.repos]]
-# name = "my-service"
-# path = "~/Code/my-service"
-# base = "main"
-# isolation = "clone"
-# setup = ["bun install --frozen-lockfile"]
-# checks = ["bun test"]
+# Repos are listed under [[repos]] above. The older form still works:
+# [[code.repos]] with name, path, base, isolation, setup, checks.
 
 # ---------------------------------------------------------------------------
 # Skills — folders with a SKILL.md plus optional bundled files and scripts/.

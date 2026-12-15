@@ -15,9 +15,13 @@ export interface UserProfile {
   tone: Tone;
   /** How agents should talk to the user, in their own words. */
   toneNote: string;
+  /** What the user does (setup's About you), "" when not said. */
+  role: string;
+  /** How technical the user is; "" when not said. */
+  background: "" | "code" | "sql" | "none";
 }
 
-export const EMPTY_PROFILE: UserProfile = { name: "", timeZone: "", timeFormat: "auto", tone: "default", toneNote: "" };
+export const EMPTY_PROFILE: UserProfile = { name: "", timeZone: "", timeFormat: "auto", tone: "default", toneNote: "", role: "", background: "" };
 
 let profile: UserProfile = EMPTY_PROFILE;
 let loaded = false;

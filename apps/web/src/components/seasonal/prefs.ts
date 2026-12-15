@@ -8,7 +8,9 @@
 
 import { useEffect, useState } from "react";
 import { useUserProfile } from "../../utils/profile";
+import { nextBulbStyle, type BulbStyle } from "./bulbs";
 import { seasonFor, seasonalModeFrom, type Season, type SeasonalMode, type SeasonId } from "./seasons";
+import { BULB_STYLE, storedBulbStyle } from "./wire";
 
 /** Only "off" is stored; nothing stored (or an older "calm" or "lively") is on. */
 const KEY = "rye-seasonal";
@@ -64,6 +66,55 @@ export function useSeasonalMode(): SeasonalMode {
 /** Whether the decorations are on. */
 export function useSeasonalOn(): boolean {
   return useSeasonalMode() !== "off";
+}
+
+/**
+ * The Christmas string's bulbs (bulbs.ts), per browser: a click on a bulb hangs the next style, and Settings →
+ * Advanced → Seasonal decorations picks one. Nothing stored, or an unknown value, is `BULB_STYLE`.
+ */
+const BULB_KEY = "rye-season-bulb";
+const BULB_CHANGED = "rye-season-bulb-changed";
+
+export function readBulbStyle(): BulbStyle {
+  try {
+    return storedBulbStyle(localStorage.getItem(BULB_KEY));
+  } catch {
+    return BULB_STYLE;
+  }
+}
+
+export function setBulbStyle(style: BulbStyle): void {
+  try {
+    localStorage.setItem(BULB_KEY, style);
+  } catch {
+    // Private mode: the change lasts for this page only.
+  }
+  window.dispatchEvent(new CustomEvent(BULB_CHANGED, { detail: style }));
+}
+
+/** Hangs the next style after the one up now. */
+export function cycleBulbStyle(current: BulbStyle = readBulbStyle()): BulbStyle {
+  const next = nextBulbStyle(current);
+  setBulbStyle(next);
+  return next;
+}
+
+/** The bulbs on the string, following changes here and in other tabs. */
+export function useBulbStyle(): BulbStyle {
+  const [style, setStyle] = useState(readBulbStyle);
+  useEffect(() => {
+    const here = (e: Event) => setStyle((e as CustomEvent<BulbStyle>).detail);
+    const elsewhere = (e: StorageEvent) => {
+      if (e.key === BULB_KEY || e.key === null) setStyle(readBulbStyle());
+    };
+    window.addEventListener(BULB_CHANGED, here);
+    window.addEventListener("storage", elsewhere);
+    return () => {
+      window.removeEventListener(BULB_CHANGED, here);
+      window.removeEventListener("storage", elsewhere);
+    };
+  }, []);
+  return style;
 }
 
 /** Whether the system asks for reduced motion, following it as it changes. */
