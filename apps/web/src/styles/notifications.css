@@ -1,0 +1,47 @@
+/* Notifications: the chat-row "waiting for you" dot, the one-time nudge, and Settings → General → Notifications. */
+
+/* A chat waiting on a question or approval must not be mistaken for an unread one (the user asked): unread is a
+   small filled dot in the accent; waiting is an amber dot inside a ring that pulses slowly. Colour, shape and motion
+   all differ, so it still reads apart for colour-blind users and under reduced motion (the ring stays, still). The
+   ring is an outline with an offset, so the gap shows whatever the row's background is. */
+.sidebar-unread.sidebar-waiting {
+  margin: 0 4px;
+  background: var(--indicator-warn);
+  outline: 1.5px solid var(--indicator-warn);
+  outline-offset: 2px;
+  animation: sidebar-waiting-pulse 1.8s ease-in-out infinite;
+}
+@keyframes sidebar-waiting-pulse {
+  0%, 100% { outline-color: var(--indicator-warn); }
+  50% { outline-color: color-mix(in srgb, var(--indicator-warn) 20%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-unread.sidebar-waiting { animation: none; }
+}
+
+/* The nudge sits in the window's bottom right corner, where the folder toast does, and above it only when both show.
+   The nudge is itself a .folder-toast, so the lift must look for the folder toast's own region: matching any
+   .folder-toast lifted the nudge every time, leaving it floating above the composer. */
+.notify-nudge-region {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 600;
+}
+body:has(.folder-toast-region .folder-toast) .notify-nudge-region { bottom: 140px; }
+
+.notify-nudge .folder-toast-actions { flex-wrap: wrap; }
+
+/* Settings: the permission line under the master switch, and the per-type list indented under it. */
+.settings-notify-status { margin: 8px 0 0; }
+.settings-notify-types { margin-top: 10px; }
+.settings-notify-types[aria-disabled="true"] .settings-task-text { opacity: 0.55; }
+
+@media (max-width: 767px) {
+  .notify-nudge-region {
+    left: 16px;
+    right: 16px;
+    bottom: calc(16px + env(safe-area-inset-bottom));
+  }
+  .notify-nudge-region .folder-toast { width: auto; max-width: none; }
+}

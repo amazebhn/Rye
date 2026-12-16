@@ -1,0 +1,431 @@
+:root {
+  /*
+   * Accent presets (Settings → Appearance). The accent tokens below point at blue; data-accent on <html>
+   * (utils/theme.ts) repoints them, in the rules after the dark palette. Each has a light value here and a
+   * dark one further down. Light values are no fainter than blue on any surface; dark ones clear 4.5:1 on all.
+   */
+  --accent-blue:         #2383e2;
+  --accent-blue-alt:     #0b6bcb;
+  --accent-graphite:     #5f5e5a;
+  --accent-graphite-alt: #37352f;
+  --accent-green:        #16855a;
+  --accent-green-alt:    #0e6b47;
+  --accent-teal:         #0e8594;
+  --accent-teal-alt:     #086b78;
+  --accent-purple:       #7c5cd6;
+  --accent-purple-alt:   #6443bd;
+  --accent-pink:         #d1447f;
+  --accent-pink-alt:     #b3306a;
+  --accent-orange:       #c8620d;
+  --accent-orange-alt:   #a84e06;
+
+  /* Sidebar palette (Notion off-white) */
+  --color-bg:            #f7f7f5;
+  --color-surface:       #efeeec;
+  --color-surface-alt:   #e9e8e4;
+  --color-border-subtle: #f1f0ee;
+  --color-border:        #e8e7e3;
+  --color-fg-faint:      #b4b3ad;
+  --color-fg-dim:        #918f8a;
+  --color-fg-muted:      #6b6a64;
+  --color-fg-light:      #4a4946;
+  --color-fg:            #37352f;
+  --color-accent:        var(--accent-blue);
+  --color-code:          #eb5757;
+  --color-success:       #0f7b6c;
+  --color-success-bg:    #ddedea;
+  --color-danger:        #e03e3e;
+  --color-danger-hover:  #c93434;
+  --color-danger-bg:     #fbe4e4;
+  --color-on-danger:     #ffffff; /* text on a solid --color-danger fill */
+
+  /* Floating sidebar menu */
+  --sidebar-menu-bg:             var(--main-bg);
+  --sidebar-menu-fg:             var(--color-fg);
+  --sidebar-menu-fg-disabled:    var(--color-fg-faint);
+  --sidebar-menu-border:         var(--color-border);
+  --sidebar-menu-hover:          var(--color-surface);
+  --sidebar-menu-trigger-bg:     var(--color-surface-alt);
+  --sidebar-menu-danger:         var(--color-danger);
+  --sidebar-menu-danger-hover:   var(--color-danger-bg);
+  --sidebar-menu-focus:          var(--color-accent);
+  --sidebar-menu-shadow:         0 14px 36px rgba(55, 53, 47, 0.14), 0 2px 8px rgba(55, 53, 47, 0.08);
+
+  /* Main content area (Notion white) */
+  --main-bg:             #ffffff;
+  --main-surface:        #f7f6f3;
+  --main-surface-alt:    #f1f0ed;
+  --main-border:         #ecebe7;
+  --main-border-subtle:  #f3f2ef;
+  --main-fg:             #37352f;
+  --main-fg-muted:       #6b6a64;
+  --main-fg-faint:       #b4b3ad;
+  --main-accent:         var(--accent-blue);
+  --main-accent-alt:     var(--accent-blue-alt);
+  --main-code-bg:        #f7f6f3;
+  --main-code:           #eb5757;
+  --main-success:        #0f7b6c;
+  --main-primary-hover:  #000000;
+  --main-ai-accent:      #6366f1;
+  --main-warning:        #b4600d;
+  --main-warning-bg:     #fdf1e1;
+  --main-warning-text:   #956400;
+
+  /* Find in a chat or note (styles/find-bar.css): every match a warm tint, the current one a solid orange,
+     like a browser's own find. Not the accent, so they read the same with every accent preset. Text on each
+     clears 4.5:1 (9.9 and 5.2); the two tints are 4.2:1 apart. */
+  --find-match:          #fde68a;
+  --find-match-fg:       #37352f;
+  --find-current:        #c2410c;
+  --find-current-fg:     #ffffff;
+
+  /* A board's cards (styles/board.css), after Wren's: white cards with a hairline and a soft shadow on a light grey
+     board, an inset well for previews (sunk), the plain sheets behind a pile's cover (back), the selected card ringed
+     in ink. */
+  --board-canvas:        #f4f4f4;
+  --board-card:          #ffffff;
+  --board-card-sunk:     #f3f4f6;
+  --board-card-back:     #f6f6f6;
+  --board-card-line:     #e4e4e4;
+  --board-card-line-subtle: #eeeeee;
+  --board-card-line-selected: #1a1a1a;
+  --board-card-shadow:   0 2px 14px rgba(0, 0, 0, 0.06);
+  --board-card-shadow-lift: 0 14px 34px rgba(0, 0, 0, 0.12);
+  --board-card-shadow-subtle: 0 1px 6px rgba(0, 0, 0, 0.04);
+  /* A picture card's name over its foot on hover: white on a dark fade (any picture). */
+  --board-photo-cap:     rgba(0, 0, 0, 0.55);
+  --board-photo-cap-fg:  #ffffff;
+  /* Note tones (Wren's): yellow (the default, dark text), rose, teal and green (white text, over 5:1), plain (the
+     card). Stored as yellow (""), pink, blue, green, plain. */
+  --note-yellow:         #f3dc7a;
+  --note-yellow-fg:      #1f1c12;
+  --note-pink:           #9f5782;
+  --note-pink-fg:        #ffffff;
+  --note-blue:           #0c7b7c;
+  --note-blue-fg:        #ffffff;
+  --note-green:          #3f7d43;
+  --note-green-fg:       #ffffff;
+  --note-plain:          #ffffff;
+  --note-plain-fg:       #1a1a1a;
+
+  /* The board's surface (styles/board.css): the dot grid, arrows, the dots on a card's sides to draw one from (Wren's
+     greys, neutral rather than warm). Arrows clear 4.5:1 on the board. */
+  --board-dot:           #b0b0b0;
+  --board-link:          #555555;
+  --board-link-strong:   #1a1a1a;
+  --board-port-bg:       #ffffff;
+  /* The board's floating chrome (Wren's `.glass`): the dock, the zoom corner, the pills over the board, an opened
+     stack's bar. Frosted near-white with a hairline; a button's hover and pressed tints; Wren's ink. */
+  --board-glass:         rgba(252, 252, 252, 0.8);
+  --board-glass-line:    rgba(0, 0, 0, 0.07);
+  --board-glass-shadow:  0 10px 30px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.05);
+  --board-hover:         rgba(17, 24, 39, 0.05);
+  --board-active:        rgba(17, 24, 39, 0.1);
+  --board-ink:           #1a1a1a;
+  --board-ink-2:         #555555;
+
+  /* Code diffs (components/code/DiffView): line and gutter tints, the +/− sign, line numbers on a tinted
+     gutter, and the ± counts on plain surfaces. Text on the tints and every sign/number clear 4.5:1. */
+  --diff-add-bg:         #e7f5ec;
+  --diff-add-gutter:     #d5eedd;
+  --diff-add-sign:       #116329;
+  --diff-add-num:        #3d6b4c;
+  --diff-add-fg:         #11743a;
+  --diff-del-bg:         #fdecea;
+  --diff-del-gutter:     #f9dcd8;
+  --diff-del-sign:       #a4251d;
+  --diff-del-num:        #8a3b35;
+  --diff-del-fg:         #b42318;
+
+  /* Approval prompt choices */
+  --main-approve-selected: #24231f;
+  --main-deny-fg:          #9f3f3b;
+  --main-deny-bg:          #fdf6f5;
+  --main-deny-border:      #d9b5b2;
+
+  /* Environment status dots */
+  --env-dot-safe:        #22c55e;
+  --env-dot-semi:        #f97316;
+  --env-dot-prod:        #ef4444;
+
+  /* Status marks: small dots, rings and arcs (the connection ring, chat rows' waiting/failed dots). Their own tokens,
+     apart from the text colours above, so the dark theme can make them calmer without making status text harder to
+     read (the user found them brighter and more saturated than needed on dark). */
+  --indicator-ok:        var(--color-success);
+  --indicator-fail:      var(--color-danger);
+  --indicator-warn:      var(--main-warning);
+
+  /* Seasonal decorations (components/seasonal/, seasonal.css): Christmas fairy lights (the classic multicolour string)
+     on a fir garland with gold tinsel, their caps and glints, holly, baubles, Halloween bats. Vivid pixel art: fully
+     saturated and a little deep, so they read as coloured light on a white page instead of washing out to pastel; each
+     hue kept well apart from its neighbours. */
+  --seasonal-bulb-red:   #f2141f;
+  --seasonal-bulb-green: #00b33c;
+  --seasonal-bulb-gold:  #ffaa00;
+  --seasonal-bulb-blue:  #0058f0;
+  --seasonal-bulb-orange: #ff5e00;
+  --seasonal-shine:      #ffffff;
+  /* Holly a brighter, yellower green than the fir, so the sprigs stand out from the garland (the user: they blended in). */
+  --seasonal-holly:      #4f9e12;
+  --seasonal-holly-berry: #d6001f;
+  --seasonal-garland:    #0b5d3a;
+  --seasonal-garland-tip: #2e9e6a;
+  --seasonal-cap:        #8a93a3;
+  --seasonal-bat:        #4a1f85;
+  --seasonal-bat-eye:    #ff7a00;
+  /* Snow on a white page: a pale icy blue, or it wouldn't show at all. */
+  --seasonal-snow:       #9fb6d3;
+
+  /* Typography */
+  --font-ui:             'Allo', 'Inter', 'Lato', -apple-system, BlinkMacSystemFont, sans-serif;
+
+  /* Radius scale */
+  --radius-xs:           4px;
+  --radius-sm:           6px;
+  --radius-md:           8px;
+  --radius-lg:           10px;
+  --radius-xl:           12px;
+  --radius-2xl:          16px;
+  --radius-pill:         999px;
+
+  /* Chart series, in fixed order (never cycled). Checked for colorblind separation as a set. */
+  --chart-1:             #2a78d6;
+  --chart-2:             #eb6834;
+  --chart-3:             #1baf7a;
+  --chart-4:             #eda100;
+  --chart-5:             #e87ba4;
+  --chart-6:             #008300;
+  --chart-7:             #6250d6;
+  --chart-8:             #e34948;
+
+  /* Elevation */
+  --shadow-xs:           0 1px 2px rgba(16, 24, 40, 0.05);
+  --shadow-sm:           0 4px 14px -6px rgba(16, 24, 40, 0.16);
+  --shadow-md:           0 6px 18px -10px rgba(16, 24, 40, 0.16);
+  --shadow-lg:           0 14px 36px -16px rgba(16, 24, 40, 0.24);
+  --shadow-popover:      0 4px 16px rgba(15, 23, 42, 0.08);
+  --shadow-dialog:       0 1px 2px rgba(15, 23, 42, 0.06), 0 16px 36px -8px rgba(15, 23, 42, 0.22);
+  --shadow-modal:        0 0 0 1px rgba(16, 24, 40, 0.06), 0 4px 8px -2px rgba(16, 24, 40, 0.06), 0 24px 48px -12px rgba(16, 24, 40, 0.22);
+  --shadow-float:        0 12px 28px -8px rgba(16, 24, 40, 0.22), 0 2px 6px rgba(16, 24, 40, 0.06); /* menus and pickers over content */
+  --scrim:               rgba(16, 24, 40, 0.42); /* backdrop behind modals and the search dialog */
+
+  /* Focus rings */
+  --focus-ring-soft:     0 0 0 3px color-mix(in srgb, var(--main-accent) 9%, transparent);
+  --focus-ring:          0 0 0 3px color-mix(in srgb, var(--main-accent) 16%, transparent);
+}
+
+/*
+ * Dark palette. utils/theme.ts sets data-theme on <html> from the stored preference (system / light / dark).
+ * Warm neutral greys to match the light theme. Surfaces get lighter as they rise: sidebar < content < cards < hover.
+ * Text tiers are checked against every surface they sit on: fg and muted at 4.5:1 or better, faint and dim at 3:1.
+ * Screen only: paper always gets the light palette (a dark page prints pale text on white; styles/print.css).
+ */
+@media screen {
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Accent presets */
+  --accent-blue:         #5ea8f2;
+  --accent-blue-alt:     #86bdf6;
+  --accent-graphite:     #c4c1b9;
+  --accent-graphite-alt: #dedbd4;
+  --accent-green:        #5cc292;
+  --accent-green-alt:    #86d4ae;
+  --accent-teal:         #4fc0cf;
+  --accent-teal-alt:     #7fd3de;
+  --accent-purple:       #a995f0;
+  --accent-purple-alt:   #c2b3f6;
+  --accent-pink:         #f083ae;
+  --accent-pink-alt:     #f5a6c5;
+  --accent-orange:       #f0975a;
+  --accent-orange-alt:   #f5b285;
+
+  /* Sidebar */
+  --color-bg:            #171615;
+  --color-surface:       #232220;
+  --color-surface-alt:   #2d2c29;
+  --color-border-subtle: #1f1e1c;
+  --color-border:        #302f2b;
+  --color-fg-faint:      #85827a;
+  --color-fg-dim:        #96938b;
+  --color-fg-muted:      #aaa79f;
+  --color-fg-light:      #cbc8c1;
+  --color-fg:            #e8e6e0;
+  --color-accent:        var(--accent-blue);
+  --color-code:          #f0887e;
+  --color-success:       #54b9a5;
+  --color-success-bg:    #1c332e;
+  --color-danger:        #f1736c;
+  --color-danger-hover:  #f48c86;
+  --color-danger-bg:     #3b201f;
+  --color-on-danger:     #1d1c1a;
+
+  /* Status marks, calmer than the text colours (still 3:1 or more on every dark surface). */
+  --indicator-ok:        #5f9f84;
+  --indicator-fail:      #c86a62;
+  --indicator-warn:      #c9965a;
+  --env-dot-safe:        #5f9f84;
+  --env-dot-semi:        #c98a52;
+  --env-dot-prod:        #c86a62;
+
+  /* Seasonal decorations: lit brighter on dark, still fully saturated; the bats a vivid violet so they show. */
+  --seasonal-bulb-red:   #ff3340;
+  --seasonal-bulb-green: #22e868;
+  --seasonal-bulb-gold:  #ffcc00;
+  --seasonal-bulb-blue:  #2f86ff;
+  --seasonal-bulb-orange: #ff7a14;
+  --seasonal-shine:      #ffffff;
+  --seasonal-holly:      #8bd63a;
+  --seasonal-holly-berry: #ff2a4d;
+  --seasonal-garland:    #19734f;
+  --seasonal-garland-tip: #3fbf86;
+  --seasonal-cap:        #c3cad6;
+  --seasonal-bat:        #9a5cf0;
+  --seasonal-bat-eye:    #ffb000;
+  --seasonal-snow:       #e6eefa;
+
+  /* Main content area */
+  --main-bg:             #1d1c1a;
+  --main-surface:        #272623;
+  --main-surface-alt:    #31302c;
+  --main-border:         #3a3834;
+  --main-border-subtle:  #2c2b28;
+  --main-fg:             #e8e6e0;
+  --main-fg-muted:       #aaa79f;
+  --main-fg-faint:       #85827a;
+  --main-accent:         var(--accent-blue);
+  --main-accent-alt:     var(--accent-blue-alt);
+  --main-code-bg:        #272623;
+  --main-code:           #f0887e;
+  --main-success:        #54b9a5;
+  --main-primary-hover:  #ffffff;
+  --main-ai-accent:      #9395f5;
+  --main-warning-text:   #e3b15e;
+
+  /* Find: a deep amber for every match, bright amber with dark text for the current one. Text 6.5 and
+     10.2:1; the tints 4.4:1 apart. */
+  --find-match:          #6b5310;
+  --find-match-fg:       #f3f1ec;
+  --find-current:        #fbbf24;
+  --find-current-fg:     #1d1c1a;
+
+  /* A board's cards: a step lighter than a darker board, a faint top highlight in the shadow (Wren's dark cards). */
+  --board-canvas:        #0a0a0a;
+  --board-card:          #161616;
+  --board-card-sunk:     #0f0f0f;
+  --board-card-back:     #121212;
+  --board-card-line:     #2b2b2b;
+  --board-card-line-subtle: #1e1e1e;
+  --board-card-line-selected: #e5e5e5;
+  --board-card-shadow:   inset 0 1px 0 rgba(255, 255, 255, 0.045), 0 2px 14px rgba(0, 0, 0, 0.45);
+  --board-card-shadow-lift: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 16px 38px rgba(0, 0, 0, 0.6);
+  --board-card-shadow-subtle: 0 1px 8px rgba(0, 0, 0, 0.3);
+  --board-photo-cap:     rgba(0, 0, 0, 0.6);
+  --board-photo-cap-fg:  #ffffff;
+  /* Note tones: the same deep tones with white text; yellow dimmed a little, dark text; plain is the card. */
+  --note-yellow:         #dcc56a;
+  --note-yellow-fg:      #1a1709;
+  --note-pink:           #9f5782;
+  --note-pink-fg:        #ffffff;
+  --note-blue:           #0c7b7c;
+  --note-blue-fg:        #ffffff;
+  --note-green:          #3f7d43;
+  --note-green-fg:       #ffffff;
+  --note-plain:          #161616;
+  --note-plain-fg:       #e5e5e5;
+
+  /* The board: near-black as Wren's (a step lighter, beside Rye's chat column), dots a step above it, arrows over
+     4.5:1 on it. */
+  --board-dot:           #2e2e2e;
+  --board-link:          #a0a0a0;
+  --board-link-strong:   #e5e5e5;
+  --board-port-bg:       #161616;
+  /* The floating chrome: frosted near-black with a faint light hairline (Wren's dark `.glass`). */
+  --board-glass:         rgba(22, 22, 22, 0.82);
+  --board-glass-line:    rgba(255, 255, 255, 0.08);
+  --board-glass-shadow:  0 12px 34px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.07);
+  --board-hover:         rgba(255, 255, 255, 0.07);
+  --board-active:        rgba(255, 255, 255, 0.12);
+  --board-ink:           #e5e5e5;
+  --board-ink-2:         #b4b4b4;
+
+  /* Code diffs */
+  --diff-add-bg:         #1c3324;
+  --diff-add-gutter:     #234030;
+  --diff-add-sign:       #7ee2a0;
+  --diff-add-num:        #a9d9b8;
+  --diff-add-fg:         #6fd69a;
+  --diff-del-bg:         #3b2120;
+  --diff-del-gutter:     #4a2826;
+  --diff-del-sign:       #ff9a91;
+  --diff-del-num:        #e6b3ae;
+  --diff-del-fg:         #f58b82;
+
+  /* Approval prompt choices */
+  --main-approve-selected: #ffffff;
+  --main-deny-fg:          #ee9a94;
+  --main-deny-bg:          #2b1f1e;
+  --main-deny-border:      #6b3f3c;
+
+  /* Elevation: black shadows read weakly on dark, so they are heavier and the modal keeps a light hairline. */
+  --shadow-xs:           0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-sm:           0 4px 14px -6px rgba(0, 0, 0, 0.5);
+  --shadow-md:           0 6px 18px -10px rgba(0, 0, 0, 0.55);
+  --shadow-lg:           0 14px 36px -16px rgba(0, 0, 0, 0.65);
+  --shadow-popover:      0 4px 16px rgba(0, 0, 0, 0.4);
+  --shadow-dialog:       0 1px 2px rgba(0, 0, 0, 0.3), 0 16px 36px -8px rgba(0, 0, 0, 0.6);
+  --shadow-modal:        0 0 0 1px rgba(255, 255, 255, 0.06), 0 4px 8px -2px rgba(0, 0, 0, 0.3), 0 24px 48px -12px rgba(0, 0, 0, 0.65);
+  --shadow-float:        0 12px 28px -8px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.3);
+  --scrim:               rgba(0, 0, 0, 0.6);
+
+  /* Focus rings */
+  --focus-ring-soft:     0 0 0 3px color-mix(in srgb, var(--main-accent) 18%, transparent);
+  --focus-ring:          0 0 0 3px color-mix(in srgb, var(--main-accent) 30%, transparent);
+
+  /* Chart series: validated as a set, keep the order. */
+  --chart-1:             #3987e5;
+  --chart-2:             #d95926;
+  --chart-3:             #199e70;
+  --chart-4:             #c98500;
+  --chart-5:             #d55181;
+  --chart-6:             #0ca30c;
+  --chart-7:             #9085e9;
+  --chart-8:             #e66767;
+
+  /* Floating sidebar menu: one step above the content surface */
+  --sidebar-menu-bg:             #262522;
+  --sidebar-menu-fg:             #eeece6;
+  --sidebar-menu-fg-disabled:    #8f8c85;
+  --sidebar-menu-border:         rgba(255, 255, 255, 0.08);
+  --sidebar-menu-hover:          #34332f;
+  --sidebar-menu-trigger-bg:     #2d2c29;
+  --sidebar-menu-danger:         #f58279;
+  --sidebar-menu-danger-hover:   rgba(241, 115, 108, 0.14);
+  --sidebar-menu-focus:          rgba(255, 255, 255, 0.7);
+  --sidebar-menu-shadow:         0 18px 44px rgba(0, 0, 0, 0.38), 0 2px 8px rgba(0, 0, 0, 0.22);
+
+  --main-warning:        #f0a95a;
+  --main-warning-bg:     rgba(230, 150, 60, 0.14);
+}
+}
+
+/*
+ * The chosen accent. No attribute means blue. Each rule repoints the accent tokens at a preset, whose own
+ * light and dark values are set above, so one rule serves both themes. The dark selector is repeated so the
+ * rule outranks the dark palette (which sets the same tokens) wherever it sits in the file.
+ */
+:root[data-accent="graphite"], :root[data-theme="dark"][data-accent="graphite"] { --color-accent: var(--accent-graphite); --main-accent: var(--accent-graphite); --main-accent-alt: var(--accent-graphite-alt); }
+:root[data-accent="green"],    :root[data-theme="dark"][data-accent="green"]    { --color-accent: var(--accent-green);    --main-accent: var(--accent-green);    --main-accent-alt: var(--accent-green-alt); }
+:root[data-accent="teal"],     :root[data-theme="dark"][data-accent="teal"]     { --color-accent: var(--accent-teal);     --main-accent: var(--accent-teal);     --main-accent-alt: var(--accent-teal-alt); }
+:root[data-accent="purple"],   :root[data-theme="dark"][data-accent="purple"]   { --color-accent: var(--accent-purple);   --main-accent: var(--accent-purple);   --main-accent-alt: var(--accent-purple-alt); }
+:root[data-accent="pink"],     :root[data-theme="dark"][data-accent="pink"]     { --color-accent: var(--accent-pink);     --main-accent: var(--accent-pink);     --main-accent-alt: var(--accent-pink-alt); }
+:root[data-accent="orange"],   :root[data-theme="dark"][data-accent="orange"]   { --color-accent: var(--accent-orange);   --main-accent: var(--accent-orange);   --main-accent-alt: var(--accent-orange-alt); }
+
+html,
+body {
+    margin: 0;
+    padding: 0;
+    /* The app is a fixed frame: the page itself never rubber-bands (macOS, iOS). Scroll areas inside it,
+       such as the chat's message list, keep their own elastic overscroll. */
+    overscroll-behavior: none;
+}

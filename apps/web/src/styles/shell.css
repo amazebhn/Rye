@@ -1,0 +1,1482 @@
+/* ── Sidebar ─────────────────────────────────────────────────────────────── */
+
+.sidebar {
+  width: 18rem;
+  flex-shrink: 0;
+  border-right: 1px solid var(--color-border);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--color-bg);
+}
+/* Desktop collapse/expand: the sidebar slides in from the left edge (its contents keep their width, so
+   nothing reflows) while the chat eases over beside it; collapsing runs it backwards, then App unmounts it. */
+.sidebar.is-entering { animation: sidebar-slide-in 0.2s cubic-bezier(0.2, 0, 0, 1); }
+.sidebar.is-leaving { animation: sidebar-slide-out 0.16s cubic-bezier(0.3, 0, 0.8, 0.15) forwards; }
+@keyframes sidebar-slide-in {
+  from { margin-left: calc(-18rem - 1px); }
+  to { margin-left: 0; }
+}
+@keyframes sidebar-slide-out {
+  from { margin-left: 0; }
+  to { margin-left: calc(-18rem - 1px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar.is-entering,
+  .sidebar.is-leaving { animation: none; }
+}
+
+.sidebar-header {
+  padding: 10px 8px 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--color-bg);
+}
+
+/*
+ * The sidebar toggle, open and collapsed, on a wider screen (a phone has its own sizes below). One 30px button
+ * like the top bars' other controls. Open, the sidebar's header is the chat header's height (55px), so the
+ * wordmark and the close button sit level with the chat's title and controls. Collapsed, the open button is in
+ * one place on every page: its left edge 10px from the window, which puts its icon in the column the sidebar's
+ * nav icons were in, centred in whatever top bar holds it (all 55px) or, on a list page, where a top bar would
+ * centre it. A toggle moves nothing on the page.
+ */
+@media (min-width: 768px) {
+  .sidebar:not(.sidebar--drawer) .sidebar-header { min-height: 55px; padding: 0 8px; box-sizing: border-box; }
+  .sidebar-collapse-btn,
+  .sidebar-toggle-btn {
+    flex-shrink: 0;
+    width: 30px;
+    height: 30px;
+    display: inline-grid;
+    place-items: center;
+    padding: 0;
+    border-radius: var(--radius-md);
+  }
+  .sidebar-collapse-btn { color: var(--color-fg-muted); }
+  .sidebar-collapse-btn:hover { background: var(--color-surface); color: var(--color-fg); }
+  .sidebar-toggle-btn { color: var(--main-fg-muted); }
+  .sidebar-toggle-btn:hover { background: var(--main-surface); color: var(--main-fg); }
+  .chat-header > .sidebar-toggle-btn { margin-left: -18px; }
+  .sop-panel-header > .sidebar-toggle-btn { margin-left: -10px; }
+  /* Every top bar is the chat header's 55px (Settings', an opened SOP's or agent's), so the sidebar's header lines
+     up with all of them; list pages start their header where a Settings heading starts (list-page.css). */
+  .sop-panel-header { min-height: 55px; box-sizing: border-box; }
+}
+
+.sidebar-wordmark {
+  font-family: var(--font-ui);
+  font-weight: 600;
+  color: var(--color-fg);
+  font-size: 14px;
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: var(--radius-xs);
+  cursor: default;
+}
+
+/* The logo (assets/rye.svg, the favicon), beside the name. The file draws its own rounded square. */
+.sidebar-logo {
+  display: block;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+}
+
+.sidebar-section {
+  flex-shrink: 0;
+  padding: 2px 0;
+}
+
+.sidebar-chats-section {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  margin-top: 12px;
+}
+/* Recent notes in a section of their own (Settings → General → Sidebar): above Chats, rows like chat rows. */
+.sidebar-notes-section { margin-top: 12px; }
+/* The chat list's own inset (.sidebar-list), so note rows line up with chat rows. */
+.sidebar-notes-list { display: flex; flex-direction: column; gap: 1px; padding: .2rem .25rem; }
+
+/* Chat search dialog: a wide panel in the middle of the window with the field, results and key hints. */
+.chat-search-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 650;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 24px;
+  background: var(--scrim);
+  font-family: var(--font-ui);
+  animation: chat-search-fade 0.12s ease-out;
+}
+/* One fixed height, so neither switching type nor results arriving moves the footer (the field and tabs are at the top). */
+.chat-search-dialog {
+  width: 680px;
+  max-width: 100%;
+  height: min(600px, 78vh);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--radius-xl);
+  background: var(--main-bg);
+  color: var(--main-fg);
+  box-shadow: var(--shadow-modal);
+  animation: chat-search-rise 0.14s ease-out;
+}
+@keyframes chat-search-fade { from { opacity: 0; } }
+@keyframes chat-search-rise { from { opacity: 0; transform: translateY(6px); } }
+@media (prefers-reduced-motion: reduce) {
+  .chat-search-overlay,
+  .chat-search-dialog { animation: none; }
+}
+
+/* The dialog's two faces: the search, and (Tab) just a floating chat input. The search keeps the fixed box, centred;
+   composing, the box gives up its frame (no surface, shadow or height) and only the input shows, the chat's docked
+   composer at its own size, centred on the window's optical middle (its middle about 40% down; it grows downward as
+   text is added), with one quiet line of keys under it. The overlay is fixed, so nothing behind it moves. A switch
+   glides the dialog from one place to the other (ChatSearch's `glide`, none under reduced motion) and each face
+   fades in as it shows. */
+.chat-search-overlay.is-composing {
+  align-items: flex-start;
+  padding-top: max(24px, calc(40vh - 50px));
+}
+.chat-search-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.chat-search-view[hidden] { display: none; }
+.chat-search-dialog.is-composing {
+  height: auto;
+  overflow: visible;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.chat-search-compose { display: flex; flex-direction: column; align-items: stretch; }
+/* The docked composer without the dock: no rule, inset or page background round it, and a floating shadow. */
+.chat-search-compose .input-bar-wrap { padding: 0; border-top: 0; background: transparent; }
+.chat-search-compose .input-bar { max-width: none; }
+.chat-search-compose .input-box { box-shadow: var(--shadow-modal); }
+.chat-search-compose .input-box:focus-within { box-shadow: var(--focus-ring-soft), var(--shadow-modal); }
+/* Its middle is above the window's, so there is always more room under it than over it: its menus open downward,
+   no taller than that room (the box's foot is at 60vh + 50px less its own ~100px from the window's foot). */
+.chat-search-compose .attach-menu-pop,
+.chat-search-compose .mention-popover {
+  top: calc(100% + 6px);
+  bottom: auto;
+  transform-origin: top left;
+}
+.chat-search-compose .mention-popover {
+  max-height: min(380px, calc(60vh - 72px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+/* The + menu and the model picker hang from their buttons, which sit 9px above the box's foot: clear the box. */
+.chat-search-compose .attach-menu-pop,
+.chat-search-compose .model-select-menu { top: calc(100% + 15px); }
+.chat-search-compose .model-select-menu {
+  bottom: auto;
+  max-height: min(320px, calc(60vh - 80px));
+  overscroll-behavior: contain;
+}
+/* One quiet line of keys, on a small pill so it reads on the backdrop in both themes. */
+.chat-search-compose-hints {
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 10px;
+  padding: 3px 4px 3px 12px;
+  border-radius: 999px;
+  background: var(--main-bg);
+  box-shadow: var(--shadow-xs);
+  color: var(--main-fg-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.chat-search-compose-hints > span { display: inline-flex; align-items: center; gap: 4px; }
+.chat-search-compose-hints kbd { height: 18px; min-width: 18px; font-size: 11px; }
+.chat-search-touch-only { display: none; }
+.chat-search-view.is-swapped,
+.chat-search-compose.is-swapped { animation: chat-search-swap 0.14s ease-out; }
+@keyframes chat-search-swap { from { opacity: 0; transform: translateY(4px); } }
+@media (prefers-reduced-motion: reduce) {
+  .chat-search-view.is-swapped,
+  .chat-search-compose.is-swapped { animation: none; }
+}
+/* "Back to search": the line's last item, a text button (Shift+Tab and Esc do the same). */
+.chat-search-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px 0 4px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--main-fg-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.chat-search-back:hover { background: var(--main-surface); color: var(--main-fg); }
+.chat-search-back:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+
+.chat-search-field {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 16px;
+  height: 54px;
+  border-bottom: 1px solid var(--main-border);
+  color: var(--main-fg-muted);
+}
+.chat-search-field input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--main-fg);
+  font: inherit;
+  font-size: 16px;
+}
+.chat-search-field input::placeholder { color: var(--main-fg-faint); }
+.chat-search-dialog kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  box-sizing: border-box;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-xs);
+  background: var(--main-surface);
+  color: var(--main-fg-muted);
+  font: inherit;
+  font-size: 12px;
+}
+
+/* The type tabs (All, Chats, Notes, Tasks, Agents): quiet words in a row under the field, no track or frame (the user
+   found the segmented control too heavy here; Claude's search reads this way). The chosen one is the foreground
+   colour on a small pill of the surface the active result row uses; the rest are muted. A pill rather than an
+   underline: an underline needs a rule to sit on, which brings back the frame, and a 2px line under a word is a
+   faint mark on a dark theme. Every tab keeps its box whichever is chosen (same weight, same padding), so nothing
+   moves. The words start where the section labels' do (the list's 8px + their 10px). On a narrow screen the row
+   scrolls sideways inside itself, never the page. */
+.chat-search-tabs {
+  flex-shrink: 0;
+  display: flex;
+  padding: 8px 9px 2px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+.chat-search-tabs::-webkit-scrollbar { display: none; }
+.chat-search-tablist { display: flex; flex-shrink: 0; gap: 2px; }
+.chat-search-tab {
+  height: 26px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--main-fg-muted);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.chat-search-tab:hover { color: var(--main-fg); }
+.chat-search-tab.is-active {
+  background: var(--main-surface-alt);
+  color: var(--main-fg);
+}
+
+/* Shown in the field while a search is running. */
+.chat-search-spinner {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--main-border);
+  border-top-color: var(--main-fg-muted);
+  border-radius: 50%;
+  animation: chat-search-spin 0.7s linear infinite;
+}
+@keyframes chat-search-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .chat-search-spinner { animation: none; }
+}
+/* Results from the previous query, kept on screen (dimmed) so the list doesn't blink while typing. */
+.chat-search-section.is-stale { opacity: 0.55; }
+/* One kind of result (chats, agents, ...) under its own label. */
+.chat-search-section + .chat-search-section,
+.chat-search-section + .chat-search-more {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--main-border);
+}
+.chat-search-section > .chat-search-hit:last-child { padding-bottom: 2px; }
+
+/* A section heading kept for screen readers only (the "New chat" row explains itself). */
+.chat-search-group--hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+/* "New chat": an action row, drawn like a chat row. */
+.chat-search-list [data-kind="action"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-md);
+  color: var(--main-fg);
+  font-size: 14px;
+  font-weight: 500;
+}
+.chat-search-list [data-kind="action"] svg { flex-shrink: 0; color: var(--main-fg-faint); }
+
+/* An agent: avatar, name and handle, and a line of what it is for. */
+.chat-search-list [data-kind="agent"] {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--radius-md);
+}
+.chat-search-agent-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.chat-search-agent-name {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--main-fg);
+  font-size: 14px;
+  font-weight: 600;
+}
+.chat-search-agent-name .chat-search-title-text { flex: 0 1 auto; }
+.chat-search-agent-handle {
+  flex-shrink: 0;
+  color: var(--main-fg-faint);
+  font-size: 12px;
+  font-weight: 400;
+}
+.chat-search-agent-detail {
+  overflow: hidden;
+  color: var(--main-fg-muted);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-search-list {
+  flex: 1;
+  min-height: 120px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px;
+}
+.chat-search-empty {
+  padding: 36px 16px;
+  color: var(--main-fg-muted);
+  font-size: 13px;
+  text-align: center;
+}
+.chat-search-group {
+  padding: 4px 10px 6px;
+  color: var(--main-fg-faint);
+  font-size: 12px;
+  font-weight: 500;
+}
+.chat-search-hit { padding: 2px 0 8px; }
+.chat-search-hit + .chat-search-hit {
+  padding-top: 8px;
+  border-top: 1px solid var(--main-border);
+}
+
+/* A chat's title line: a heading above its messages, or the row to open when only the title matched. */
+.chat-search-heading,
+.chat-search-list [data-kind="chat"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-md);
+  color: var(--main-fg);
+  font-size: 14px;
+  font-weight: 600;
+}
+.chat-search-heading svg,
+.chat-search-list [data-kind="chat"] svg {
+  flex-shrink: 0;
+  color: var(--main-fg-faint);
+}
+.chat-search-title-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* A chat's state (ChatStatusMarks), between its title and when it was active, as at the end of its sidebar row. */
+.chat-search-marks { margin-left: 0; }
+.chat-search-when {
+  flex-shrink: 0;
+  color: var(--main-fg-faint);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+/* A matching message, indented under its chat. */
+.chat-search-list [data-kind="message"] {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-left: 14px;
+  padding: 7px 10px;
+  border-radius: var(--radius-md);
+  color: var(--main-fg-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.chat-search-list [data-kind="message"] svg {
+  flex-shrink: 0;
+  margin-top: 4px;
+  color: var(--main-fg-faint);
+}
+/* Two lines of excerpt; the chat itself has the rest. */
+.chat-search-snippet-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.chat-search-role {
+  margin-right: 6px;
+  color: var(--main-fg);
+  font-weight: 600;
+}
+/* Marks a message found by meaning, where no word of the query is highlighted. */
+.chat-search-related {
+  margin-right: 6px;
+  padding: 0 5px;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-pill);
+  color: var(--main-fg-muted);
+  font-size: 12px;
+}
+.chat-search-list [role="option"] { cursor: pointer; }
+.chat-search-list [role="option"].is-active { background: var(--main-surface-alt); }
+.chat-search-list mark {
+  padding: 0 1px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--main-accent) 22%, transparent);
+  color: var(--main-fg);
+}
+.chat-search-more {
+  padding: 2px 10px 0 45px;
+  color: var(--main-fg-faint);
+  font-size: 12px;
+}
+/* "4 more tasks" under All: switches to that type. Under the rows' text, like the line it replaces. */
+.chat-search-more-link {
+  display: block;
+  margin: 2px 0 0;
+  padding: 2px 10px 2px 33px;
+  border: 0;
+  background: none;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.chat-search-more-link:hover { color: var(--main-fg); text-decoration: underline; }
+
+/* A task found through its comments: who wrote it and the matching line, under the title. */
+.chat-search-list [data-kind="chat"].chat-search-task.has-comment { flex-wrap: wrap; row-gap: 2px; }
+.chat-search-task-comment {
+  flex-basis: 100%;
+  min-width: 0;
+  padding-left: 23px;
+  overflow: hidden;
+  color: var(--main-fg-muted);
+  font-size: 13px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-search-task-comment .chat-search-role { margin-right: 4px; }
+
+.chat-search-footer {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 8px 16px;
+  border-top: 1px solid var(--main-border);
+  background: var(--main-surface);
+  color: var(--main-fg-muted);
+  font-size: 12px;
+}
+.chat-search-footer span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.chat-search-footer span.chat-search-count {
+  display: block;
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-search-footer > span:not(.chat-search-count) { flex-shrink: 0; }
+
+/* Labels start at the same x as the rows' text (16px in). */
+.sidebar-section-label {
+  padding: 6px 14px 4px 16px;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--color-fg-dim);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.sidebar-section-label .icon-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-xs);
+  color: var(--color-fg-dim);
+  background: transparent;
+  transition: background 0.08s;
+  opacity: 0;
+}
+
+.sidebar-section-label:hover .icon-btn {
+  opacity: 1;
+}
+
+.sidebar-section-label .icon-btn:hover {
+  background: var(--color-surface);
+  color: var(--color-fg);
+}
+
+/* Time group headers in chat list */
+.sidebar-list-group-label {
+  padding: 12px 12px 4px;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--color-fg-dim);
+}
+
+/* Quick access nav items. One row style with the chat rows (.sidebar-item): the same box (8px in from
+   the sidebar's edges, .25rem .5rem padding, 32px, --radius-md, 1px apart), text size and colours.
+   The icon starts where chat titles start, and icon + gap (16 + 8) equals an agent chat's avatar +
+   margin, so the nav text lines up with agent chat names. */
+
+.sidebar-nav-item {
+  box-sizing: border-box;
+  width: calc(100% - 16px);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: .25rem .5rem;
+  margin: 0 8px;
+  background: none;
+  border: none;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  font-size: 13.5px;
+  line-height: 1.35;
+  color: var(--color-fg-light);
+  font-family: var(--font-ui);
+  text-align: left;
+  transition: background 0.08s;
+  min-height: 32px;
+}
+
+.sidebar-nav-item + .sidebar-nav-item { margin-top: 1px; }
+.sidebar-nav-item > svg { flex-shrink: 0; width: 16px; height: 16px; }
+.sidebar-nav-item > .sidebar-sops-count { margin-left: auto; }
+
+.sidebar-nav-item:hover:not(:disabled) {
+  background: var(--color-surface);
+  color: var(--color-fg);
+}
+
+.sidebar-nav-item.active {
+  background: var(--color-surface);
+  color: var(--color-fg);
+  font-weight: 500;
+}
+
+.sidebar-nav-item:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+/* Chat list */
+
+.sidebar-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: .2rem .25rem;
+}
+
+.sidebar-list-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.sidebar-empty {
+  padding: 14px 10px;
+  color: var(--color-fg-faint);
+  font-size: 12px;
+}
+
+.sidebar-item {
+  padding: .25rem .5rem;
+  box-sizing: border-box;
+  cursor: pointer;
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  color: var(--color-fg-light);
+  background: transparent;
+  transition: background 0.08s;
+  position: relative;
+  border-radius: var(--radius-md);
+  margin: 0 4px;
+  min-height: 32px;
+}
+
+.sidebar-item:hover {
+  background: var(--color-surface);
+  color: var(--color-fg);
+}
+
+.sidebar-item.active {
+  background: var(--color-surface);
+  color: var(--color-fg);
+  font-weight: 500;
+}
+
+.sidebar-drag-image {
+  position: fixed;
+  top: -1000px;
+  left: 0;
+  margin: 0;
+  transform: translate(0, 0);
+  background: var(--color-surface);
+  color: var(--color-fg);
+  pointer-events: none;
+}
+
+.sidebar-drag-image .sidebar-item-menu {
+  display: none;
+}
+
+.sidebar-item.active .sidebar-item-icon {
+  color: var(--color-fg-muted);
+}
+
+.sidebar-item-icon {
+  color: var(--color-fg-faint);
+  flex-shrink: 0;
+  margin-right: .5rem;
+}
+
+.sidebar-item.active .sidebar-item-icon,
+.sidebar-item:hover .sidebar-item-icon {
+  color: var(--color-fg-muted);
+}
+
+.sidebar-item-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+  line-height: 1.35;
+}
+
+.sidebar-item-indicators {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  margin-left: 6px;
+}
+
+.sidebar-working {
+  width: 10px;
+  height: 10px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 1.5px solid var(--color-border);
+  border-top-color: var(--color-fg-muted);
+  animation: spin 0.9s linear infinite;
+}
+
+.sidebar-unread {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-working {
+    animation: none;
+    border-color: var(--color-fg-dim);
+  }
+}
+
+/* Three-dot menu */
+
+.sidebar-item-menu {
+  position: relative;
+  flex-shrink: 0;
+  flex-basis: 0;
+  overflow: hidden;
+}
+
+/* .sidebar-item.active .sidebar-item-menu, */
+.sidebar-item:hover .sidebar-item-menu,
+.sidebar-item-menu.open {
+  flex-basis: 1;
+  overflow: visible;
+  margin-left: 6px;
+  background: var(--color-border);
+  border-radius: var(--radius-xs);
+}
+
+.sidebar-menu-btn {
+  color: var(--color-fg);
+  height: 24px;
+  width: 24px;
+  border-radius: 50%;
+}
+
+.sidebar-menu-btn:hover,
+.sidebar-menu-btn[aria-expanded="true"] {
+  background: var(--sidebar-menu-trigger-bg);
+  color: var(--sidebar-menu-fg);
+}
+
+.sidebar-dropdown-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 499;
+  cursor: default;
+}
+
+.sidebar-dropdown {
+  position: fixed;
+  z-index: 500;
+  width: 192px;
+  box-sizing: border-box;
+  padding: 5px;
+  background: var(--sidebar-menu-bg);
+  border: 1px solid var(--sidebar-menu-border);
+  border-radius: var(--radius-2xl);
+  box-shadow: var(--sidebar-menu-shadow);
+  color: var(--sidebar-menu-fg);
+}
+
+.sidebar-dropdown-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 6px 8px;
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  /* Close to the app's other text (chat 14px, other menus 12.5px). */
+  font-size: 13px;
+  font-weight: 450;
+  line-height: 1;
+  color: var(--sidebar-menu-fg);
+  font-family: inherit;
+  text-align: left;
+  transition: background 0.1s, color 0.1s;
+}
+
+/* Icons are sized here so every menu item matches whatever size the component passes. */
+.sidebar-dropdown-item svg {
+  flex-shrink: 0;
+  width: 15px;
+  height: 15px;
+  stroke-width: 1.8;
+}
+.sidebar-dropdown-item svg.sidebar-dropdown-chevron { width: 14px; height: 14px; }
+
+.sidebar-dropdown-item:hover:not(:disabled) {
+  background: var(--sidebar-menu-hover);
+  color: var(--sidebar-menu-fg);
+}
+
+.sidebar-dropdown-item.danger {
+  color: var(--sidebar-menu-danger);
+}
+
+.sidebar-dropdown-item.danger:hover {
+  background: var(--sidebar-menu-danger-hover);
+  color: var(--sidebar-menu-danger);
+}
+
+.sidebar-dropdown-item:focus-visible {
+  outline: 2px solid var(--sidebar-menu-focus);
+  outline-offset: -2px;
+}
+
+.sidebar-dropdown-item:disabled {
+  cursor: not-allowed;
+  color: var(--sidebar-menu-fg-disabled);
+  opacity: 0.55;
+}
+
+.sidebar-dropdown-project {
+  position: relative;
+}
+
+.sidebar-dropdown-chevron {
+  margin-left: auto;
+  opacity: 0.7;
+}
+
+.sidebar-dropdown-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.2;
+}
+
+.sidebar-dropdown-separator {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--sidebar-menu-border);
+}
+
+.sidebar-submenu {
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+/* Chat folders */
+
+.sidebar-section-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.sidebar-section-label .icon-btn:focus-visible {
+  opacity: 1;
+}
+
+/* The Chats header's "+" (new chat or folder) is always shown; the other header buttons appear on hover. */
+.sidebar-section-label .icon-btn.sidebar-new-btn {
+  opacity: 1;
+}
+
+/* The Chats header's "+" (NewMenu) stays shown and pressed while its menu is open. */
+.sidebar-section-label .icon-btn[aria-expanded="true"] {
+  opacity: 1;
+  background: var(--color-surface);
+  color: var(--color-fg);
+}
+
+.sidebar-new-menu {
+  transform-origin: top right;
+  animation: sidebar-new-menu-in 0.12s ease-out;
+}
+
+/* The pointer moves focus (NewMenu), so the focused item is the one highlight. */
+.sidebar-new-menu .sidebar-dropdown-item:hover:not(:focus) {
+  background: transparent;
+}
+
+.sidebar-new-menu .sidebar-dropdown-item:focus {
+  background: var(--sidebar-menu-hover);
+}
+
+@keyframes sidebar-new-menu-in {
+  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-new-menu { animation: none; }
+}
+
+.sidebar-folder {
+  border-radius: var(--radius-md);
+  margin-bottom: 2px;
+}
+
+.sidebar-folder-row {
+  display: flex;
+  align-items: center;
+  margin: 0 4px;
+  border-radius: var(--radius-md);
+}
+
+.sidebar-folder-row:hover,
+.sidebar-folder-row.active {
+  background: var(--color-surface);
+}
+
+.sidebar-folder-row.active .sidebar-folder-toggle {
+  color: var(--color-fg);
+}
+
+.sidebar-folder-toggle {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 .5rem;
+  background: none;
+  border: none;
+  border-radius: var(--radius-md);
+  color: var(--color-fg-light);
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sidebar-folder-toggle:focus-visible,
+.sidebar-folder-menu-btn:focus-visible,
+.sidebar-board:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+/* Spring-loading: a drag resting on a board row fills it from the left (SPRING_LOAD_MS), then the row flashes as the
+   board opens. */
+.sidebar-board.is-springing {
+  background: linear-gradient(color-mix(in srgb, var(--color-accent) 22%, transparent), color-mix(in srgb, var(--color-accent) 22%, transparent)) no-repeat var(--color-surface);
+  background-size: 0% 100%;
+  animation: sidebar-spring 0.8s linear forwards;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-accent) 55%, transparent);
+}
+@keyframes sidebar-spring { to { background-size: 100% 100%; } }
+.sidebar-board.is-sprung { animation: sidebar-sprung 0.6s ease-out; }
+@keyframes sidebar-sprung {
+  0%, 40% { background-color: color-mix(in srgb, var(--color-accent) 32%, var(--color-surface)); }
+  100% { background-color: var(--color-surface); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-board.is-springing { animation: none; background-size: 100% 100%; }
+  .sidebar-board.is-sprung { animation: none; }
+}
+
+/* A board row takes focus (Enter opens it, Shift+F10 its menu), so its ⋯ shows while focus is in it, as on hover. */
+.sidebar-board:focus-within .sidebar-item-menu {
+  flex-basis: 1;
+  overflow: visible;
+  margin-left: 6px;
+  background: var(--color-border);
+  border-radius: var(--radius-xs);
+}
+
+.sidebar-folder-chevron {
+  flex-shrink: 0;
+  color: var(--color-fg-dim);
+  transition: transform 0.12s;
+}
+
+.sidebar-folder-toggle[aria-expanded="true"] .sidebar-folder-chevron {
+  transform: rotate(90deg);
+}
+
+.sidebar-folder-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  /* Allo's small optical size is wider and more open; it has no width axis. */
+  font-variation-settings: "opsz" 9;
+  letter-spacing: 0.015em;
+}
+
+.sidebar-folder-toggle .sidebar-item-indicators {
+  margin-left: 0;
+}
+
+.sidebar-folder-toggle .sidebar-working {
+  width: 14px;
+  height: 14px;
+  border-width: 2px;
+}
+
+.sidebar-folder-toggle .sidebar-unread {
+  width: 8px;
+  height: 8px;
+}
+
+.sidebar-folder-menu-btn {
+  flex-shrink: 0;
+  width: 0;
+  height: 24px;
+  overflow: hidden;
+  color: var(--color-fg-muted);
+  border-radius: var(--radius-xs);
+}
+
+.sidebar-folder-row:hover .sidebar-folder-menu-btn,
+.sidebar-folder-menu-btn:focus-visible,
+.sidebar-folder-menu-btn[aria-expanded="true"] {
+  width: 24px;
+  margin-right: 4px;
+}
+
+.sidebar-folder-menu-btn:hover,
+.sidebar-folder-menu-btn[aria-expanded="true"] {
+  background: var(--color-border);
+  color: var(--color-fg);
+}
+
+.sidebar-folder-items {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-left: 12px;
+}
+
+.sidebar-folder-empty {
+  padding: 4px 1.25rem 6px;
+  font-size: 12px;
+  color: var(--color-fg-faint);
+}
+
+.sidebar-unfiled {
+  min-height: 24px;
+  border-radius: var(--radius-md);
+}
+
+.sidebar-folder.drop-target,
+.sidebar-unfiled.drop-target {
+  background: color-mix(in srgb, var(--color-accent) 8%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-accent) 35%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-folder-chevron {
+    transition: none;
+  }
+}
+
+/* Folder suggestion toast */
+
+.folder-toast-region {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 600;
+}
+
+.folder-toast {
+  position: relative;
+  width: 360px;
+  max-width: calc(100vw - 40px);
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px 10px;
+  padding: 14px 14px 16px;
+  overflow: hidden;
+  background: var(--main-bg);
+  color: var(--main-fg);
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-dialog);
+  animation: folder-toast-in 0.18s ease-out;
+}
+
+@keyframes folder-toast-in {
+  from { opacity: 0; transform: translateY(8px); }
+}
+
+.folder-toast-icon {
+  margin-top: 2px;
+  color: var(--main-fg-muted);
+}
+
+.folder-toast-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.folder-toast-text {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+
+.folder-toast-chat {
+  display: inline-block;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.folder-toast-countdown {
+  font-size: 12px;
+  color: var(--main-fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.folder-toast-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.folder-toast-actions {
+  grid-column: 2;
+  display: flex;
+  gap: 8px;
+}
+
+.folder-toast-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--main-surface);
+}
+
+.folder-toast-progress-bar {
+  height: 100%;
+  background: var(--main-accent);
+  transform-origin: left;
+  transition: transform 0.1s linear;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .folder-toast {
+    animation: none;
+  }
+  .folder-toast-progress-bar {
+    transition: none;
+  }
+}
+
+/* Rename chat modal */
+
+.sidebar-rename-modal {
+  width: 420px;
+}
+
+.sidebar-rename-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sidebar-rename-label {
+  color: var(--color-fg-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.sidebar-rename-modal-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  outline: none;
+  background: var(--color-bg);
+  color: var(--color-fg);
+  font: inherit;
+  font-size: 14px;
+}
+
+.sidebar-rename-modal-input:focus {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 12%, transparent);
+}
+
+.sidebar-footer {
+  padding: 8px 10px;
+  border-top: 1px solid var(--color-border);
+  font-size: 11px;
+  color: var(--color-fg-faint);
+}
+
+/* ── SOPs sidebar badge ────────────────────────────────────────────────────── */
+
+.sidebar-sops-count {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--color-fg-faint);
+  background: var(--color-surface);
+  border-radius: var(--radius-md);
+  padding: 1px 5px;
+  flex-shrink: 0;
+}
+
+/* ── Sidebar footer ──────────────────────────────────────────────────────── */
+
+.sidebar-footer {
+  flex-shrink: 0;
+  padding: 6px 0 8px;
+  border-top: 1px solid var(--color-border);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* ── Profile menu (UserMenu): who you are, opening the theme and Settings ─── */
+
+.code-menu.sidebar-user { flex: 1; min-width: 0; display: flex; }
+.sidebar-user-btn {
+  box-sizing: border-box;
+  width: calc(100% - 16px);
+  min-width: 0;
+  min-height: 36px;
+  margin: 0 8px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--color-fg-light);
+  font-family: var(--font-ui);
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.08s;
+}
+.sidebar-user-btn:hover,
+.sidebar-user-btn.active,
+.sidebar-user-btn.is-current { background: var(--color-surface); color: var(--color-fg); }
+.sidebar-user-disc {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--color-fg) 10%, transparent);
+  color: var(--color-fg);
+  font-size: 11px;
+  font-weight: 600;
+}
+.sidebar-user-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar-user-caret { flex-shrink: 0; color: var(--color-fg-faint); }
+.sidebar-user-menu.code-menu-pop { width: 240px; }
+.sidebar-user-heading { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A menu row's text, and a row opening a submenu (SubmenuRow: Theme ▸, Environment ▸): its label keeps its width and
+   the current choice after it gives way, ending in "…". */
+/* Their own line height: the item's is 1, and with overflow hidden that clipped descenders ("Light"'s g). The row's
+   32px min-height is unchanged, so nothing moves. */
+.submenu-row-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; line-height: 1.3; }
+.submenu-row .submenu-row-label { flex: 0 0 auto; }
+.submenu-row-value { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; color: var(--main-fg-muted); font-size: 12px; line-height: 1.3; }
+.submenu-row-chevron { flex-shrink: 0; color: var(--main-fg-muted); }
+.submenu-row.is-open { background: var(--sidebar-menu-hover); }
+/* The submenu: placed against the window by SubmenuRow (a sidebar or a scrolling menu would clip it), over the menus'
+   layer, scrolling when taller than its room (SubmenuRow sets the height it may take). */
+.sidebar-dropdown.submenu { position: fixed; z-index: 510; width: 170px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
+.submenu .sidebar-dropdown-item > svg.is-hidden { visibility: hidden; }
+.sidebar-user-sep { height: 1px; margin: 4px 6px; background: var(--sidebar-menu-border); }
+
+/* "More": the pages unpinned in Settings → General → Sidebar, as a nav row opening the app's menu under it. */
+.code-menu.sidebar-more { display: flex; width: 100%; margin-top: 1px; }
+.sidebar-more-menu.code-menu-pop { width: 220px; }
+/* A chat or board row's menu (SidebarItemMenu): the sidebar menus' width; its Move to folder ▸ list scrolls. */
+.sidebar-item-menu-pop.code-menu-pop { width: 192px; }
+.sidebar-item-menu-pop .submenu-row .submenu-row-label { flex: 1 1 auto; }
+.sidebar-dropdown-item.is-current { background: var(--sidebar-menu-hover); font-weight: 500; }
+
+/* ── Environment dot (EnvStatus's menu in the chat header) ──────────────── */
+
+.env-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--env-dot-safe); /* default: QA/dev */
+}
+
+.env-dot--prod {
+  background: var(--env-dot-prod);
+}
+
+.env-dot--semi {
+  background: var(--env-dot-semi);
+}
+
+.env-dot--qa {
+  background: var(--env-dot-safe);
+}
+
+/* ── Phone width ─────────────────────────────────────────────────────────────
+   Below 768px (MOBILE_BREAKPOINT in utils/viewport.ts; every stylesheet uses the same
+   `max-width: 767px`) the sidebar is a drawer over the content: App.tsx keeps it mounted,
+   adds .sidebar--drawer, and .is-open slides it in over a scrim. Each page's top bar has
+   the menu button that opens it (SidebarButton). It never uses `transform` while open,
+   because a transformed ancestor would trap its fixed menus and dialogs. */
+@media (max-width: 767px) {
+  .sidebar--drawer {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 150;
+    width: min(18rem, calc(100vw - 56px));
+    box-sizing: border-box;
+    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left);
+    box-shadow: var(--shadow-modal);
+    transform: translateX(calc(-100% - 32px));
+    visibility: hidden;
+    transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), visibility 0s linear 0.22s;
+  }
+  .sidebar--drawer.is-open {
+    transform: none;
+    visibility: visible;
+    transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), visibility 0s;
+  }
+  .sidebar-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 149;
+    background: var(--scrim);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.22s ease;
+  }
+  .sidebar-scrim.is-open {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  /* Bigger touch targets in the drawer. */
+  .sidebar--drawer .sidebar-header { padding: 12px 8px 8px 12px; }
+  .sidebar--drawer .sidebar-close-btn,
+  .sidebar--drawer .sidebar-section-actions .icon-btn {
+    width: 36px;
+    height: 36px;
+  }
+  /* Larger text, tighter rows: the size makes them easy to hit, not empty space around them. Nav, chat
+     and folder rows share one size here too (16px text, 40px rows); the bigger nav icon takes 2px of
+     the gap so the nav text still lines up with agent chat names. */
+  .sidebar--drawer .sidebar-nav-item { min-height: 40px; font-size: 16px; gap: 6px; }
+  .sidebar--drawer .sidebar-nav-item > svg { width: 18px; height: 18px; }
+  .sidebar--drawer .sidebar-user-btn { min-height: 44px; font-size: 16px; }
+  .sidebar--drawer .sidebar-user-disc { width: 26px; height: 26px; font-size: 12.5px; }
+  .sidebar--drawer .sidebar-item { min-height: 40px; }
+  .sidebar--drawer .sidebar-item-title { font-size: 16px; }
+  .sidebar--drawer .sidebar-folder-toggle { min-height: 40px; font-size: 16px; }
+  .sidebar--drawer .sidebar-wordmark { font-size: 17px; }
+  .sidebar--drawer .sidebar-logo { width: 22px; height: 22px; }
+  .sidebar--drawer .sidebar-chats-section { margin-top: 6px; }
+  .sidebar--drawer .sidebar-section-label { padding: 2px 8px 0 16px; font-size: 13px; }
+  .sidebar--drawer .sidebar-section-label .icon-btn { width: 32px; height: 32px; }
+  .sidebar--drawer .sidebar-list-group-label { padding: 8px 12px 0; font-size: 13px; }
+  /* No hover on a phone: the ⋯ buttons stay visible. */
+  .sidebar--drawer .sidebar-item-menu {
+    flex-basis: auto;
+    overflow: visible;
+    margin-left: 6px;
+  }
+  .sidebar--drawer .sidebar-menu-btn { width: 32px; height: 32px; color: var(--color-fg-muted); }
+  .sidebar--drawer .sidebar-folder-menu-btn { width: 32px; height: 32px; margin-right: 4px; }
+
+  /* The top bar's menu button (SidebarButton). */
+  .sidebar-toggle-btn {
+    flex-shrink: 0;
+    width: 36px;
+    height: 36px;
+    margin-left: -8px;
+    color: var(--main-fg-muted);
+  }
+  .sidebar-toggle-btn:hover { background: var(--main-surface); color: var(--main-fg); }
+  .sidebar-toggle-btn:focus-visible { outline: 2px solid var(--main-accent); outline-offset: -2px; }
+
+  /* Search dialog: near the top, full width with a small margin. */
+  /* On a phone both faces stay at the top: the keyboard takes the lower part of the screen (and iOS doesn't shrink
+     the layout for it), so anything centred would sit behind it. The input's menus open downward into the room
+     between it and the keyboard, capped to what is left there with the keyboard up. */
+  .chat-search-overlay,
+  .chat-search-overlay.is-composing { align-items: flex-start; padding: max(8px, env(safe-area-inset-top)) 8px 8px; }
+  .chat-search-dialog { height: min(600px, calc(100dvh - 16px)); }
+  .chat-search-compose .mention-popover,
+  .chat-search-compose .model-select-menu { max-height: min(300px, calc(100dvh - 200px)); }
+  /* No keys to hint at on a phone. */
+  .chat-search-footer,
+  .chat-search-keys-only,
+  .chat-search-compose-hints > .chat-search-keys-only { display: none; }
+  .chat-search-touch-only { display: inline; }
+  .chat-search-compose-hints { padding: 3px; }
+  .chat-search-back { height: 32px; padding: 0 12px 0 8px; font-size: 13px; }
+}
+
+/* A touch screen of any width has no hover to reveal the chat and folder ⋯ buttons. */
+@media (hover: none) {
+  .sidebar-item-menu {
+    flex-basis: auto;
+    overflow: visible;
+    margin-left: 6px;
+  }
+  .sidebar-folder-menu-btn { width: 24px; margin-right: 4px; }
+}
+
+@media (max-width: 767px) and (prefers-reduced-motion: reduce) {
+  .sidebar--drawer,
+  .sidebar--drawer.is-open,
+  .sidebar-scrim { transition: none; }
+}

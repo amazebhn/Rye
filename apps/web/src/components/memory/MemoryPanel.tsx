@@ -1,0 +1,590 @@
+import React, { useEffect, useState } from "react";
+import { Brain, BookMarked, Plus, Trash2, X, Pencil, SlidersHorizontal, Sparkles } from "lucide-react";
+import { useMemories } from "../../contexts/MemoryContext";
+import type { KnowledgeDoc, KnowledgeSearchHit, Memory, MemoryKind } from "../../contexts/MemoryContext";
+import { SheetAction, SheetOptions, SheetSection } from "../shared/MobileListControls";
+import { ListPage } from "../shared/ListPageHeader";
+import ListFilter from "../shared/ListFilter";
+import { useIsMobile } from "../../utils/viewport";
+
+type MemoryTab = "facts" | "knowledge";
+
+function formatDate(iso?: string) {
+  if (!iso) return "—";
+  const d = new Date(iso.includes("T") ? iso : iso.replace(" ", "T") + "Z");
+  return isNaN(d.getTime()) ? "—" : d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
+
+const KIND_LABELS: Record<MemoryKind, string> = {
+  fact: "Fact",
+  acronym: "Acronym",
+  term: "Term",
+};
+
+const KIND_FILTERS = ["all", "fact", "acronym", "term"] as const;
+
+// ── Add-memory inline form ─────────────────────────────────────────────────
+function AddMemoryForm({ onClose }: { onClose: () => void }) {
+  const { saveMemory } = useMemories();
+  const [key, setKey] = useState("");
+  const [value, setValue] = useState("");
+  const [kind, setKind] = useState<MemoryKind>("fact");
+  const [category, setCategory] = useState("");
+  const [tags, setTags] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  async function submit() {
+    if (!key.trim() || !value.trim() || saving) return;
+    setSaving(true);
+    try {
+      await saveMemory({
+        key: key.trim(),
+        value: value.trim(),
+        kind,
+        category: category.trim() || (kind === "fact" ? "general" : "glossary"),
+        tags: tags.split(",").map((t) => t.trim()).filter(Boolean),
+      });
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="modal-form memory-form">
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <select
+          className="form-input"
+          style={{ flex: "0 0 115px" }}
+          value={kind}
+          onChange={(e) => setKind(e.target.value as MemoryKind)}
+          aria-label="Entry type"
+        >
+          <option value="fact">Fact</option>
+          <option value="acronym">Acronym</option>
+          <option value="term">Term</option>
+        </select>
+        <input
+          className="form-input"
+          style={{ flex: "1 1 160px" }}
+          placeholder={kind === "acronym" ? "acronym (e.g. OMS)" : kind === "term" ? "term (e.g. cold_path)" : "key (e.g. redis_host)"}
+          value={key}
+          onChange={(e) => setKey(e.target.value)}
+          autoFocus
+        />
+        <input className="form-input" style={{ flex: "0 1 140px" }} placeholder="category" value={category} onChange={(e) => setCategory(e.target.value)} />
+        <input className="form-input" style={{ flex: "0 1 160px" }} placeholder="tags (comma-sep)" value={tags} onChange={(e) => setTags(e.target.value)} />
+      </div>
+      <input
+        className="form-input"
+        style={{ marginTop: 8 }}
+        placeholder={kind === "fact" ? "value / the fact to remember" : "definition / meaning"}
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Enter") void submit(); }}
+      />
+      <div className="modal-actions" style={{ marginTop: 8 }}>
+        <button className="btn btn--ghost btn--sm" style={{ marginLeft: "auto" }} onClick={onClose}>Cancel</button>
+        <button className="btn btn--primary btn--sm" onClick={() => void submit()} disabled={!key.trim() || !value.trim() || saving}>
+          {saving ? "Saving…" : "Save"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ── Knowledge note inline form (create or edit) ────────────────────────────
+function KnowledgeForm({
+  initial,
+  onClose,
+}: {
+  initial?: KnowledgeDoc;
+  onClose: () => void;
+}) {
+  const { createKnowledge, updateKnowledge } = useMemories();
+  const [title, setTitle] = useState(initial?.title ?? "");
+  const [category, setCategory] = useState(initial?.category ?? "");
+  const [tags, setTags] = useState(initial?.tags.join(", ") ?? "");
+  const [content, setContent] = useState(initial?.content ?? "");
+  const [saving, setSaving] = useState(false);
+
+  async function submit() {
+    if (!title.trim() || !content.trim() || saving) return;
+    setSaving(true);
+    try {
+      const payload = {
+        title: title.trim(),
+        content: content.trim(),
+        category: category.trim() || "general",
+        tags: tags.split(",").map((t) => t.trim()).filter(Boolean),
+      };
+      if (initial) await updateKnowledge(initial.id, payload);
+      else await createKnowledge(payload);
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="modal-form memory-form">
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <input
+          className="form-input"
+          style={{ flex: "2 1 220px" }}
+          placeholder="Title (e.g. Payments Service Architecture)"
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          autoFocus
+        />
+        <input
+          className="form-input"
+          style={{ flex: "0 1 140px" }}
+          placeholder="category (e.g. services)"
+          value={category}
+          onChange={(e) => setCategory(e.target.value)}
+        />
+        <input
+          className="form-input"
+          style={{ flex: "1 1 160px" }}
+          placeholder="tags (comma-sep)"
+          value={tags}
+          onChange={(e) => setTags(e.target.value)}
+        />
+      </div>
+      <textarea
+        className="form-input"
+        style={{ marginTop: 8, minHeight: 130, resize: "vertical", fontFamily: "inherit", lineHeight: 1.5 }}
+        placeholder="Markdown notes about systems, schemas, topologies, or quirks. Automatically chunked & embedded for RAG retrieval…"
+        value={content}
+        onChange={(e) => setContent(e.target.value)}
+      />
+      <div className="modal-actions" style={{ marginTop: 8 }}>
+        <button className="btn btn--ghost btn--sm" style={{ marginLeft: "auto" }} onClick={onClose}>Cancel</button>
+        <button className="btn btn--primary btn--sm" onClick={() => void submit()} disabled={!title.trim() || !content.trim() || saving}>
+          {saving ? "Indexing…" : initial ? "Save & Re-index" : "Save & Index"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ── Main panel ─────────────────────────────────────────────────────────────
+export default function MemoryPanel() {
+  const {
+    memories,
+    memoriesLoading,
+    refreshMemories,
+    deleteMemory,
+    knowledgeDocs,
+    knowledgeLoading,
+    embeddingStatus,
+    refreshKnowledge,
+    deleteKnowledge,
+    searchKnowledge,
+    reindexKnowledge,
+  } = useMemories();
+
+  const [tab, setTab] = useState<MemoryTab>("facts");
+  const [query, setQuery] = useState("");
+  const [kindFilter, setKindFilter] = useState<MemoryKind | "all">("all");
+  // Set only from the phone filter sheet; "all" everywhere else.
+  const [categoryFilter, setCategoryFilter] = useState("all");
+  const isMobile = useIsMobile();
+  const [adding, setAdding] = useState(false);
+  const [editingDoc, setEditingDoc] = useState<KnowledgeDoc | null>(null);
+  const [expandedDocId, setExpandedDocId] = useState<string | null>(null);
+
+  // Live RAG search state
+  const [ragHits, setRagHits] = useState<KnowledgeSearchHit[] | null>(null);
+  const [ragSearching, setRagSearching] = useState(false);
+  const [reindexing, setReindexing] = useState(false);
+
+  useEffect(() => {
+    if (memories === null) void refreshMemories();
+    if (knowledgeDocs === null) void refreshKnowledge();
+  }, []);
+
+  // Debounced live hybrid search when typing in the Knowledge tab
+  useEffect(() => {
+    if (tab !== "knowledge") return;
+    const q = query.trim();
+    if (!q) {
+      setRagHits(null);
+      setRagSearching(false);
+      return;
+    }
+    let cancelled = false;
+    setRagSearching(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const hits = await searchKnowledge(q);
+        if (!cancelled) setRagHits(hits);
+      } finally {
+        if (!cancelled) setRagSearching(false);
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [tab, query, searchKnowledge]);
+
+  async function handleReindex() {
+    if (reindexing) return;
+    setReindexing(true);
+    try {
+      await reindexKnowledge();
+    } finally {
+      setReindexing(false);
+    }
+  }
+
+  const filteredMemories = (memories ?? []).filter((m) => {
+    const kind: MemoryKind = m.kind ?? "fact";
+    if (kindFilter !== "all" && kind !== kindFilter) return false;
+    if (categoryFilter !== "all" && (m.category || "general") !== categoryFilter) return false;
+    if (query.trim() === "") return true;
+    const q = query.toLowerCase();
+    return (
+      m.key.toLowerCase().includes(q) ||
+      m.value.toLowerCase().includes(q) ||
+      m.category.toLowerCase().includes(q) ||
+      m.tags.some((t) => t.toLowerCase().includes(q))
+    );
+  });
+
+  // Group facts by category
+  const byCategory = new Map<string, Memory[]>();
+  for (const m of filteredMemories) {
+    const cat = m.category || "general";
+    if (!byCategory.has(cat)) byCategory.set(cat, []);
+    byCategory.get(cat)!.push(m);
+  }
+  const groups = [...byCategory.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+
+  const embeddingBadge =
+    embeddingStatus?.available && embeddingStatus.model
+      ? `${embeddingStatus.provider === "ollama" ? "Ollama" : "Copilot"} · ${embeddingStatus.model}`
+      : "Keyword search (FTS5)";
+
+  const inCategory = (category: string) => categoryFilter === "all" || (category || "general") === categoryFilter;
+  const shownDocs = (knowledgeDocs ?? []).filter((d) => inCategory(d.category));
+  const shownHits = ragHits?.filter((h) => inCategory(h.category)) ?? null;
+
+  function switchTab(next: MemoryTab) {
+    setTab(next);
+    setAdding(false);
+    setEditingDoc(null);
+    setCategoryFilter("all");
+  }
+
+  // ── Phone width: filters in a bottom sheet (MobileListControls) ──────────
+  const categoryCounts = new Map<string, number>();
+  for (const item of tab === "facts" ? memories ?? [] : knowledgeDocs ?? []) {
+    const cat = item.category || "general";
+    categoryCounts.set(cat, (categoryCounts.get(cat) ?? 0) + 1);
+  }
+  const categoryOptions = [
+    { value: "all", label: "All" },
+    ...[...categoryCounts.entries()]
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([cat, count]) => ({ value: cat, label: cat, count })),
+  ];
+  const activeFilters = (tab === "facts" && kindFilter !== "all" ? 1 : 0) + (categoryFilter !== "all" ? 1 : 0);
+  const mobileFilters = (
+    <>
+      {tab === "facts" ? (
+        <SheetOptions
+          label="Type"
+          value={kindFilter}
+          onChange={setKindFilter}
+          options={KIND_FILTERS.map((k) => ({
+            value: k,
+            label: k === "all" ? "All" : `${KIND_LABELS[k]}s`,
+          }))}
+        />
+      ) : (
+        <SheetSection label="Search">
+          <p className="mlc-sheet-note">
+            Notes are retrieved automatically via hybrid RAG on relevant turns. Using {embeddingBadge}.
+          </p>
+        </SheetSection>
+      )}
+      {categoryCounts.size > 0 && (
+        <SheetOptions label="Category" value={categoryFilter} onChange={setCategoryFilter} options={categoryOptions} />
+      )}
+      {tab === "knowledge" && (
+        <SheetSection label="More">
+          <div className="mlc-actions">
+            <SheetAction
+              icon={Sparkles}
+              label={reindexing ? "Re-indexing…" : "Re-index & re-embed all notes"}
+              onClick={() => void handleReindex()}
+              busy={reindexing}
+            />
+          </div>
+        </SheetSection>
+      )}
+    </>
+  );
+
+  // The add and edit forms open under the header (pinned under the top bar on a phone).
+  const editor =
+    tab === "facts" ? (
+      adding && <AddMemoryForm onClose={() => setAdding(false)} />
+    ) : adding ? (
+      <KnowledgeForm onClose={() => setAdding(false)} />
+    ) : (
+      editingDoc && <KnowledgeForm key={editingDoc.id} initial={editingDoc} onClose={() => setEditingDoc(null)} />
+    );
+
+  // One header for both sections. A control that belongs to one section keeps its place in the other
+  // (list-head-reserved), so switching sections moves nothing.
+  return (
+    <ListPage
+      id="memory-title"
+      title="Memory"
+      description="Facts the agent always knows, and notes it looks up when relevant."
+      query={query}
+      onQueryChange={setQuery}
+      searchPlaceholder={tab === "facts" ? "Search facts & glossary…" : "Search knowledge…"}
+      searchLabel={tab === "facts" ? "Search facts & glossary" : "Search knowledge"}
+      tabs={{
+        label: "Memory",
+        value: tab,
+        onChange: (next) => switchTab(next as MemoryTab),
+        options: [
+          { value: "facts", label: "Facts & Glossary", shortLabel: "Facts", icon: Brain, count: memories?.length ?? null },
+          {
+            value: "knowledge",
+            label: "Knowledge Base",
+            shortLabel: "Knowledge",
+            phoneLabel: "Knowledge",
+            icon: BookMarked,
+            count: knowledgeDocs?.length ?? null,
+          },
+        ],
+      }}
+      filters={
+        // One place, at the right of the header's second row, for each section's own control: the
+        // entry type (Facts & Glossary) or re-index (Knowledge Base).
+        <div className="list-head-swap">
+          <ListFilter
+            className={tab === "facts" ? "" : "list-head-reserved"}
+            label="Entry type"
+            title="Show one type of entry"
+            icon={SlidersHorizontal}
+            value={kindFilter}
+            options={KIND_FILTERS.map((k) => ({ value: k, label: k === "all" ? "All types" : `${KIND_LABELS[k]}s` }))}
+            onChange={(k) => setKindFilter(k as MemoryKind | "all")}
+          />
+          <button
+            type="button"
+            className={`list-head-icon-btn${tab === "knowledge" ? "" : " list-head-reserved"}`}
+            onClick={() => void handleReindex()}
+            disabled={reindexing}
+            title={`Re-index & re-embed all knowledge notes (${embeddingBadge})`}
+            aria-label="Re-index knowledge notes"
+          >
+            <Sparkles size={14} className={reindexing ? "spin" : ""} />
+          </button>
+        </div>
+      }
+      primary={{
+        label: adding ? "Close" : tab === "facts" ? "New Fact" : "New Note",
+        icon: adding ? X : Plus,
+        onClick: () => { setEditingDoc(null); setAdding((v) => !v); },
+      }}
+      mobileFilters={mobileFilters}
+      mobileActiveFilters={activeFilters}
+      onResetFilters={() => { setKindFilter("all"); setCategoryFilter("all"); }}
+      onRefresh={() => (tab === "facts" ? refreshMemories() : refreshKnowledge())}
+      mobileHidden={adding || editingDoc !== null}
+      editor={editor}
+    >
+        {/* ── SECTION 1: FACTS & GLOSSARY ──────────────────────────────────── */}
+        {tab === "facts" && (
+          <div>
+            {memoriesLoading && <div className="sop-panel-empty">Loading…</div>}
+
+            {!memoriesLoading && (memories?.length ?? 0) === 0 && (
+              <div className="sop-panel-zero">
+                <Brain size={32} className="sop-panel-zero-icon" />
+                <p>No facts or glossary entries yet.</p>
+                <p className="sop-panel-zero-sub">
+                  Add short ground-truth facts, acronyms, or custom terms here so every chat and agent knows them automatically.
+                </p>
+              </div>
+            )}
+
+            {!memoriesLoading && (memories?.length ?? 0) > 0 && filteredMemories.length === 0 && (
+              <div className="sop-panel-empty">
+                {query.trim() ? `No entries match "${query}".` : "No entries of this type."}
+              </div>
+            )}
+
+            {!memoriesLoading && groups.map(([cat, items]) => (
+              <div key={cat} className="memory-group">
+                <div className="memory-group-label memory-group-label--category">{cat}</div>
+                <table className="sop-table">
+                  <tbody>
+                    {items.map((m) => {
+                      const kind: MemoryKind = m.kind ?? "fact";
+                      return (
+                        <tr key={m.id} className="sop-table-row">
+                          <td className="sop-table-td" style={{ width: 92, verticalAlign: "top" }}>
+                            <span className="skill-badge">{KIND_LABELS[kind]}</span>
+                          </td>
+                          <td className="sop-table-td" style={{ width: "22%", fontWeight: 600, verticalAlign: "top" }}>
+                            {m.key}
+                            {m.tags.length > 0 && (
+                              <div className="memory-tags">
+                                {m.tags.map((t) => (
+                                  <span key={t} className="skill-badge skill-badge--muted">{t}</span>
+                                ))}
+                              </div>
+                            )}
+                          </td>
+                          <td className="sop-table-td" style={{ verticalAlign: "top" }}>{m.value}</td>
+                          <td className="sop-table-td sop-table-col--secondary" style={{ width: 110, whiteSpace: "nowrap", color: "var(--main-fg-faint)", verticalAlign: "top" }}>
+                            {formatDate(m.updated_at)}
+                          </td>
+                          <td className="sop-table-td" style={{ width: 32, textAlign: "right", verticalAlign: "top" }}>
+                            <button
+                              className="icon-btn faint"
+                              title="Forget this entry"
+                              onClick={() => void deleteMemory(m.key)}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* ── SECTION 2: KNOWLEDGE BASE (RAG) ──────────────────────────────── */}
+        {tab === "knowledge" && (
+          <div>
+            {query.trim() !== "" && (
+              <div className="memory-group">
+                <div className="memory-group-label">
+                  {ragSearching ? "Searching…" : `RAG matches (${shownHits?.length ?? 0})`}
+                </div>
+                {!ragSearching && shownHits && shownHits.length === 0 && (
+                  <div className="sop-panel-empty">No matching knowledge chunks for "{query}".</div>
+                )}
+                {!ragSearching && shownHits && shownHits.length > 0 && (
+                  <table className="sop-table">
+                    <tbody>
+                      {shownHits.map((hit, i) => (
+                        <tr key={`${hit.doc_id}:${i}`} className="sop-table-row">
+                          <td className="sop-table-td" style={{ width: "24%", verticalAlign: "top" }}>
+                            <div style={{ fontWeight: 600 }}>{hit.title}</div>
+                            {hit.heading && (
+                              <div style={{ fontSize: 11, color: "var(--main-fg-faint)", marginTop: 2 }}>{hit.heading}</div>
+                            )}
+                            <div className="memory-tags">
+                              <span className="skill-badge skill-badge--muted">{hit.match_type}</span>
+                              <span className="skill-badge skill-badge--muted">{hit.category}</span>
+                            </div>
+                          </td>
+                          <td className="sop-table-td" style={{ verticalAlign: "top", whiteSpace: "pre-wrap", fontSize: 12.5 }}>
+                            {hit.snippet.length > 420 ? `${hit.snippet.slice(0, 420)}…` : hit.snippet}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            )}
+
+            {knowledgeLoading && <div className="sop-panel-empty">Loading…</div>}
+
+            {!knowledgeLoading && (knowledgeDocs?.length ?? 0) === 0 && (
+              <div className="sop-panel-zero">
+                <BookMarked size={32} className="sop-panel-zero-icon" />
+                <p>No system knowledge notes yet.</p>
+                <p className="sop-panel-zero-sub">
+                  Add architecture notes, service mappings, or database docs here — or let agents save learnings with <code>save_knowledge_tool</code>.
+                </p>
+              </div>
+            )}
+
+            {!knowledgeLoading && (knowledgeDocs?.length ?? 0) > 0 && query.trim() === "" && (
+              <table className="sop-table">
+                <tbody>
+                  {shownDocs.map((doc) => {
+                    const expanded = expandedDocId === doc.id;
+                    return (
+                      <tr key={doc.id} className="sop-table-row">
+                        <td
+                          className="sop-table-td"
+                          style={{ width: "26%", fontWeight: 600, verticalAlign: "top", cursor: "pointer" }}
+                          onClick={() => setExpandedDocId(expanded ? null : doc.id)}
+                        >
+                          <div>{doc.title}</div>
+                          <div className="memory-tags">
+                            <span className="skill-badge skill-badge--muted">{doc.category}</span>
+                            <span className="skill-badge skill-badge--muted">{doc.source}</span>
+                            <span className="skill-badge skill-badge--muted">
+                              {doc.chunk_count} chunk{doc.chunk_count === 1 ? "" : "s"}
+                            </span>
+                            {doc.tags.map((t) => (
+                              <span key={t} className="skill-badge skill-badge--muted">{t}</span>
+                            ))}
+                          </div>
+                        </td>
+                        <td
+                          className="sop-table-td"
+                          style={{ verticalAlign: "top", whiteSpace: "pre-wrap", cursor: "pointer", fontSize: 12.5 }}
+                          onClick={() => setExpandedDocId(expanded ? null : doc.id)}
+                        >
+                          {expanded || doc.content.length <= 220
+                            ? doc.content
+                            : `${doc.content.slice(0, 220)}…`}
+                        </td>
+                        <td className="sop-table-td sop-table-col--secondary" style={{ width: 110, whiteSpace: "nowrap", color: "var(--main-fg-faint)", verticalAlign: "top" }}>
+                          {formatDate(doc.updated_at)}
+                        </td>
+                        <td className="sop-table-td" style={{ width: 64, textAlign: "right", verticalAlign: "top", whiteSpace: "nowrap" }}>
+                          <button
+                            className="icon-btn faint"
+                            title="Edit note"
+                            onClick={() => { setAdding(false); setEditingDoc(doc); }}
+                          >
+                            <Pencil size={13} />
+                          </button>
+                          <button
+                            className="icon-btn faint"
+                            title="Delete note"
+                            onClick={() => void deleteKnowledge(doc.id)}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+        )}
+
+        {/* What the old sub-bar said about this section (it is in the filter sheet on a phone). */}
+        {tab === "knowledge" && !isMobile && (
+          <p className="settings-list-foot">
+            Notes are attached automatically to the turns they match. Search: {embeddingBadge}.
+          </p>
+        )}
+    </ListPage>
+  );
+}

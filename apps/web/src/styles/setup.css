@@ -1,0 +1,350 @@
+/* ── Setup: the first run (/welcome) and Settings → Setup (components/setup/, docs/design/onboarding.md §5) ──
+   Built from the app's pieces: settings rows and cards, the indicator tokens, the segmented control, Home's wash.
+   Nothing moves as checks resolve: step heads have one height, a model's row keeps its progress line. */
+
+/* The page: no sidebar, one 55px bar, Home's background. */
+.setup-page {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background:
+    radial-gradient(60% 42% at 50% 0%, color-mix(in srgb, var(--main-ai-accent) 8%, transparent), transparent 75%),
+    var(--main-bg);
+  color: var(--main-fg);
+}
+.setup-bar {
+  height: 55px;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 18px;
+}
+.setup-wordmark { flex: 0 0 auto; }
+.setup-main {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+.setup-column {
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+  box-sizing: border-box;
+  padding: clamp(24px, 8vh, 88px) 24px 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+.setup-column--narrow { max-width: 640px; padding-top: clamp(32px, 12vh, 140px); }
+
+.setup-hero { gap: 0; }
+.setup-hero .chat-hero-mark { margin-bottom: 18px; }
+.setup-lede { margin: -8px 0 0; text-align: center; font-size: 15px; line-height: 1.55; color: var(--main-fg-muted); }
+
+/* What setup does: three short cards (one card of three rows on a phone). */
+.setup-cards {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+.setup-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--main-fg-faint) 35%, var(--main-border));
+  border-radius: var(--radius-xl);
+  background: var(--main-bg);
+  box-shadow: var(--shadow-xs);
+  color: var(--main-fg-muted);
+}
+.setup-card svg { color: var(--main-fg-muted); margin-bottom: 4px; }
+.setup-card-title { font-size: 13.5px; font-weight: 600; color: var(--main-fg); }
+.setup-card-text { font-size: 12.5px; line-height: 1.45; }
+
+.setup-cta { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.setup-main-btn { height: 36px; padding: 0 18px; font-size: 13.5px; justify-content: center; min-width: 160px; }
+.setup-cta-note { margin: 0; font-size: 12.5px; color: var(--main-fg-muted); text-align: center; }
+
+/* A quiet text button: the bar's ("Finish later"), Check again, Skip. */
+.setup-text-btn {
+  border: 0;
+  background: none;
+  padding: 4px 6px;
+  margin: 0;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--main-fg-muted);
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  text-decoration: none;
+}
+.setup-text-btn:hover:not(:disabled) { color: var(--main-fg); }
+.setup-text-btn:disabled { opacity: 0.6; cursor: default; }
+.setup-text-btn:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+.setup-text-btn--inline { padding: 0; text-decoration: underline; text-underline-offset: 2px; }
+.setup-bar .setup-text-btn { font-size: 13px; }
+
+/* The checklist's head: the title, a line of state and six segments. */
+.setup-head { display: flex; flex-direction: column; gap: 6px; }
+.setup-title { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.02em; }
+.setup-head-line { margin: 0; font-size: 13px; color: var(--main-fg-muted); }
+.setup-segments { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; margin-top: 6px; }
+.setup-segment { height: 4px; border-radius: 2px; background: var(--main-surface-alt); }
+.setup-segment.is-done { background: var(--indicator-ok); }
+.setup-segment.is-skipped { background: none; border-top: 1px dashed var(--main-fg-faint); height: 0; margin-top: 2px; }
+.setup-segment.is-current:not(.is-done) { background: var(--main-accent); }
+
+/* The steps: one card, a row each; the head is always one height. */
+.setup-steps--loading { min-height: 312px; }
+.setup-step + .setup-step { border-top: 1px solid var(--main-border); }
+.setup-step-head {
+  width: 100%;
+  height: 52px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 16px;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  color: var(--main-fg);
+  cursor: pointer;
+}
+.setup-step-head:hover { background: color-mix(in srgb, var(--main-surface) 60%, transparent); }
+.setup-step-head:focus-visible { outline: 2px solid var(--main-accent); outline-offset: -2px; }
+.setup-step-n {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--main-fg-muted);
+  background: var(--main-surface-alt);
+}
+.setup-step.is-done .setup-step-n { background: none; }
+.setup-step.is-open .setup-step-n,
+.setup-step.is-open.is-open .setup-step-n { color: var(--main-fg); }
+.setup-step-title { font-size: 13.5px; font-weight: 600; white-space: nowrap; }
+.setup-step-tag { flex-shrink: 0; }
+.setup-step-summary {
+  flex: 1;
+  min-width: 0;
+  text-align: right;
+  font-size: 12.5px;
+  color: var(--main-fg-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.setup-step-summary.is-ok { color: var(--main-fg-muted); }
+.setup-step.is-open:not(.is-done) .setup-step-summary.is-warn { color: var(--main-warning); }
+.setup-step-chevron { flex-shrink: 0; color: var(--main-fg-faint); transition: transform 0.15s; }
+.setup-step-head[aria-expanded="true"] .setup-step-chevron { transform: rotate(180deg); }
+.setup-step-body { padding: 2px 16px 16px 48px; display: flex; flex-direction: column; gap: 12px; }
+.setup-step-lead, .setup-step-note { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--main-fg-muted); }
+.setup-step-lead { color: var(--main-fg); font-size: 13px; }
+.setup-step-note code, .setup-step-lead code { font-size: 12px; }
+.setup-step-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.setup-foot-gap { flex: 1; }
+.setup-foot-reason { flex: 1; min-width: 0; font-size: 12.5px; color: var(--main-fg-muted); }
+
+/* The quiet list inside a step (the rows of a check, a model…). */
+.setup-inner-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--main-surface) 40%, var(--main-bg));
+  overflow: hidden;
+}
+.setup-inner-list .settings-task { padding: 12px 14px; align-items: flex-start; }
+.setup-check, .setup-model { align-items: flex-start; }
+.setup-check .setup-mark, .setup-model .setup-mark, .setup-row-icon { margin-top: 2px; flex-shrink: 0; }
+.setup-row-icon { color: var(--main-fg-muted); }
+.setup-check-fix { flex-shrink: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.setup-fix-btn { height: 28px; padding: 0 12px; justify-content: center; white-space: nowrap; text-decoration: none; }
+.setup-fix-btn--strong { border-color: var(--main-fg-muted); color: var(--main-fg); min-width: 116px; }
+.setup-impact { color: var(--main-fg-faint); }
+.setup-row-error { font-size: 12.5px; color: var(--indicator-fail); }
+
+/* Status marks. */
+.setup-mark {
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+}
+.setup-mark--ok { color: var(--indicator-ok); background: color-mix(in srgb, var(--indicator-ok) 14%, transparent); }
+.setup-mark--warn { color: var(--indicator-warn); }
+.setup-mark--fail { color: var(--indicator-fail); background: color-mix(in srgb, var(--indicator-fail) 12%, transparent); }
+.setup-mark--off { color: var(--main-fg-faint); }
+.setup-mark--busy, .setup-spin { color: var(--main-accent); animation: setup-spin 0.9s linear infinite; }
+@keyframes setup-spin { to { transform: rotate(360deg); } }
+
+/* A command to copy, small and muted, no box. */
+.setup-command { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; font-size: 12px; color: var(--main-fg-muted); margin-top: 4px; }
+.setup-command-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 2px 2px 8px;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-sm);
+  background: var(--main-bg);
+}
+.setup-command code { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; color: var(--main-fg); overflow-wrap: anywhere; }
+.setup-icon-btn {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--main-fg-muted);
+  cursor: pointer;
+}
+.setup-icon-btn:hover { color: var(--main-fg); background: var(--main-surface-alt); }
+
+.setup-details summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--main-fg-faint);
+  cursor: pointer;
+  list-style: none;
+}
+.setup-details summary::-webkit-details-marker { display: none; }
+.setup-details[open] summary svg { transform: rotate(90deg); }
+.setup-details pre {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  max-height: 160px;
+  overflow: auto;
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  border-radius: var(--radius-sm);
+  background: var(--main-surface);
+  color: var(--main-fg-muted);
+}
+
+/* A model's row: the line under it always has its height, so a download starting moves nothing. */
+.setup-model .settings-task-desc code { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; color: var(--main-fg); }
+.setup-model-line { min-height: 26px; display: flex; align-items: center; font-size: 12px; }
+.setup-model-ok { color: var(--main-fg-faint); }
+.setup-progress { display: flex; flex-direction: column; gap: 4px; width: 100%; max-width: 360px; }
+.setup-progress-bar { position: relative; height: 4px; border-radius: 2px; background: var(--main-surface-alt); overflow: hidden; }
+.setup-progress-bar > span { position: absolute; inset: 0 auto 0 0; background: var(--main-accent); border-radius: 2px; transition: width 0.25s; }
+.setup-progress-bar.is-waiting > span { width: 30% !important; animation: setup-waiting 1.2s ease-in-out infinite alternate; }
+@keyframes setup-waiting { from { transform: translateX(-30%); } to { transform: translateX(260%); } }
+.setup-progress-line { font-size: 12px; color: var(--main-fg-muted); font-variant-numeric: tabular-nums; }
+.setup-anyway { align-self: flex-start; }
+
+.setup-snippet { position: relative; }
+.setup-snippet pre {
+  margin: 0;
+  padding: 10px 40px 10px 12px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  line-height: 1.5;
+  border-radius: var(--radius-md);
+  background: var(--main-surface);
+  color: var(--main-fg);
+  overflow-x: auto;
+}
+.setup-snippet-copy { position: absolute; top: 6px; right: 6px; }
+
+/* About you. */
+.setup-field { max-width: 260px; }
+.setup-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.setup-chip {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--main-border);
+  border-radius: 999px;
+  background: var(--main-bg);
+  color: var(--main-fg-muted);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.setup-chip:hover { color: var(--main-fg); border-color: var(--main-fg-faint); }
+.setup-chip.is-on { color: var(--main-fg); border-color: var(--main-fg-muted); background: var(--main-surface-alt); }
+.setup-chip:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+.setup-role-other { width: 180px; height: 28px; padding: 4px 10px; }
+.setup-kit { cursor: pointer; align-items: flex-start; }
+.setup-kit input { margin-top: 3px; accent-color: var(--main-fg); }
+.setup-kit.is-applied { cursor: default; }
+.setup-line-preview { font-style: italic; }
+
+/* The checklist's foot: the reason on the left, Finish setup on the right. */
+.setup-foot { display: flex; align-items: center; gap: 16px; min-height: 36px; }
+.setup-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0; }
+.setup-summary .settings-task { padding: 12px 16px; }
+
+/* Settings → Setup. */
+.setup-settings-head { flex-direction: row; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.setup-settings-actions { display: flex; gap: 8px; flex-shrink: 0; }
+
+/* Phone width: 16px gutters, the main action pinned to the foot, the cards as one card of rows. */
+@media (max-width: 767px) {
+  .setup-bar { padding: 12px 16px; }
+  .setup-column { padding: 20px 16px 96px; }
+  .setup-column--narrow { padding-top: 28px; }
+  .setup-cards { grid-template-columns: 1fr; gap: 0; border: 1px solid color-mix(in srgb, var(--main-fg-faint) 35%, var(--main-border)); border-radius: var(--radius-xl); background: var(--main-bg); overflow: hidden; }
+  .setup-card { border: 0; border-radius: 0; box-shadow: none; display: grid; grid-template-columns: 20px 1fr; column-gap: 10px; }
+  .setup-card + .setup-card { border-top: 1px solid var(--main-border); }
+  .setup-card svg { grid-row: span 2; margin: 1px 0 0; }
+  .setup-cta, .setup-foot {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 5;
+    padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+    background: var(--main-bg);
+    border-top: 1px solid var(--main-border);
+  }
+  .setup-cta .setup-main-btn, .setup-foot .setup-main-btn { width: 100%; }
+  .setup-foot { flex-direction: column; align-items: stretch; gap: 6px; }
+  .setup-foot-reason { text-align: center; }
+  .setup-step-body { padding: 2px 12px 14px; }
+  .setup-step-summary { display: none; }
+  .setup-step-head { padding: 0 12px; }
+  .setup-step-head .setup-step-title { flex: 1; }
+  /* A row is its mark beside its text, with the fix under the text. */
+  .setup-inner-list .settings-task:has(> .setup-mark, > .setup-row-icon) { display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 12px; row-gap: 8px; }
+  .setup-inner-list .settings-task:has(> .setup-mark, > .setup-row-icon) > :not(.setup-mark):not(.setup-row-icon) { grid-column: 2; }
+  .setup-check-fix { align-items: flex-start; }
+  /* A model keeps its button beside it: under it, the line kept for progress would sit as a gap above it. */
+  .setup-inner-list .settings-task.setup-model:has(> .setup-mark) { grid-template-columns: 16px minmax(0, 1fr) auto; }
+  .setup-inner-list .settings-task.setup-model:has(> .setup-mark) > .settings-task-text { grid-column: 2; grid-row: 1; }
+  .setup-inner-list .settings-task.setup-model:has(> .setup-mark) > .setup-check-fix { grid-column: 3; grid-row: 1; }
+  .setup-field, .setup-role-other { max-width: none; width: 100%; font-size: 16px; }
+  .setup-settings-head { flex-direction: column; }
+  .setup-snippet pre { font-size: 11.5px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .setup-mark--busy, .setup-spin, .setup-progress-bar.is-waiting > span { animation: none; }
+  .setup-step-chevron, .setup-progress-bar > span { transition: none; }
+}

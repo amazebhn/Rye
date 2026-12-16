@@ -1,0 +1,90 @@
+/* The welcome page's painted landscape (components/setup/RyeField.tsx), fixed behind /welcome's content.
+   The --field-* colours are the scene's own (art, like the companion's palette, not UI tokens): a summer afternoon in a
+   light theme, blue hour in a dark one. They paint the fallback, a soft still of the same scene (the sky, the sun's
+   glow low at the left, the grassy hill), shown while the layers bake and whenever WebGL2 is unavailable. There is no
+   scrim: the content sits in the open sky, with only a soft glow of the sky's own colour behind its column. */
+.rye-field {
+  --field-sky-top: #5fbcc4;
+  --field-sky-mid: #9dd3ce;
+  --field-sky-low: #e4dcc0;
+  --field-glow: #f1cfb4;
+  --field-crest: #a4b98c;
+  --field-mid: #5b8b3b;
+  --field-near: #41602a;
+  --field-halo: color-mix(in srgb, var(--field-glow) 55%, transparent);
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 50% 22% at 12% 64%, var(--field-glow) 0%, transparent 70%),
+    linear-gradient(
+      to bottom,
+      var(--field-sky-top) 0%,
+      var(--field-sky-mid) 34%,
+      var(--field-sky-low) 62%,
+      var(--field-crest) 65%,
+      var(--field-mid) 78%,
+      var(--field-near) 100%
+    );
+  transition: opacity 0.45s ease;
+}
+:root[data-theme="dark"] .rye-field {
+  --field-sky-top: #081330;
+  --field-sky-mid: #14355a;
+  --field-sky-low: #33466e;
+  --field-glow: #a2625c;
+  --field-crest: #263553;
+  --field-mid: #11252a;
+  --field-near: #060d12;
+  --field-halo: color-mix(in srgb, var(--field-sky-mid) 60%, transparent);
+}
+/* While the checklist shows, the field fades away (and stops drawing). */
+.rye-field.is-off { opacity: 0; }
+
+.rye-field-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  opacity: 0;
+  transition: opacity 0.6s ease;
+}
+.rye-field[data-live] .rye-field-canvas { opacity: 1; }
+
+/* A soft glow of the sky's own colour behind the content column (no scrim: the cards keep their own surfaces). */
+.rye-field::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse min(440px, 40vw) 30% at 50% 30%, var(--field-halo) 0%, transparent 100%);
+}
+
+/* The page's own layers sit over the field. */
+.setup-page > .setup-bar,
+.setup-page > .setup-main { position: relative; z-index: 1; }
+
+/* Over the painting, the welcome's running text takes the full text colour (the muted one needs a near-white ground),
+   and the bar's two items sit on small frosted pills, since the clouds and the sky behind them vary. The pills use each
+   item's own padding, so nothing moves when the field fades out for the checklist. */
+.setup-page:has(> .rye-field:not(.is-off)) .setup-lede,
+.setup-page:has(> .rye-field:not(.is-off)) .setup-cta-note,
+.setup-page:has(> .rye-field:not(.is-off)) .setup-cta-note .setup-text-btn { color: var(--main-fg); }
+.setup-page:has(> .rye-field:not(.is-off)) .setup-wordmark,
+.setup-page:has(> .rye-field:not(.is-off)) .setup-bar .setup-text-btn {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--main-bg) 80%, transparent);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+.setup-page:has(> .rye-field:not(.is-off)) .setup-bar .setup-text-btn { color: var(--main-fg); }
+
+@media (prefers-reduced-motion: reduce) {
+  .rye-field, .rye-field-canvas { transition: none; }
+}
+
+@media print {
+  .rye-field { display: none; }
+}

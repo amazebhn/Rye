@@ -1,0 +1,1805 @@
+/* Boards (docs/design/board.md): the board's page (BoardFrame), its cards (BoardCardView), Rye's own surface
+   (BoardCanvas), the Read view (BoardRead). The cards are Wren's Explore cards: white (or a note's tone, `--note-*`)
+   with a hairline, 14px corners and a soft shadow on a light grey board (`--board-*` tokens); a title block over a
+   preview inset in the card. */
+
+.board-page {
+  --board-chat-width: clamp(340px, 32vw, 460px);
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  position: relative;
+}
+.board-row { flex: 1; min-height: 0; display: flex; min-width: 0; }
+
+.board-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.board-main[hidden] { display: none; }
+
+/*
+ * The top bar is the chat's own header (ChatHeader, 2026-12-15): the board's name as its title, History before the
+ * environment pill (on a phone a row of its ⋯). Rename, Share and Delete are the sidebar row's menu.
+ */
+.board-history-btn { flex-shrink: 0; }
+/* Narrow (and a phone): Board · Read · Chat (Read · Chat) in a row under the header, one pane at a time. */
+.board-tabs-row {
+  flex-shrink: 0;
+  display: flex;
+  justify-content: center;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--main-border);
+  background: var(--main-bg);
+}
+.board-view-tabs { flex: 0 1 360px; display: flex; height: 30px; padding: 2px; box-sizing: border-box; }
+.board-view-tabs .sop-diff-tab { flex: 1; height: 26px; padding-top: 0; padding-bottom: 0; }
+
+.board-body {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  background: var(--main-bg);
+  /* Its layers (the floats, the dock, an opened stack) stay under the floating chat. */
+  isolation: isolate;
+}
+/*
+ * Wren's pill floating on the board (beside the chat): Board / Read at the top left, over the canvas and over Read.
+ * Read starts under it, so its search never runs beneath.
+ */
+.board-float {
+  position: absolute;
+  /* A board's header has no seasonal decoration (`decorate={false}`), so nothing hangs over these. */
+  top: 14px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 3px;
+}
+.board-float--view { left: 16px; }
+.board-float--view .board-pill { min-width: 64px; }
+.board-body.has-floats > .board-read { position: absolute; inset: 60px 0 0; height: auto; }
+/* Read is a column of text, not the canvas: it makes room for the floating chat rather than run under it. */
+.board-page.has-chat { --board-chat-cover: calc(clamp(320px, 28vw, 400px) + 24px); }
+.board-page.has-chat .board-body.has-floats > .board-read { right: var(--board-chat-cover); }
+/* Room under the last row for the dock (its chat toggle) floating over Read. */
+.board-body.has-floats > .board-read .board-read-inner { padding-bottom: 88px; }
+
+.board-empty {
+  height: 100%;
+  min-height: 120px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--main-fg-muted);
+  font-size: 13px;
+  padding: 24px;
+  text-align: center;
+}
+
+/* An empty board: one quiet line in the middle, over the dots, taking no pointer. */
+.board-blank {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  color: var(--main-fg-muted);
+  font-size: 13px;
+  text-align: center;
+  padding: 24px;
+}
+.board-blank p { margin: 2px 0; max-width: 380px; }
+.board-blank-title { color: var(--main-fg); font-weight: 600; font-size: 14px; }
+.board-body > .board-blank:only-child { position: static; height: 100%; }
+
+/*
+ * Beside the board, the chat floats over it (2026-12-15; the user: "just have the chat floating panel"): the floating
+ * Artifacts card's scale and surface (8px from the top, 12px from the right, `--sidebar-menu-*`, `--radius-2xl`), its
+ * foot 12px above the dock, so the board never changes size when it opens or closes. The Artifacts card is as wide
+ * and sits in the same place, a layer above: opened from the header it covers the chat's messages (its foot stops
+ * above the chat's composer, as on a chat page) and closing it shows the chat again.
+ */
+.board-row { position: relative; }
+.board-chat.is-floating {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  bottom: 76px;
+  width: clamp(320px, 28vw, 400px);
+  max-width: calc(100% - 24px);
+  z-index: 8;
+  overflow: hidden;
+  border: 1px solid var(--sidebar-menu-border);
+  border-radius: var(--radius-2xl);
+  background: var(--sidebar-menu-bg);
+  box-shadow: var(--sidebar-menu-shadow);
+  animation: artifacts-panel-in 0.14s ease-out;
+}
+:root[data-theme="dark"] .board-chat.is-floating {
+  --main-bg: var(--sidebar-menu-bg);
+  --main-surface: var(--sidebar-menu-trigger-bg);
+  --main-surface-alt: var(--sidebar-menu-hover);
+}
+@media (prefers-reduced-motion: reduce) { .board-chat.is-floating { animation: none; } }
+/* Its head, the floating Artifacts card's (8px in, 30px ✕): "Chat" and ✕. */
+.board-chat-head {
+  flex-shrink: 0;
+  height: 46px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 8px 8px 16px;
+  border-bottom: 1px solid var(--sidebar-menu-border);
+}
+.board-chat-head-title { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; color: var(--main-fg); }
+.board-chat-close {
+  width: 30px;
+  height: 30px;
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--main-fg-muted);
+  cursor: pointer;
+}
+.board-chat-close:hover { background: var(--sidebar-menu-hover); color: var(--main-fg); }
+.board-chat-close:focus-visible { outline: 2px solid var(--main-accent); outline-offset: -2px; }
+
+/* Tabbed (narrow, phone): the chat is a pane of its own. */
+.board-chat {
+  width: var(--board-chat-width);
+  flex-shrink: 0;
+  border-left: 1px solid var(--main-border);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--main-bg);
+}
+.board-chat[hidden] { display: none; }
+.board-chat-inner {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* Tabs (narrow, phone): one pane at a time, full width, the choice in the one bar. */
+.board-page.is-tabbed .board-row { flex-direction: column; }
+.board-page.is-tabbed .board-chat { width: auto; flex: 1; border-left: 0; }
+/* Paper only: the board in reading order (Copy as Markdown's), never the surface. */
+.board-print { display: none; }
+
+/* ── Cards ─────────────────────────────────────────────────────────────── */
+
+/*
+ * The cards are Wren's Explore cards (2026-12-14; the user: "I like the whole card impl we have there not just stack
+ * styling and all"). Every card is one face: white (or a note's tone) with a hairline, 14px corners and a soft shadow,
+ * on a light grey board. A card lifts its shadow under the pointer, and a selected one is ringed in ink. Every card
+ * but a note, a picture and a label is a title block (title 14px/600, then an uppercase TYPE line or a link's host)
+ * over a preview inset in the card (10px in, 10px corners, a sunk well). One type scale: meta 11px, text 13.5px.
+ */
+.board-world, .board-read, .board-stack {
+  --bc-meta: 11px;
+  --bc-text: 13.5px;
+  --bc-title: 14px;
+  --bc-radius: 14px;
+  --bc-inner: 10px;
+  --bc-glide: cubic-bezier(0.33, 1, 0.68, 1);
+}
+
+/* A card on the surface: placed by its transform (board coordinates); the face inside draws it. */
+.bcard {
+  position: absolute;
+  left: 0;
+  top: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--bc-radius, 14px);
+  user-select: none;
+  -webkit-user-select: none;
+  outline: none;
+  /* Moves the server makes (the settle, an undo) glide; a card the pointer holds follows it. */
+  transition: transform 200ms ease;
+}
+.bcard.is-moving { transition: none; will-change: transform; z-index: 3; }
+/* The ring and the handles keep their size on screen at any zoom (`--board-zoom` on the world). */
+.bcard { --s: calc(1px / var(--board-zoom, 1)); }
+
+/* The face: the card itself (Wren's `.face`). It leans by `--tilt` (cardTilt) and straightens when picked up. */
+.bcard > .bcard-face {
+  position: relative;
+  overflow: hidden;
+  background: var(--board-card);
+  border: 1px solid var(--board-card-line);
+  border-radius: var(--bc-radius, 14px);
+  box-shadow: var(--board-card-shadow);
+  rotate: var(--tilt, 0deg);
+  transition: rotate 360ms var(--bc-glide), box-shadow 240ms ease, border-color 120ms ease;
+}
+.bcard.is-selected > .bcard-face,
+.bcard.is-moving > .bcard-face,
+.bcard.is-link-target > .bcard-face,
+.bcard:focus-visible > .bcard-face,
+.bcard-note-editor > .bcard-face { rotate: 0deg; }
+.bcard:hover > .bcard-face { box-shadow: var(--board-card-shadow-lift); }
+/* Selected: an ink ring (on screen, at any zoom) and the lift. */
+.bcard.is-selected { z-index: 2; }
+.bcard.is-selected > .bcard-face {
+  border-color: var(--board-card-line-selected);
+  box-shadow: 0 0 0 var(--s) var(--board-card-line-selected), var(--board-card-shadow-lift);
+}
+.bcard:focus-visible > .bcard-face { box-shadow: 0 0 0 calc(2 * var(--s)) color-mix(in srgb, var(--main-accent) 50%, transparent), var(--board-card-shadow); }
+.bcard.is-selected:focus-visible > .bcard-face { box-shadow: 0 0 0 var(--s) var(--board-card-line-selected), 0 0 0 calc(4 * var(--s)) color-mix(in srgb, var(--main-accent) 30%, transparent), var(--board-card-shadow-lift); }
+/* The arrow being drawn: where it starts, and the card it would end on (Wren's drop target: the accent with a soft ring). */
+.bcard.is-link-source > .bcard-face { box-shadow: 0 0 0 calc(1.5 * var(--s)) color-mix(in srgb, var(--main-accent) 55%, transparent), var(--board-card-shadow); }
+.bcard.is-link-target { z-index: 2; }
+.bcard.is-link-target > .bcard-face { border-color: var(--main-accent); box-shadow: 0 0 0 calc(1.5 * var(--s)) var(--main-accent), 0 0 0 calc(4.5 * var(--s)) color-mix(in srgb, var(--main-accent) 16%, transparent); }
+/* A card just made: it grows into place (Wren's `born`). */
+.bcard.is-born > .bcard-face { animation: bcard-born 420ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+@keyframes bcard-born { from { opacity: 0; scale: 0.92; } to { opacity: 1; scale: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  /* The lean stays (it is still); only its easing goes. */
+  .bcard, .bcard > .bcard-face { transition: none; }
+  .bcard.is-born > .bcard-face { animation: none; }
+}
+
+.bcard-face {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  box-sizing: border-box;
+  font-size: var(--bc-text, 13.5px);
+  color: var(--board-ink);
+}
+/* The title block (Wren's `.head`): the title, then one quiet line (TYPE, or a link's host); an action at its right. */
+.bcard-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  flex: 0 0 auto;
+  min-width: 0;
+  padding: 12px 14px 9px;
+}
+.bcard-head-text { flex: 1; min-width: 0; }
+.bcard-type {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin: 3px 0 0;
+  font-size: var(--bc-meta, 11px);
+  font-weight: 500;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  line-height: 15px;
+  color: var(--main-fg-muted);
+  white-space: nowrap;
+}
+.bcard-type > span:first-of-type { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.bcard-type > span:not(:first-of-type)::before { content: "·"; margin-right: 6px; }
+.bcard-type > .bcard-number::before { content: none; }
+/* The card's number, quiet at the line's end (what the agent and "c7" in a message call it). */
+.bcard-number { margin-left: auto; padding-left: 6px; flex-shrink: 0; font-variant-numeric: tabular-nums; text-transform: none; letter-spacing: 0; color: var(--main-fg-faint); }
+button.bcard-type-link { width: 100%; padding: 0; border: 0; background: none; font-family: inherit; cursor: pointer; text-align: left; }
+button.bcard-type-link > svg { flex-shrink: 0; }
+button.bcard-type-link:hover > span:first-of-type { color: var(--main-fg); text-decoration: underline; text-underline-offset: 2px; }
+/* An action in the title block (Maximize, Open): quiet until the card is under the pointer. */
+.bcard-head-btn, .bcard-corner-btn {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  margin: -3px -6px 0 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--main-fg-muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.bcard:hover .bcard-head-btn, .bcard.is-selected .bcard-head-btn, .bcard:focus-within .bcard-head-btn,
+.bcard:hover .bcard-corner-btn, .bcard.is-selected .bcard-corner-btn, .bcard:focus-within .bcard-corner-btn,
+.board-read .bcard-head-btn, .board-read .bcard-corner-btn, .board-stack-card:hover .bcard-head-btn { opacity: 1; }
+.bcard-head-btn:hover { background: var(--board-card-sunk); color: var(--main-fg); }
+@media (hover: none) { .bcard-head-btn, .bcard-corner-btn { opacity: 1; } }
+/* The preview, inset like a page laid on the card (Wren's `.preview`). */
+.bcard-preview {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0 10px 10px;
+  overflow: hidden;
+  border-radius: var(--bc-inner, 10px);
+  background: var(--board-card-sunk);
+  border: 1px solid var(--board-card-line-subtle);
+}
+.bcard-preview > img { display: block; width: 100%; height: 100%; object-fit: cover; }
+/* A page without a picture: its icon on a plate in the middle. */
+.bcard-plate { width: 100%; height: 100%; display: grid; place-items: center; color: var(--main-fg-muted); }
+.bcard-plate > img, .bcard-plate > svg { width: 40px; height: 40px; border-radius: 9px; object-fit: contain; box-shadow: var(--board-card-shadow); background: var(--board-card); padding: 6px; box-sizing: border-box; }
+
+/*
+ * ── Notes (Wren's note cards): rendered Markdown on a white card or a tone. Yellow (the default, "") keeps dark text;
+ * rose, teal and green are deep tones with white text; plain is the card. A short plain note is written large
+ * (`is-big`, noteIsBig); what runs past the card fades out at its foot (FitBox's `is-clipped`).
+ */
+.bcard-note {
+  --tone-bg: var(--note-yellow);
+  font-family: var(--font-ui);
+  color: var(--note-yellow-fg);
+}
+.bcard > .bcard-note { background: var(--tone-bg); border-color: transparent; }
+.bcard-note.tone-pink { --tone-bg: var(--note-pink); color: var(--note-pink-fg); }
+.bcard-note.tone-blue { --tone-bg: var(--note-blue); color: var(--note-blue-fg); }
+.bcard-note.tone-green { --tone-bg: var(--note-green); color: var(--note-green-fg); }
+.bcard-note.tone-plain { --tone-bg: var(--note-plain); color: var(--note-plain-fg); }
+.bcard > .bcard-note.tone-plain { border-color: var(--board-card-line); }
+.bcard-note-body {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  box-sizing: border-box;
+  overflow: hidden;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.bcard-note-body.is-clipped {
+  -webkit-mask-image: linear-gradient(var(--main-fg) calc(100% - 22px), transparent);
+  mask-image: linear-gradient(var(--main-fg) calc(100% - 22px), transparent);
+}
+/* A short plain note is written large, like a sticky note (Wren's `.note-body.big`). */
+.bcard-note-body.is-big { font-size: 17px; line-height: 1.35; font-weight: 500; letter-spacing: -0.005em; }
+.bcard-note-title { margin: 0; font-size: 1.05em; font-weight: 650; line-height: 1.3; flex-shrink: 0; }
+.bcard-note-empty { margin: 0; opacity: 0.5; }
+/* Every card's text is in the UI face: one set at 100%. */
+.bcard-body.md-body, .bcard-note-text.md-body, .bcard-note-input { font-family: var(--font-ui); }
+/* A note's Markdown (Wren's `.md`): on a tone, headings, bold, links and code take its ink. */
+.bcard-note .md-body, .bcard-note .md-body * { color: inherit; }
+.bcard-note-text, .bcard-note-text.md-body { flex: 1; min-height: 0; overflow: hidden; overflow-wrap: anywhere; font-size: inherit; line-height: inherit; color: inherit; }
+/* Scoped under .bcard-face so it outranks chat.css's `.md-body p` whichever stylesheet loads last. */
+.bcard-face .bcard-note-text :is(p, li, strong, em) { font-size: inherit; }
+.bcard-note-text > * + * { margin-top: 6px; }
+.bcard-note-text p { margin: 0; }
+/* Scoped under .bcard-face to outrank chat.css's `.md-body h2` (22px, with its own margins) whichever loads last. */
+:is(.bcard-face, .board-read-main) .bcard-note-text :is(h1, h2, h3, h4) { margin: 0; line-height: 1.3; font-weight: 650; letter-spacing: 0; }
+:is(.bcard-face, .board-read-main) .bcard-note-text h1 { font-size: 1.3em; }
+:is(.bcard-face, .board-read-main) .bcard-note-text h2 { font-size: 1.12em; }
+:is(.bcard-face, .board-read-main) .bcard-note-text :is(h3, h4) { font-size: 1em; }
+:is(.bcard-face, .board-read-main) .bcard-note-text * + :is(h1, h2, h3, h4) { margin-top: 12px; }
+.bcard-note-text ul, .bcard-note-text ol { margin: 0; padding-left: 1.35em; }
+.bcard-note-text li + li { margin-top: 3px; }
+.bcard-note-text strong { font-weight: 650; }
+.bcard-face .bcard-note-text a { color: inherit; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
+.bcard-face .bcard-note-text code { background: color-mix(in srgb, currentColor 12%, transparent); color: inherit; border: 0; border-radius: 5px; padding: 1px 5px; font-size: 0.88em; }
+.bcard-face .bcard-note-text pre { background: color-mix(in srgb, currentColor 8%, transparent); padding: 8px 10px; border-radius: 8px; overflow: hidden; white-space: pre-wrap; }
+.bcard-face .bcard-note-text pre code { background: none; padding: 0; }
+.bcard-note-text blockquote { margin: 0; border-left: 3px solid currentColor; padding: 1px 0 1px 12px; opacity: 0.78; }
+.bcard-note-text hr { border: 0; border-top: 1px solid color-mix(in srgb, currentColor 18%, transparent); }
+/* Tasks (Wren's): the box is a round 16px ring hanging in the gutter; ticked, it fills and the item is struck through. */
+.bcard-note-text li:has(> .bcard-task-box) { position: relative; list-style: none; padding-left: 25px; margin-left: -1.35em; }
+.bcard-note-text ul:has(> li > .bcard-task-box) { padding-left: 1.35em; }
+.bcard-task-box {
+  appearance: none;
+  -webkit-appearance: none;
+  position: absolute;
+  left: 0;
+  top: 0.22em;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  opacity: 0.7;
+  background: transparent;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.bcard-task-box:disabled { cursor: inherit; }
+.bcard-task-box:hover:not(:disabled) { opacity: 1; }
+.bcard-task-box:checked { background: currentColor; opacity: 0.45; }
+.bcard-task-box:checked::after {
+  content: "";
+  width: 4px;
+  height: 8px;
+  margin-top: -2px;
+  border: solid var(--tone-bg, var(--board-card));
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+.bcard-task-box:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 2px; }
+.bcard-note-text li:has(> .bcard-task-box:checked) { text-decoration: line-through; }
+.bcard-note-text li:has(> .bcard-task-box:checked) > :not(.bcard-task-box) { opacity: 0.55; }
+/* A note an agent wrote: a small dot in its top left corner. */
+.bcard-note-agent {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  z-index: 1;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.35;
+  pointer-events: none;
+}
+.bcard-text-label.is-clipped {
+  -webkit-mask-image: linear-gradient(to bottom, var(--main-fg) calc(100% - 34px), transparent calc(100% - 8px));
+  mask-image: linear-gradient(to bottom, var(--main-fg) calc(100% - 34px), transparent calc(100% - 8px));
+}
+
+/*
+ * ── Text labels: bold words straight on the board (a heading over a group of cards), no paper or frame. Sized to
+ * fit their box, like a note's text.
+ */
+.bcard.bcard--textlabel > .bcard-face { background: transparent; border-color: transparent; box-shadow: none; border-radius: var(--radius-sm); rotate: none; }
+.bcard.bcard--textlabel:hover > .bcard-face { box-shadow: 0 0 0 var(--s) color-mix(in srgb, var(--main-fg) 16%, transparent); }
+.bcard.bcard--textlabel.is-selected > .bcard-face { border-color: transparent; box-shadow: 0 0 0 calc(1.5 * var(--s)) var(--board-card-line-selected); }
+.bcard--text { padding: 4px; justify-content: center; font-size: 24px; line-height: 1.2; color: var(--main-fg); }
+.bcard-text-label {
+  min-height: 0;
+  max-height: 100%;
+  overflow: hidden;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.bcard--text.is-by-agent .bcard-text-label { color: var(--main-fg); }
+.bcard-text-input { font-weight: 700; letter-spacing: -0.01em; flex: 0 1 auto; height: 100%; }
+
+/* The note being typed: the same card, its Markdown source in a plain text box filling it (Wren's in-place editing). */
+.bcard-note-editor { z-index: 4; transition: none; }
+.bcard-note-editor .bcard-face { overflow: hidden; }
+.bcard.bcard-note-editor > .bcard-face.bcard-note { box-shadow: 0 0 0 calc(1.5 * var(--s)) color-mix(in srgb, var(--main-accent) 60%, transparent), var(--board-card-shadow-lift); }
+.bcard-note-editor.bcard--textlabel > .bcard-face { box-shadow: 0 0 0 calc(1.5 * var(--s)) color-mix(in srgb, var(--main-accent) 55%, transparent); }
+.bcard-note-input {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  resize: none;
+  border: 0;
+  outline: none;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.bcard-note-input::placeholder { color: inherit; opacity: 0.5; }
+/*
+ * Notes with sources (2026-12-14): a note's marks and sources are one quiet row of small tags at its foot (the text
+ * fades out above it): Question or Answered, "2 sources" (a button lighting them up), "No source yet", "Ruled out". A
+ * ruled-out note fades and its text is struck through. A chart says "from c4" in its TYPE line.
+ */
+.bcard-note.has-marks .bcard-note-body { padding-bottom: 36px; }
+.bcard-note > .bcard-marks { position: absolute; left: 12px; right: 12px; bottom: 10px; z-index: 1; }
+.bcard-marks { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.bcard-mark-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: var(--radius-pill);
+  font: inherit;
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  color: inherit;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  border: 0;
+}
+.bcard-mark-tag.is-answered { color: var(--main-success); background: color-mix(in srgb, var(--main-success) 13%, transparent); }
+.bcard-note .bcard-mark-tag.is-answered { color: inherit; }
+.bcard-mark-tag.is-no-source { background: transparent; box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 30%, transparent); opacity: 0.85; }
+.bcard-mark-tag.is-ruled-out { text-decoration: line-through; }
+.bcard-mark-count { font-weight: 400; opacity: 0.8; }
+button.bcard-sources { cursor: pointer; }
+button.bcard-sources:hover { background: color-mix(in srgb, currentColor 16%, transparent); }
+button.bcard-sources:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+.bcard-note.is-mark-ruled-out .bcard-note-body > * { opacity: 0.55; text-decoration: line-through; text-decoration-thickness: 1px; }
+/* The cards a note's "2 sources" lights up. */
+.bcard.is-lit { z-index: 4; }
+.bcard.is-lit > .bcard-face { box-shadow: 0 0 0 calc(2 * var(--s, 1px)) var(--main-accent), 0 0 0 calc(7 * var(--s, 1px)) color-mix(in srgb, var(--main-accent) 20%, transparent); }
+.bcard-title {
+  margin: 0;
+  font-size: var(--bc-title, 14px);
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--main-fg);
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+/* A file beside its small page: a larger title (Wren's `.face.row`). */
+.bcard-head.is-big .bcard-title { font-size: 15px; }
+/* A card's own text under its title block. */
+.bcard-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 14px 12px;
+  font-size: var(--bc-text, 13.5px);
+  line-height: 1.5;
+  color: var(--main-fg);
+}
+.bcard-body.is-short { flex: 0 0 auto; max-height: 4.5em; overflow: hidden; padding-bottom: 8px; color: var(--main-fg-muted); }
+.bcard-body p { margin: 0 0 6px; }
+.bcard-body ul, .bcard-body ol { margin: 0 0 6px; padding-left: 18px; }
+/* A short link card's page description, under its title block. */
+.bcard-desc {
+  margin: -3px 14px 10px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--main-fg-muted);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.bcard-btn {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--main-fg-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.bcard-btn:hover { background: var(--main-surface-alt); color: var(--main-fg); }
+
+/* A web address's host (Wren's `.host`): the site's icon and its host, opening the page. */
+.bcard-host {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  margin-top: 3px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 15px;
+  color: var(--main-fg-muted);
+  cursor: pointer;
+  text-align: left;
+}
+.bcard-host > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bcard-host:hover > span { color: var(--main-fg); text-decoration: underline; text-underline-offset: 2px; }
+.bcard-favicon { flex-shrink: 0; width: 14px; height: 14px; border-radius: 3px; object-fit: contain; }
+.bcard-favicon.is-mark { color: var(--main-fg-faint); }
+.bcard-plate > .bcard-favicon { width: 40px; height: 40px; border-radius: 9px; }
+.bcard-plate > .bcard-favicon.is-mark { padding: 9px; }
+/* A task's status beside its number in the TYPE line. */
+.bcard-task-status {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--board-card-sunk);
+  color: var(--main-fg-muted);
+  letter-spacing: 0.02em;
+}
+.bcard-type > .bcard-task-status::before { content: none; }
+.bcard-task-status.is-done { color: var(--main-success); }
+
+/* A picture is the card (Wren's `.face.photo`): the picture fills it; its name shows over its foot on hover. */
+.bcard > .bcard-photo { background: var(--board-card-sunk); }
+.bcard-photo > img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.bcard-photo-cap {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  margin: 0;
+  padding: 18px 10px 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--board-photo-cap-fg);
+  background: linear-gradient(transparent, var(--board-photo-cap));
+  opacity: 0;
+  transition: opacity 140ms ease;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.bcard:hover .bcard-photo-cap, .bcard.is-selected .bcard-photo-cap, .board-stack-card:hover .bcard-photo-cap { opacity: 1; }
+.bcard-corner-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  margin: 0;
+  z-index: 2;
+  background: color-mix(in srgb, var(--board-card) 88%, transparent);
+  box-shadow: var(--board-card-shadow);
+}
+.bcard-corner-btn:hover { background: var(--board-card); color: var(--main-fg); }
+/* In the Read view a picture is a thumbnail, not a full-width picture. */
+.board-read .bcard-photo { height: 160px; }
+.board-read .bcard-photo > img { object-fit: contain; }
+
+/* A file (Wren's `.face.row`): a small page (its first lines, or its icon) beside its name and TYPE. */
+.bcard-file.is-file-row { flex-direction: row; align-items: center; gap: 12px; padding: 12px; }
+.bcard-file.is-file-row > .bcard-head { padding: 0; flex: 1 1 auto; align-self: center; }
+/* Beside its page there is little room: the TYPE wraps rather than cutting "PDF · 2 pages · 18 KB" short. */
+.bcard-file.is-file-row .bcard-type { align-items: flex-start; white-space: normal; }
+.bcard-file.is-file-row .bcard-type > span:first-of-type { overflow: visible; }
+.bcard-thumb {
+  flex: 0 0 auto;
+  height: 100%;
+  max-height: 140px;
+  aspect-ratio: 3 / 4;
+  max-width: 45%;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--board-card-sunk);
+  border: 1px solid var(--board-card-line);
+  color: var(--main-fg-muted);
+}
+.bcard-thumb.is-page { place-items: start; padding: 7px 6px; background: var(--board-card); }
+.bcard-thumb-text {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 4.5px;
+  line-height: 1.45;
+  color: var(--main-fg-muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow: hidden;
+  max-height: 100%;
+}
+/* Taller, the file's first lines inset under its title block (Wren's `.face.doc`). */
+.bcard-preview.is-doc { background: var(--board-card); padding: 10px 12px; -webkit-mask-image: linear-gradient(var(--main-fg) 70%, transparent); mask-image: linear-gradient(var(--main-fg) 70%, transparent); }
+.bcard-preview.is-doc pre {
+  margin: 0;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--main-fg-muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* An image card's picture at full size in the viewer. */
+.board-image-full {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  overflow: auto;
+}
+.board-image-full img { max-width: 100%; max-height: 100%; object-fit: contain; }
+
+/* A chart, inset: on the card's own colour, filling what the card leaves it (the reply's fixed plot height would be
+   cut off in a small card). */
+.bcard-preview.bcard-chart { position: relative; display: flex; background: var(--board-card); padding: 10px 4px 2px; }
+.bcard-chart .chart-block { margin: 0; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; border: 0; background: transparent; }
+/* The title is the card's own (its title block): the chart keeps only its chart/table switch, in the inset's corner. */
+.bcard-chart .chart-block-title { display: none; }
+.bcard-chart .chart-block-head { position: absolute; top: 6px; right: 6px; z-index: 1; padding: 0; margin: 0; border: 0; background: none; }
+.bcard-chart .chart-block-plot { flex: 1; min-height: 60px; height: auto !important; }
+.bcard-chart .chart-block-table { flex: 1; min-height: 0; max-height: none; }
+
+/* A result's first rows, inset: ruled rows on the card's colour, a sunk heading row, figures right-aligned (13px at
+   100%: readable as a table, never a thumbnail). The rest is behind Maximize. */
+.bcard-preview.bcard-table { overflow: auto; background: var(--board-card); }
+.bcard-table table { border-collapse: collapse; width: 100%; font-size: 13px; line-height: 1.35; font-variant-numeric: tabular-nums; }
+.bcard-table th, .bcard-table td {
+  text-align: left;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--board-card-line-subtle);
+  white-space: nowrap;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bcard-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--board-card-sunk);
+  color: var(--main-fg-muted);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  border-bottom-color: var(--board-card-line);
+}
+.bcard-table td.is-num { text-align: right; }
+.bcard-table tr:last-child td { border-bottom: 0; }
+
+/* ── The surface ───────────────────────────────────────────────────────── */
+
+/* The viewport: the dots are its background, moved and scaled with the view (BoardCanvas sets size and position). */
+.board-canvas {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  outline: none;
+  touch-action: none;
+  overscroll-behavior: contain;
+  /* Wren's light grey board (a step darker one in dark), so the white cards stand off it. */
+  background-color: var(--board-canvas);
+  /* One dot per grid step (BoardCanvas doubles the step when zoomed out, so dots never crowd). */
+  background-image: radial-gradient(circle, var(--board-dot) 1px, transparent 1.2px);
+}
+/* Something the board takes dragged over it: a calm tint and an inset line, the words at the top. */
+.board-drop-hint {
+  position: absolute;
+  inset: 8px;
+  z-index: 20;
+  pointer-events: none;
+  border: 1.5px dashed color-mix(in srgb, var(--main-accent) 55%, transparent);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--main-accent) 6%, transparent);
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 18px;
+}
+.board-drop-hint span {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--main-fg);
+  background: var(--main-surface);
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-md);
+  padding: 5px 12px;
+  box-shadow: var(--shadow-sm);
+}
+.board-canvas:not(.tool-select) { cursor: crosshair; }
+.board-canvas.tool-text { cursor: text; }
+.board-canvas.is-connecting { cursor: crosshair; }
+.board-canvas.is-hand { cursor: grab; }
+.board-canvas.is-panning { cursor: grabbing; }
+.board-canvas.is-gesturing { cursor: grabbing; }
+.board-canvas:focus-visible { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--main-accent) 40%, transparent); }
+
+/* The world: everything in board coordinates, under one transform. */
+.board-world { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; }
+.board-world.is-easing { transition: transform 250ms cubic-bezier(0.2, 0, 0, 1); }
+.board-world.is-easing .bcard { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .board-world.is-easing { transition: none; }
+}
+
+/*
+ * Arrows: one SVG in the same space, under the cards. Strokes are a constant width on screen (non-scaling), heads
+ * are drawn at a screen size (BoardCanvas). By kind: evidence solid, answers solid in the accent, drawn from
+ * dashed, relates thin with a small dot and no head. The kind's word shows on hover or selection.
+ */
+.board-links { position: absolute; overflow: visible; pointer-events: none; }
+/*
+ * One style of arrow (notes with sources, 2026-12-14): a plain grey line with a head. A note's source is drawn from
+ * the source into the note, dashed and a little fainter, so the board's own arrows stand out from its citations.
+ * A label, typed by anyone, sits on the line's middle.
+ */
+.board-link { --link: var(--board-link); }
+.board-link-line { fill: none; stroke: var(--link); stroke-width: 1.6; stroke-linecap: round; vector-effect: non-scaling-stroke; transition: stroke 120ms ease; }
+.board-link--source { --link: color-mix(in srgb, var(--board-link) 75%, transparent); }
+.board-link--source .board-link-line { stroke-dasharray: 5 4; stroke-width: 1.3; }
+.board-link-head { fill: var(--link); stroke: var(--link); stroke-width: 1; stroke-linejoin: round; vector-effect: non-scaling-stroke; transition: fill 120ms ease; }
+.board-link-hit { fill: none; stroke: transparent; stroke-width: 12; vector-effect: non-scaling-stroke; pointer-events: stroke; cursor: pointer; }
+.board-link:hover, .board-link.is-related { --link: var(--board-link-strong); }
+.board-link:hover .board-link-line, .board-link.is-related .board-link-line { stroke-width: 2; }
+.board-link.is-selected { --link: var(--main-accent); }
+.board-link.is-selected .board-link-line { stroke-width: 2.4; }
+.board-link-label {
+  fill: var(--main-fg-muted);
+  font-size: 12px;
+  font-weight: 500;
+  paint-order: stroke;
+  stroke: var(--board-canvas);
+  stroke-width: 5px;
+  stroke-linejoin: round;
+  pointer-events: all;
+  cursor: text;
+  transition: fill 120ms ease;
+}
+.board-link:hover .board-link-label { fill: var(--main-fg); }
+.board-link.is-selected .board-link-label { fill: var(--main-accent); }
+/* An arrow's label being typed: the app's field at the board's text size on screen, centred on the line. */
+.board-label-input {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  z-index: 8;
+  width: 180px;
+  height: 28px;
+  padding: 0 8px;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: 12.5px;
+  text-align: center;
+  color: var(--main-fg);
+  background: var(--main-bg);
+  border: 1px solid var(--main-accent);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+  outline: none;
+}
+/* The arrow being drawn: dashed until it snaps to a card, then solid in the accent. */
+/* The user's own arrows (a free end): a plain neutral line with a head, no kind. */
+.board-link--free { --link: var(--board-link-strong); }
+.board-link--free .board-link-line { stroke-width: 1.6; }
+.board-link--free .board-link-hit { cursor: move; }
+.board-link--free.is-editing .board-link-line { stroke-dasharray: 5 4; }
+.board-link--free.is-editing.is-snapped { --link: var(--main-accent); }
+.board-link--free.is-editing.is-snapped .board-link-line { stroke-dasharray: none; }
+/* A selected arrow's end handles, over the cards: drag one to a card to attach it, anywhere else to free it. */
+.board-arrow-ends { z-index: 7; }
+.board-arrow-end { fill: var(--board-card); stroke: var(--main-accent); pointer-events: all; cursor: grab; }
+.board-arrow-end:hover { fill: var(--main-accent); }
+.board-canvas.is-gesturing .board-arrow-end { cursor: grabbing; }
+.board-link-live { z-index: 6; }
+.board-link--drawing { --link: var(--board-link-strong); }
+.board-link--drawing .board-link-line { stroke-dasharray: 5 4; stroke-width: 1.8; }
+.board-link--drawing.is-snapped { --link: var(--main-accent); }
+.board-link--drawing.is-snapped .board-link-line { stroke-dasharray: none; }
+@media (prefers-reduced-motion: reduce) {
+  .board-link-line, .board-link-head, .board-link-label { transition: none; }
+}
+
+/*
+ * A card's four dots to draw an arrow from (Wren's edge handles): 12px rings on the card's colour, a constant size on
+ * screen, centred on each side; they grow in while the pointer is over the card or it is selected (and on every card
+ * while an arrow is being drawn or the Arrow tool is on).
+ */
+.board-port {
+  position: absolute;
+  width: calc(12 * var(--s));
+  height: calc(12 * var(--s));
+  box-sizing: border-box;
+  border-radius: 50%;
+  background: var(--board-card);
+  border: calc(1.5 * var(--s)) solid var(--main-accent);
+  opacity: 0;
+  pointer-events: none;
+  cursor: crosshair;
+  z-index: 5;
+  translate: -50% -50%;
+  scale: 0.6;
+  transition: opacity 120ms ease, scale 120ms ease;
+}
+.board-port.is-top { left: 50%; top: 0; }
+.board-port.is-bottom { left: 50%; top: 100%; }
+.board-port.is-left { left: 0; top: 50%; }
+.board-port.is-right { left: 100%; top: 50%; }
+.bcard:hover > .board-port,
+.bcard.is-selected > .board-port,
+.board-canvas.tool-arrow .bcard > .board-port { opacity: 1; scale: 1; pointer-events: auto; }
+.board-port:hover { scale: 1.35; background: var(--main-accent); }
+.board-canvas.is-gesturing .board-port, .board-canvas.is-connecting .bcard:not(:hover) > .board-port, .bcard.is-moving > .board-port, .bcard-note-editor .board-port { opacity: 0; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) {
+  .board-port { transition: none; }
+}
+
+/* A selected card's resize grip (Wren's): a round 14px ring in ink on the card's colour, over its corner; a constant
+   size on screen at any zoom (`--board-zoom` on the world). */
+.board-resize {
+  --s: calc(1px / var(--board-zoom, 1));
+  position: absolute;
+  right: calc(-4 * var(--s));
+  bottom: calc(-4 * var(--s));
+  width: calc(14 * var(--s));
+  height: calc(14 * var(--s));
+  box-sizing: border-box;
+  background: var(--board-card);
+  border: calc(1.5 * var(--s)) solid var(--board-card-line-selected);
+  border-radius: 50%;
+  cursor: nwse-resize;
+  z-index: 6;
+}
+
+.board-marquee {
+  position: absolute;
+  pointer-events: none;
+  border: 1px solid var(--main-accent);
+  background: color-mix(in srgb, var(--main-accent) 8%, transparent);
+  border-radius: 2px;
+}
+
+/*
+ * The board's floating chrome is Wren's (`Resources/Explore/css/chrome.css`, 2026-12-15; the user: "I spent a lot of
+ * time iterating it on that project"): frosted pills (`.board-glass`: the glass fill, a hairline, a soft shadow and a
+ * 14px blur), round buttons tinted on hover and while pressed or on, 18px icons, thin separators. The dock sits at the
+ * bottom centre (its last button the chat toggle, Wren's ✨), the zoom corner at the bottom left (Wren's is at the
+ * right; here the floating chat's side), Board / Read at the top left.
+ */
+.board-glass {
+  background: var(--board-glass);
+  border: 1px solid var(--board-glass-line);
+  box-shadow: var(--board-glass-shadow);
+  -webkit-backdrop-filter: blur(14px) saturate(1.4);
+  backdrop-filter: blur(14px) saturate(1.4);
+  border-radius: var(--radius-pill);
+  box-sizing: border-box;
+}
+/* A pill (Wren's `.pill`): 32px, text 13px/500 in ink; the corner's zoom, the view switch, the chat toggle. */
+.board-pill {
+  height: 32px;
+  padding: 0 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--board-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 150ms ease;
+}
+.board-pill:hover:not(:disabled) { background: var(--board-hover); }
+.board-pill.is-on, .board-pill[aria-expanded="true"], .board-pill:active:not(:disabled) { background: var(--board-active); }
+.board-pill:disabled { opacity: 0.4; cursor: default; }
+.board-pill:focus-visible, .board-dock-btn:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+.board-glass-sep { width: 1px; height: 18px; margin: 0 3px; flex-shrink: 0; background: var(--board-card-line); }
+@media (prefers-reduced-motion: reduce) { .board-pill, .board-dock-btn { transition: none; } }
+
+/* The zoom corner (Wren's `#corner`): −, the level (fits the board), +, then the ⓘ (keys and Card tilt). */
+.board-zoom {
+  position: absolute;
+  right: 16px;
+  bottom: 18px;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 3px;
+  z-index: 5;
+}
+.board-zoom-btn { width: 30px; padding: 0; color: var(--board-ink-2); }
+.board-zoom-level { min-width: 58px; padding: 0 8px; font-variant-numeric: tabular-nums; }
+.board-zoom-info { width: 32px; padding: 0; color: var(--board-ink-2); }
+
+/*
+ * The dock (Wren's `#toolbar`): the tools at the bottom centre, 38×34 round buttons, gap 2px, 5px in. Its middle never
+ * goes further right than the zoom corner's width plus half its own from the right edge (the zoom corner is at the
+ * bottom right, as in Wren), so the two never meet.
+ */
+.board-dock {
+  --board-dock-w: 236px;
+  position: absolute;
+  bottom: 18px;
+  left: min(50%, calc(100% - 196px - var(--board-dock-w) / 2));
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 5px;
+  z-index: 5;
+}
+.board-dock-btn {
+  width: 38px;
+  height: 34px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--board-ink);
+  cursor: pointer;
+  transition: background 150ms ease;
+}
+.board-dock-btn:hover { background: var(--board-hover); }
+/* The tool that is on (it stays on after use), or a button pressed: Wren's `.tb.on`. */
+.board-dock-btn.is-on, .board-dock-btn:active, .board-dock-btn[aria-expanded="true"] { background: var(--board-active); }
+/* Over the Read view (no canvas, so no tools): the dock with the chat toggle alone. */
+.board-dock--read { --board-dock-w: 50px; }
+/* The ⓘ: what each arrow means, and the keys. */
+.board-legend-menu.code-menu-pop { width: 300px; max-width: calc(100vw - 24px); }
+.board-legend { padding: 6px 8px 8px; font-size: 12.5px; color: var(--sidebar-menu-fg); }
+.board-legend-head { margin: 4px 0 6px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--main-fg-faint); }
+/* "Card tilt": a slider under the keys, its value ("Off", "30%") at the right. */
+.board-tilt { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--sidebar-menu-border); }
+.board-tilt-row { display: flex; align-items: baseline; justify-content: space-between; }
+.board-tilt-label { display: block; margin: 0; }
+.board-tilt-value { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--main-fg-muted); }
+.board-tilt-range { width: 100%; margin: 8px 0 0; accent-color: var(--main-accent); }
+.board-tilt-note { margin: 6px 0 0; }
+.board-legend-note { margin: 8px 0 6px; color: var(--main-fg-muted); font-size: 12px; line-height: 1.4; }
+.board-legend-keys { margin: 0; display: flex; flex-wrap: wrap; gap: 6px 12px; color: var(--main-fg-muted); font-size: 12px; }
+.board-legend-keys kbd {
+  display: inline-block;
+  min-width: 16px;
+  padding: 0 4px;
+  border: 1px solid var(--main-border);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 11px;
+  text-align: center;
+  color: var(--main-fg);
+  background: var(--main-surface);
+}
+
+/* A note colour's swatch in the menu. */
+.board-swatch { width: 14px; height: 14px; border-radius: 4px; flex-shrink: 0; background: var(--note-yellow); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--main-fg) 14%, transparent); }
+.board-swatch.is-pink { background: var(--note-pink); }
+.board-swatch.is-blue { background: var(--note-blue); }
+.board-swatch.is-green { background: var(--note-green); }
+.board-swatch.is-plain { background: var(--note-plain); }
+.board-swatch--round { border-radius: 50%; }
+/* The swatch row (NoteSwatches): five round 24px swatches; the chosen one ringed in the accent with a check. */
+.board-swatches { display: flex; gap: 6px; padding: 2px; }
+.board-swatch-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  background: var(--note-yellow);
+  color: var(--note-yellow-fg);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--main-fg) 14%, transparent);
+  transition: transform 100ms ease;
+}
+.board-swatch-btn.is-pink { background: var(--note-pink); color: var(--note-pink-fg); }
+.board-swatch-btn.is-blue { background: var(--note-blue); color: var(--note-blue-fg); }
+.board-swatch-btn.is-green { background: var(--note-green); color: var(--note-green-fg); }
+.board-swatch-btn.is-plain { background: var(--note-plain); color: var(--note-plain-fg); }
+.board-swatch-btn:hover { transform: scale(1.1); }
+.board-swatch-btn.is-on { box-shadow: 0 0 0 2px var(--sidebar-menu-bg), 0 0 0 3.5px var(--main-accent); }
+.board-swatch-btn:focus-visible { outline: 2px solid color-mix(in srgb, var(--main-accent) 55%, transparent); outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { .board-swatch-btn { transition: none; } .board-swatch-btn:hover { transform: none; } }
+/* In a note's context menu, Wren's `.menu .tones`: 18px circles in a row, the chosen one ringed in ink. */
+.board-menu-swatches .board-swatches { padding: 6px 10px 8px; gap: 6px; }
+.board-menu-swatches .board-swatch-btn { width: 18px; height: 18px; box-shadow: inset 0 0 0 1px var(--board-card-line); }
+.board-menu-swatches .board-swatch-btn svg { display: none; }
+.board-menu-swatches .board-swatch-btn.is-on { box-shadow: 0 0 0 2px var(--sidebar-menu-bg), 0 0 0 3.5px var(--main-fg); }
+
+/* ── Context menus (right-click, a two-finger click, Shift+F10): PointMenu with the board's items ── */
+
+.board-context-menu.code-menu-pop { width: 220px; }
+.board-context-menu .sidebar-dropdown-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-context-menu .code-menu-check > svg:last-child { margin-left: auto; }
+.board-context-menu .sidebar-dropdown-separator { margin: 4px 6px; }
+/* "Link to…" has no value after its label: the chevron goes to the row's end. */
+.board-context-menu .submenu-row .submenu-row-label { flex: 1 1 auto; }
+.sidebar-dropdown.submenu.board-context-submenu { width: 260px; }
+
+/* ── History ───────────────────────────────────────────────────────────── */
+
+.board-history-menu.code-menu-pop { width: 340px; max-height: min(420px, 70vh); overflow: auto; }
+.board-history { display: flex; flex-direction: column; padding: 4px 0; }
+.board-history-head { font-size: 12px; color: var(--main-fg-muted); padding: 4px 12px 6px; }
+.board-history-empty { font-size: 12.5px; color: var(--main-fg-muted); padding: 6px 12px 10px; }
+.board-history-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; border-radius: var(--radius-sm); }
+.board-history-row.is-undone { opacity: 0.6; }
+.board-history-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.board-history-summary { font-size: 13px; color: var(--main-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-history-meta { font-size: 11.5px; color: var(--main-fg-faint); }
+.board-history-undo {
+  display: inline-flex; align-items: center; gap: 4px;
+  font: inherit; font-size: 12px;
+  color: var(--main-fg-muted);
+  background: transparent;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-sm);
+  padding: 3px 8px;
+  cursor: pointer;
+}
+.board-history-undo:hover, .board-history-undo:focus-visible { color: var(--main-fg); background: var(--main-surface); }
+
+/* ── Edit dialog ───────────────────────────────────────────────────────── */
+
+.board-edit { display: flex; flex-direction: column; gap: 12px; }
+.board-edit-kinds { align-self: flex-start; }
+.board-edit-kinds .sop-diff-tab { display: inline-flex; align-items: center; gap: 5px; }
+.board-edit-label { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--main-fg-muted); }
+.board-edit-hint { color: var(--main-fg-faint); font-size: 11.5px; }
+.board-edit-input {
+  font: inherit;
+  font-size: 13.5px;
+  color: var(--main-fg);
+  background: var(--main-bg);
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-md);
+  padding: 7px 10px;
+}
+.board-edit-body { resize: vertical; min-height: 140px; font-size: 13px; line-height: 1.5; }
+
+/*
+ * ── Read (2026-12-14; it replaced the Outline) ──────────────────────────
+ * A document, not a stack of boxes: a search, then sections under small headings, rows split by hairlines. A note's
+ * row has its colour as a bar at its left; answers sit indented under their question with a rule beside them.
+ */
+
+.board-read {
+  height: 100%;
+  overflow: auto;
+  box-sizing: border-box;
+  scrollbar-gutter: stable;
+}
+.board-read-inner { max-width: 760px; margin: 0 auto; padding: 16px 24px 56px; }
+.board-read-search {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 10px;
+  margin-bottom: 8px;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-md);
+  background: var(--main-bg);
+  color: var(--main-fg-muted);
+}
+.board-read-search:focus-within { border-color: color-mix(in srgb, var(--main-accent) 55%, var(--main-border)); }
+.board-read-search input { flex: 1; min-width: 0; border: 0; outline: none; background: none; font: inherit; font-size: 13px; color: var(--main-fg); }
+.board-read-search input::-webkit-search-cancel-button { display: none; }
+.board-read-clear { display: inline-flex; border: 0; background: none; padding: 2px; color: var(--main-fg-muted); cursor: pointer; border-radius: var(--radius-sm); }
+.board-read-clear:hover { color: var(--main-fg); background: var(--main-surface); }
+.board-read-count { font-size: 12px; color: var(--main-fg-faint); white-space: nowrap; font-variant-numeric: tabular-nums; min-width: 64px; text-align: right; }
+.board-read-section { margin-top: 18px; }
+.board-read-heading { margin: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--main-fg-muted); padding-bottom: 6px; border-bottom: 1px solid var(--main-border); }
+.board-read-list { list-style: none; margin: 0; padding: 0; }
+.board-read-row {
+  position: relative;
+  display: flex;
+  gap: 10px;
+  padding: 10px 6px 10px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--main-border) 70%, transparent);
+  border-radius: var(--radius-sm);
+}
+.board-read-row:focus { outline: none; }
+.board-read-row:focus-visible { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--main-accent) 45%, transparent); }
+.board-read-row:hover { background: color-mix(in srgb, var(--main-surface) 60%, transparent); }
+.board-read-row.is-flash { background: color-mix(in srgb, var(--main-accent) 10%, transparent); }
+/* A note's colour, as a bar at its left. */
+.board-read-row.is-note::before { content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 4px; border-radius: 2px; background: var(--tone-bg); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--main-fg) 12%, transparent); }
+.board-read-row.is-yellow { --tone-bg: var(--note-yellow); }
+.board-read-row.is-pink { --tone-bg: var(--note-pink); }
+.board-read-row.is-blue { --tone-bg: var(--note-blue); }
+.board-read-row.is-green { --tone-bg: var(--note-green); }
+.board-read-row.is-plain { --tone-bg: var(--note-plain); }
+.board-read-row.is-ruled-out .board-read-text { color: var(--main-fg-muted); text-decoration: line-through; text-decoration-thickness: 1px; }
+.board-read-answers { padding-left: 22px; border-left: 2px solid var(--main-border); margin: 0 0 6px 13px; }
+.board-read-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.board-read-line { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--main-fg-faint); min-height: 16px; }
+.board-read-number { font-variant-numeric: tabular-nums; }
+.board-read-by { color: var(--main-fg-muted); }
+.board-read-tag { font-size: 11px; padding: 0 6px; border-radius: var(--radius-pill); background: var(--main-surface); color: var(--main-fg-muted); line-height: 17px; }
+.board-read-text {
+  display: block;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--main-fg);
+  background: none;
+  border: 0;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border-radius: var(--radius-sm);
+  cursor: text;
+}
+.board-read-text:hover { background: var(--main-surface); }
+.board-read-text:focus-visible { outline: 2px solid color-mix(in srgb, var(--main-accent) 45%, transparent); }
+.board-read-text.is-label { font-weight: 700; font-size: 16px; white-space: pre-wrap; }
+/* One face for a note's title and its text (md-body would set the reading font on the text alone). */
+.board-read-text .bcard-note-text.md-body { font-family: inherit; font-size: inherit; line-height: inherit; overflow: visible; }
+.board-read-text .bcard-note-text p { margin: 0 0 4px; }
+.board-read-text .bcard-note-text p:last-child { margin-bottom: 0; }
+.board-read-title { display: block; margin-bottom: 2px; }
+.board-read-empty { color: var(--main-fg-faint); }
+.board-read-editor {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--main-fg);
+  background: var(--main-bg);
+  border: 1px solid color-mix(in srgb, var(--main-accent) 55%, var(--main-border));
+  border-radius: var(--radius-md);
+  padding: 6px 8px;
+  resize: vertical;
+  outline: none;
+}
+/* A card in the Read view: the same face as on the board (Wren's card), at its natural height. */
+.board-read-face .bcard-face {
+  position: relative;
+  height: auto;
+  overflow: hidden;
+  border: 1px solid var(--board-card-line);
+  border-radius: var(--bc-radius, 14px);
+  background: var(--board-card);
+  box-shadow: var(--board-card-shadow-subtle);
+}
+.board-read-face .bcard-note-text { max-height: 260px; overflow: auto; }
+.board-read-face .bcard-body { max-height: 220px; }
+.board-read-face .bcard-preview { flex: none; max-height: 240px; }
+.board-read-face .bcard-preview.bcard-chart { height: 220px; }
+.board-read-face .bcard-file.is-file-row { height: 96px; }
+.board-read-sources { display: flex; flex-wrap: wrap; gap: 4px; }
+.board-read-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 260px;
+  height: 22px;
+  padding: 0 8px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--main-fg-muted);
+  background: var(--main-surface);
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.board-read-chip:hover { color: var(--main-fg); border-color: color-mix(in srgb, var(--main-fg) 25%, var(--main-border)); }
+/* A result shown under an earlier note: its chip says so and goes to those rows. */
+.board-read-chip-note { color: var(--main-fg-faint); }
+.board-read-mini { font-size: 12px; border: 1px solid var(--main-border); border-radius: var(--radius-sm); overflow: hidden; max-width: 100%; outline: none; transition: box-shadow 200ms ease; }
+.board-read-mini.is-flash { box-shadow: 0 0 0 2px color-mix(in srgb, var(--main-accent) 45%, transparent); }
+.board-read-mini table { border-collapse: collapse; width: 100%; table-layout: fixed; }
+.board-read-mini th, .board-read-mini td { padding: 3px 8px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-bottom: 1px solid color-mix(in srgb, var(--main-border) 60%, transparent); }
+.board-read-mini th { font-weight: 600; color: var(--main-fg-muted); background: var(--main-surface); }
+.board-read-mini tr:last-child td { border-bottom: 0; }
+.board-read-mini-more { margin: 0; padding: 3px 8px; color: var(--main-fg-faint); border-top: 1px solid color-mix(in srgb, var(--main-border) 60%, transparent); }
+/* Show on board and ⋯: on hover or focus (always on touch). */
+.board-read-actions { display: flex; gap: 2px; align-items: flex-start; opacity: 0; transition: opacity 100ms ease; }
+.board-read-row:hover > .board-read-actions, .board-read-row:focus-within > .board-read-actions { opacity: 1; }
+.board-read-none, .board-read-blank { margin: 32px 0; text-align: center; color: var(--main-fg-muted); font-size: 13px; }
+.board-read-blank p { margin: 2px 0; }
+@media (hover: none) { .board-read-actions { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .board-read-actions { transition: none; } }
+
+/* ── The Boards list ───────────────────────────────────────────────────── */
+
+.board-list-name { display: inline-flex; align-items: center; gap: 8px; color: var(--main-fg); min-width: 0; }
+.board-list-name svg { color: var(--main-fg-muted); flex-shrink: 0; }
+.board-list-name a { color: inherit; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-list-meta { color: var(--main-fg-muted); white-space: nowrap; }
+.board-chat-badge { display: inline-flex; align-items: center; gap: 4px; text-decoration: none; }
+
+/* ── Pin to board (reply tables, charts, stored results; the selection bar's dialog) ─────────────────── */
+
+.chart-block-pin {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  margin-left: 4px;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--main-fg-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.chart-block-pin:hover { color: var(--main-fg); background: var(--main-surface); }
+.board-pin-menu.code-menu-pop { width: 260px; max-height: min(380px, 60vh); overflow: auto; }
+.board-pin-head { font-size: 12px; color: var(--main-fg-muted); padding: 6px 12px 4px; }
+.board-pin-empty { font-size: 12.5px; color: var(--main-fg-muted); padding: 4px 12px 8px; }
+.board-pin-menu .sidebar-dropdown-item span, .board-pick .sidebar-dropdown-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-pick { display: flex; flex-direction: column; gap: 1px; }
+.board-pick .board-pin-head { display: none; }
+
+/*
+ * ── A note opened larger (ExpandedNote), as Wren's full-page sheet: a white page (760px, 18px corners, the lift) over
+ * a blurred veil, rising in; a bar with where it is and Edit or Done; the text at reading size. ──
+ */
+
+.board-note-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: grid;
+  place-items: center;
+  padding: 32px 24px;
+  background: color-mix(in srgb, var(--board-canvas) 62%, transparent);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  animation: board-note-in 180ms ease both;
+}
+@keyframes board-note-in { from { opacity: 0; } }
+.board-note-page {
+  position: relative;
+  width: min(760px, 100%);
+  height: 100%;
+  max-height: 900px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  outline: none;
+  background: var(--board-card);
+  border: 1px solid var(--board-card-line);
+  border-radius: 18px;
+  box-shadow: var(--board-card-shadow-lift);
+  animation: board-note-page-in 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes board-note-page-in { from { opacity: 0; transform: translateY(14px) scale(0.985); } }
+.board-note-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 14px 0 22px;
+  font-size: 13px;
+  color: var(--main-fg-muted);
+}
+.board-note-crumb { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.board-note-crumb b { color: var(--main-fg); font-weight: 600; font-variant-numeric: tabular-nums; }
+.board-note-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; background: var(--note-yellow); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--main-fg) 14%, transparent); }
+.board-note-dot.tone-pink { background: var(--note-pink); }
+.board-note-dot.tone-blue { background: var(--note-blue); }
+.board-note-dot.tone-green { background: var(--note-green); }
+.board-note-dot.tone-plain { background: var(--note-plain); }
+.board-note-bar-btn {
+  height: 30px;
+  min-width: 30px;
+  padding: 0 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--main-fg-muted);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+.board-note-bar-btn.is-icon { padding: 0; }
+.board-note-bar-btn:hover { background: var(--board-card-sunk); color: var(--main-fg); }
+/* Done: Wren's primary, ink on the page. */
+.board-note-bar-btn.is-primary { background: var(--board-card-line-selected); color: var(--board-card); }
+.board-note-bar-btn.is-primary:hover { background: var(--board-card-line-selected); color: var(--board-card); opacity: 0.88; }
+.board-note-bar-btn:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+.board-note-sheet {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 26px 64px 48px;
+  overflow: auto;
+  font-family: var(--font-ui);
+  font-size: 16px;
+  line-height: 1.65;
+  color: var(--main-fg);
+}
+.board-note-sheet-title { margin: 0; font-size: 26px; font-weight: 650; line-height: 1.25; letter-spacing: -0.01em; }
+.board-note-sheet-text { flex: 1; min-height: 0; cursor: text; }
+.board-note-sheet-text .bcard-note-text { overflow: visible; }
+.board-note-sheet-text .bcard-note-text h1 { font-size: 1.6em; }
+.board-note-sheet-text .bcard-note-text h2 { font-size: 1.3em; }
+.board-note-sheet-text .bcard-note-text > * + * { margin-top: 10px; }
+.board-note-sheet-input { font-size: inherit; line-height: inherit; min-height: 100%; }
+.board-note-sheet-empty { margin: 0; color: var(--main-fg-faint); }
+@media (max-width: 767px) { .board-note-sheet { padding: 20px 22px 40px; } }
+@media (prefers-reduced-motion: reduce) { .board-note-overlay, .board-note-page { animation: none; } }
+
+/* The open-larger control on a note's corner (Wren's `.expand`): in the note's ink, faint on hover, never in the way. */
+.bcard.bcard--note { --tone-fg: var(--note-yellow-fg); }
+.bcard.bcard--note.tone-pink { --tone-fg: var(--note-pink-fg); }
+.bcard.bcard--note.tone-blue { --tone-fg: var(--note-blue-fg); }
+.bcard.bcard--note.tone-green { --tone-fg: var(--note-green-fg); }
+.bcard.bcard--note.tone-plain { --tone-fg: var(--note-plain-fg); }
+.bcard-expand {
+  position: absolute;
+  top: calc(8 * var(--s));
+  right: calc(8 * var(--s));
+  z-index: 3;
+  width: calc(24 * var(--s));
+  height: calc(24 * var(--s));
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: calc(7 * var(--s));
+  background: transparent;
+  color: var(--tone-fg, var(--main-fg));
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.bcard-expand svg { width: calc(13 * var(--s)); height: calc(13 * var(--s)); }
+.bcard:hover > .bcard-expand, .bcard.is-selected > .bcard-expand { opacity: 0.55; }
+.bcard-expand:hover { opacity: 1 !important; background: color-mix(in srgb, var(--tone-fg, var(--main-fg)) 14%, transparent); }
+@media (hover: none) { .bcard.is-selected > .bcard-expand { opacity: 0.8; } }
+
+/* ── Stacks: a pile (the top card, two peeking behind it, a count), the hover that stacks, the opened group ── */
+
+/* The pile's wrapper has no box: the peeks and the top card are placed on the board as any card is. */
+.bcard-pile { display: contents; }
+/* The sheets behind a pile's cover (Wren's `.face.back.sheet`): plain card-coloured paper a shade darker than the
+   cover (a note's tone mixed in), leaning (`--rest`, pileBack). */
+.bcard-peek {
+  position: absolute;
+  left: 0;
+  top: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--board-card-line);
+  border-radius: var(--bc-radius, 14px);
+  background: var(--board-card-back);
+  box-shadow: var(--board-card-shadow-subtle);
+  transform: var(--rest);
+  transition: transform 360ms var(--bc-glide, ease), box-shadow 240ms ease;
+  pointer-events: none;
+}
+/* Hovering the pile lifts it and splays its sheets wider, a preview of the open stack (pileSplay). */
+.bcard-pile:hover > .bcard-peek { transform: var(--fan); box-shadow: var(--board-card-shadow-lift); }
+.board-canvas.is-gesturing .bcard-pile > .bcard-peek,
+.board-canvas.is-panning .bcard-pile > .bcard-peek { transform: var(--rest); }
+.bcard.is-pile { cursor: pointer; }
+.bcard.is-pile:not(.is-moving) { transition: transform 200ms ease, translate 280ms var(--bc-glide, ease); }
+/* The whole pile lifts (PILE_LIFT, 6 screen px), the sheets with it through `--fan`. */
+.bcard-pile:hover > .bcard.is-pile { translate: 0 calc(-6 * var(--s)); }
+.board-canvas.is-gesturing .bcard-pile > .bcard.is-pile,
+.board-canvas.is-panning .bcard-pile > .bcard.is-pile,
+.bcard.is-pile.is-moving { translate: none; }
+.board-canvas.tool-select .bcard.is-pile:active { cursor: grabbing; }
+.bcard-peek.is-note { --tone-bg: var(--note-yellow); border-color: transparent; background: color-mix(in srgb, var(--tone-bg) 70%, var(--board-card-back)); }
+.bcard-peek.is-note.tone-pink { --tone-bg: var(--note-pink); }
+.bcard-peek.is-note.tone-blue { --tone-bg: var(--note-blue); }
+.bcard-peek.is-note.tone-green { --tone-bg: var(--note-green); }
+.bcard-peek.is-note.tone-plain { --tone-bg: var(--note-plain); border-color: var(--board-card-line); }
+.bcard-peek.is-moving { display: none; }
+/* The count (Wren's badge): ink, at the cover's corner. */
+.bcard-stack-count {
+  position: absolute;
+  top: calc(-8 * var(--s));
+  right: calc(-8 * var(--s));
+  z-index: 5;
+  min-width: calc(22 * var(--s));
+  height: calc(22 * var(--s));
+  padding: 0 calc(7 * var(--s));
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--board-card-line-selected);
+  color: var(--board-canvas);
+  box-shadow: var(--board-card-shadow);
+  font: inherit;
+  font-size: calc(11 * var(--s));
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+/* A card held over another long enough: let go and it goes on the pile. The dragged card stays over it. */
+.bcard.is-stack-target { outline: calc(2 * var(--s)) dashed var(--main-accent); outline-offset: calc(6 * var(--s)); }
+.bcard.is-selected.is-moving, .bcard.is-moving { z-index: 6; }
+.bcard-stack-hint {
+  position: absolute;
+  left: 50%;
+  bottom: calc(-30 * var(--s));
+  transform: translateX(-50%);
+  padding: calc(3 * var(--s)) calc(8 * var(--s));
+  border-radius: var(--radius-pill);
+  background: var(--main-accent);
+  color: var(--main-bg);
+  font-size: calc(12 * var(--s));
+  white-space: nowrap;
+  pointer-events: none;
+}
+.bcard-pile-slot {
+  position: absolute;
+  left: 0;
+  top: 0;
+  box-sizing: border-box;
+  border: calc(1.5 * var(--s, 1px)) dashed var(--main-border);
+  border-radius: var(--radius-md);
+  pointer-events: none;
+}
+/*
+ * The opened stack (StackView): over the board only, in the canvas's own screen coordinates. The board behind is
+ * dimmed and blurred; the cards sit in a grid at their own size at 100% (never the board's zoom).
+ */
+.board-stack { position: absolute; inset: 0; z-index: 40; --s: 1px; --board-zoom: 1; }
+.board-stack-scrim {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--board-canvas) 80%, transparent);
+  animation: board-stack-in 200ms ease both;
+}
+/* Wren's veil: the board's own grey, see-through, blurred. */
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .board-stack-scrim {
+    background: color-mix(in srgb, var(--board-canvas) 62%, transparent);
+    -webkit-backdrop-filter: blur(14px);
+    backdrop-filter: blur(14px);
+  }
+}
+.board-stack.is-closing .board-stack-scrim,
+.board-stack.is-closing .board-stack-bar { animation: board-stack-out 200ms ease both; }
+@keyframes board-stack-in { from { opacity: 0; } }
+@keyframes board-stack-out { to { opacity: 0; } }
+/* The grid and its bar keep to what the floating chat leaves visible (`--board-chat-cover`); the dimmed board is whole. */
+.board-stack-scroll { position: absolute; inset: 0 var(--board-chat-cover, 0px) 0 0; overflow: auto; overscroll-behavior: contain; }
+.board-stack-content { position: relative; min-width: 100%; min-height: 100%; }
+/*
+ * The cards are placed by `translate` (StackView), so a reorder is a slide: once a carried card is let go, every card
+ * glides to its new place, picking up wherever it is (once the group has opened: `is-settled`).
+ * `transform` is the card's lean (`--tilt`: Wren's spread tilt, by its place) and Wren's hover lift.
+ */
+.board-stack-card {
+  position: absolute;
+  left: 0;
+  top: 0;
+  cursor: grab;
+  touch-action: none;
+  border-radius: var(--bc-radius, 14px);
+  transform: rotate(var(--tilt, 0deg));
+  transition: transform 360ms var(--bc-glide, ease);
+}
+.board-stack.is-settled .board-stack-card {
+  transition: translate 180ms cubic-bezier(0.2, 0, 0, 1), transform 360ms var(--bc-glide, ease), opacity 120ms ease;
+}
+/* Every card of an opened stack is lifted off the board (Wren's fan). */
+.board-stack-card > .bcard > .bcard-face { rotate: none; box-shadow: var(--board-card-shadow-lift); }
+/* Hovered: straightened, lifted and a touch larger, ringed in ink (Wren's `.lift`), over its neighbours. */
+.board-stack-card:hover { z-index: 1; transform: translateY(-5%) rotate(0deg) scale(1.04); }
+.board-stack-card:hover > .bcard > .bcard-face { border-color: var(--board-card-line-selected); box-shadow: var(--board-card-shadow-lift), 0 0 0 1px var(--board-card-line-selected); }
+.board-stack-card:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 4px; }
+/* Carried: under the pointer at once (no slide), straight and a touch larger. */
+.board-stack.is-settled .board-stack-card.is-dragging,
+.board-stack-card.is-dragging {
+  z-index: 3;
+  cursor: grabbing;
+  transform: rotate(0deg) scale(1.04);
+  transition: transform 120ms ease, opacity 120ms ease;
+}
+/* Out of the grid: let go, it leaves the stack. */
+.board-stack-card.is-leaving { opacity: 0.88; }
+.board-stack-leave-hint {
+  position: absolute;
+  left: 50%;
+  bottom: -32px;
+  transform: translateX(-50%);
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--main-fg);
+  color: var(--main-bg);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.board-stack.is-dragging .board-stack-card:not(.is-dragging) { pointer-events: none; }
+.board-stack-card.is-gone { visibility: hidden; }
+/* Where a carried card lands (Wren's `.fanCard.slot`): the card now in that place, ringed in the accent. Nothing slides. */
+.board-stack-card.is-slot > .bcard > .bcard-face {
+  border-color: var(--main-accent);
+  box-shadow: 0 0 0 2px var(--main-accent);
+}
+/* The first place is the cover (drawn on the pile, naming the stack): a quiet label over it. */
+.board-stack-cover {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 20px;
+  padding: 0 8px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--sidebar-menu-border);
+  background: var(--sidebar-menu-bg);
+  color: var(--main-fg-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  pointer-events: none;
+  animation: board-stack-in 200ms ease 200ms both;
+}
+.board-stack.is-settled .board-stack-cover { transition: translate 180ms cubic-bezier(0.2, 0, 0, 1); }
+.board-stack.is-closing .board-stack-cover { animation: board-stack-out 120ms ease both; }
+.board-stack-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.board-stack-card > .bcard { position: absolute; left: 0; top: 0; transform: none; transition: none; }
+/* Its menu: the faint ⋯ on hover or focus. */
+.board-stack-card-menu {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 3;
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-md);
+  background: var(--main-surface);
+  color: var(--main-fg-muted);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 120ms ease;
+}
+.board-stack-card:hover > .board-stack-card-menu,
+.board-stack-card:focus-within > .board-stack-card-menu { opacity: 1; }
+.board-stack-card-menu:hover { color: var(--main-fg); }
+@media (hover: none) { .board-stack-card-menu { opacity: 1; } }
+/* The pill bar: the stack's name (click to rename), its count, Ungroup, Close. */
+.board-stack-bar {
+  position: absolute;
+  top: 16px;
+  left: calc((100% - var(--board-chat-cover, 0px)) / 2);
+  z-index: 3;
+  transform: translateX(-50%);
+  max-width: calc(100% - 32px - var(--board-chat-cover, 0px));
+  height: 40px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 4px 0 4px;
+  white-space: nowrap;
+  font-size: 13px;
+  /* Wren's `#fanBar`: the board's glass. */
+  color: var(--board-ink);
+  background: var(--board-glass);
+  border: 1px solid var(--board-glass-line);
+  border-radius: var(--radius-pill);
+  box-shadow: var(--board-glass-shadow);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  animation: board-stack-in 200ms ease both;
+}
+.board-stack-name, .board-stack-name-input {
+  height: 30px;
+  min-width: 0;
+  max-width: 320px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
+}
+.board-stack-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border: 0;
+  background: transparent;
+  cursor: text;
+}
+.board-stack-name:hover { background: var(--board-hover); }
+.board-stack-name-input {
+  width: 240px;
+  box-sizing: border-box;
+  border: 1px solid var(--main-accent);
+  background: var(--main-bg);
+  outline: none;
+}
+.board-stack-count {
+  min-width: 22px;
+  height: 22px;
+  padding: 0 7px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-pill);
+  background: var(--main-surface-alt);
+  color: var(--main-fg-muted);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.board-stack-rule { width: 1px; height: 18px; margin: 0 6px; background: var(--board-card-line); }
+.board-stack-btn {
+  height: 30px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.board-stack-btn:hover { background: var(--board-hover); }
+@media (prefers-reduced-motion: reduce) {
+  /* No fan: the pile shows it is hovered with an outline. */
+  .bcard-peek, .bcard-pile:hover > .bcard-peek { transition: none; transform: var(--rest); }
+  .bcard-pile:hover > .bcard.is-pile { outline: calc(1.5 * var(--s)) solid var(--main-accent); outline-offset: calc(4 * var(--s)); }
+  .board-stack-scrim, .board-stack-bar, .board-stack-card, .board-stack-cover,
+  .board-stack.is-settled .board-stack-card, .board-stack.is-settled .board-stack-card.is-dragging,
+  .board-stack.is-settled .board-stack-cover { animation: none; transition: none; }
+  .board-stack-card:hover { transform: rotate(var(--tilt, 0deg)); }
+  .bcard-pile:hover > .bcard.is-pile { translate: none; }
+  .bcard.is-pile:not(.is-moving) { transition: none; }
+}
+
+/* Add ▸ Chat… / Note…: the + menu's picker at the click. */
+.board-link-picker.code-menu-pop { width: 300px; max-height: 360px; display: flex; flex-direction: column; padding: 0; }
+.board-link-picker .attach-picker-option { display: flex; align-items: center; gap: 8px; }
+.board-link-picker .attach-picker-option > svg { flex-shrink: 0; color: var(--main-fg-muted); }
+.board-link-picker-detail { flex-shrink: 0; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--main-fg-faint); }
+.board-link-picker .attach-picker-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-link-picker .attach-picker-empty { margin: 0; padding: 10px 12px; font-size: 13px; color: var(--main-fg-muted); }
+
+/* ── Phone ─────────────────────────────────────────────────────────────── */
+
+@media (max-width: 767px) {
+  .board-tabs-row { padding: 8px 16px; }
+  .board-view-tabs { flex-basis: 100%; }
+  .board-read-inner { padding: 12px 16px 40px; }
+  .board-read-search input { font-size: 16px; }
+  .board-read-answers { padding-left: 12px; margin-left: 6px; }
+  /* No dock on a phone (it shows the Read view). */
+  .board-dock { display: none; }
+}
+/* Touch screens have no hover: the side dots show on the selected card. */
+@media (hover: none) {
+  .bcard.is-selected > .board-port { opacity: 1; pointer-events: auto; }
+}
+
+/* ── Paper: the board in reading order (the Read view, or its Markdown under the surface), never the surface. ── */
+
+@media print {
+  .board-chat, .board-tabs-row, .board-float, .board-history-btn, .board-canvas, .board-read-search, .board-read-actions, .board-blank { display: none !important; }
+  .board-read, .board-body.has-floats > .board-read { position: static; height: auto; overflow: visible; }
+  .board-print { display: block; padding: 0 8px; }
+}

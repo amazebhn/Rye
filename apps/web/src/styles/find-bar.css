@@ -1,0 +1,162 @@
+/*
+ * The find bar (components/shared/FindBar.tsx): one small floating card in the menus' colours, like a browser's own
+ * find bar. Its owner places it (`.chat-find` over the message list, `.note-find` in the note editor); it never takes
+ * room in the layout, so nothing under it moves when it opens or closes.
+ */
+.find-bar {
+  box-sizing: border-box;
+  width: 340px;
+  max-width: 100%;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border: 1px solid var(--sidebar-menu-border);
+  border-radius: var(--radius-lg);
+  background: var(--sidebar-menu-bg);
+  box-shadow: var(--sidebar-menu-shadow);
+  color: var(--main-fg);
+  font-family: var(--font-ui);
+  font-size: 13px;
+}
+.find-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.find-bar-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  outline: none;
+  background: var(--main-surface);
+  color: var(--main-fg);
+  font: inherit;
+  font-size: 13px;
+}
+.find-bar-input::placeholder { color: var(--main-fg-faint); }
+.find-bar-input:focus { border-color: color-mix(in srgb, var(--main-accent) 55%, transparent); }
+.find-bar-input.is-invalid { border-color: var(--color-danger); }
+/* Fixed width: "999+ found" fits, and the buttons after it never move as the count changes. */
+.find-bar-count {
+  flex-shrink: 0;
+  width: 72px;
+  padding: 0 4px;
+  overflow: hidden;
+  color: var(--main-fg-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.find-bar-btn {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--main-fg-muted);
+  cursor: pointer;
+}
+.find-bar-btn:hover:not(:disabled) { background: var(--sidebar-menu-hover); color: var(--main-fg); }
+.find-bar-btn:disabled { color: var(--main-fg-faint); cursor: default; }
+.find-bar-btn:focus-visible { outline: 2px solid var(--main-accent); outline-offset: -2px; }
+/* The replace toggle: a chevron pointing at the field, turned down while the replace row is open. */
+.find-bar-toggle { width: 22px; }
+.find-bar-toggle svg { transform: rotate(-90deg); transition: transform 0.12s ease; }
+.find-bar-toggle.is-on svg { transform: none; }
+@media (prefers-reduced-motion: reduce) {
+  .find-bar-toggle svg { transition: none; }
+}
+/* The replace row starts under the find field (past the toggle). */
+.find-bar-row--replace { padding-left: 24px; }
+.find-bar-options { display: inline-flex; gap: 1px; margin-left: 2px; padding-left: 3px; border-left: 1px solid var(--main-border); }
+.find-bar-option { width: 26px; }
+.find-bar-option.is-on {
+  background: color-mix(in srgb, var(--main-accent) 16%, transparent);
+  color: var(--main-fg);
+}
+.find-bar-option.is-on:hover:not(:disabled) { background: color-mix(in srgb, var(--main-accent) 24%, transparent); }
+
+/* Find in a chat: floating at the top right of the message area, under the chat header (in .chat-stage, which is
+   positioned), clear of the list's scrollbar. Over the messages, under every popover and dialog. On a phone it spans
+   the top of the message area. */
+.chat-find {
+  position: absolute;
+  /* Clear of a seasonal decoration hanging from the header (--seasonal-drop, set while one is up). */
+  top: calc(8px + var(--seasonal-drop, 0px));
+  right: 18px;
+  z-index: 4;
+  max-width: calc(100% - 36px);
+}
+@media (max-width: 767px) {
+  .chat-find { left: 8px; right: 8px; max-width: none; }
+  .chat-find .find-bar { width: 100%; }
+  /* 16px, or iOS zooms into the field. */
+  .find-bar-input { font-size: 16px; }
+}
+
+/* Find in a note (notes/editor/NoteFind.tsx): CodeMirror puts its search panel in a strip above the text
+   (`.cm-panels-top`, sticky at the top of the editor). That strip is made zero high, so the text doesn't move when the
+   bar opens, and the bar floats at its right. Sticky, so in a task's notes (an editor that grows inside the sheet's
+   scroll) it stays in view while the notes scroll. */
+.cm-editor .cm-panels.cm-panels-top:has(> .note-find-host) {
+  height: 0;
+  overflow: visible;
+  border: 0;
+  background: transparent;
+}
+.cm-editor .note-find-host {
+  position: absolute;
+  top: 8px;
+  right: 16px;
+  z-index: 5;
+  width: 340px;
+  max-width: calc(100% - 16px);
+}
+/* A task's notes: a narrower box, a narrower bar (the find field gives up width first). */
+.live-md .cm-editor .note-find-host { top: 4px; right: 8px; }
+.note-find { width: 100%; }
+
+/* Matches, in a note and in a chat: the find tokens (tokens.css), solid fills with their own text colour, so a match
+   reads on any surface, in any theme, with any accent (a link or a muted mark inside one takes the match's colour). */
+/* `.cm-content` lifts these over CodeMirror's base theme (`.ͼ2 .cm-searchMatch`), whatever order the sheets load in. */
+.cm-editor .cm-content .cm-searchMatch,
+.cm-editor .cm-content .cm-searchMatch * {
+  background-color: var(--find-match);
+  color: var(--find-match-fg);
+}
+.cm-editor .cm-content .cm-searchMatch { border-radius: 2px; }
+.cm-editor .cm-content .cm-searchMatch.cm-searchMatch-selected,
+.cm-editor .cm-content .cm-searchMatch.cm-searchMatch-selected * {
+  background-color: var(--find-current);
+  color: var(--find-current-fg);
+}
+/* The current match is also the selection, and the notes editor uses the native one, which paints over a mark: let
+   the find colour show through it. */
+.cm-editor .cm-content .cm-searchMatch-selected::selection,
+.cm-editor .cm-content .cm-searchMatch-selected *::selection {
+  background: transparent;
+}
+
+/* In a chat they are painted with the CSS Custom Highlight API (components/chat/findHighlight.ts), so the text and
+   the DOM are never changed. */
+::highlight(rye-find) {
+  background-color: var(--find-match);
+  color: var(--find-match-fg);
+}
+::highlight(rye-find-current) {
+  background-color: var(--find-current);
+  color: var(--find-current-fg);
+}

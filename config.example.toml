@@ -1,0 +1,436 @@
+# Rye Agent — example configuration
+# Copy to ~/.config/rye/config.toml and edit as needed.
+# Override any value with an environment variable (see comments per section).
+# Env file: place a .env in the working directory and it will also be read.
+
+# ---------------------------------------------------------------------------
+# Server
+# RYE_HOST, RYE_PORT
+# ---------------------------------------------------------------------------
+host = "127.0.0.1"
+port = 7337
+
+# ---------------------------------------------------------------------------
+# LLM provider: "ollama" (local), "copilot" / "github" (GitHub Copilot API),
+# or a list to enable several, e.g. ["github", "ollama"]. Every listed
+# provider's models appear in the pickers; blank tiers prefer Copilot when it
+# is listed, else the first one (see [models]).
+# RYE_LLM_PROVIDER (comma-separated for a list, e.g. github,ollama)
+# ---------------------------------------------------------------------------
+llm_provider = "ollama"
+
+# ---------------------------------------------------------------------------
+# Harness: what runs the model.
+#   "pi"     → Rye's own loop over the llm_provider APIs above (default)
+#   "claude" → the Claude Agent SDK, using Claude Code's sign-in on this machine
+#              (run `claude` and /login once) or ANTHROPIC_API_KEY
+# A harness takes precedence over llm_provider for the models it serves: with
+# harness = "claude", every Claude model (and every blank model tier) runs
+# through the Agent SDK even when Copilot also lists it. Other models you pick,
+# and embeddings, still use llm_provider.
+# RYE_HARNESS
+# ---------------------------------------------------------------------------
+harness = "pi"
+
+# ---------------------------------------------------------------------------
+# Claude harness (used when harness = "claude")
+# RYE_CLAUDE_MODEL, RYE_CLAUDE_CONTEXT_WINDOW
+# ---------------------------------------------------------------------------
+[claude]
+model = "sonnet"            # Claude Code alias ("sonnet", "opus", "haiku") or a full model id
+context_window = 200000
+# Claude Code's own WebSearch and WebFetch tools. Claude runs these itself: they
+# show as tool steps in the chat but don't go through Rye's approval prompts.
+# Only available under this harness.
+# RYE_CLAUDE_WEB_TOOLS
+web_tools = true
+
+# ---------------------------------------------------------------------------
+# What Rye adds to the prompt from its own stores
+# RYE_CONTEXT_MEMORY_BUDGET_TOKENS, RYE_CONTEXT_AUTO_KNOWLEDGE, RYE_CONTEXT_KNOWLEDGE_MIN_SIMILARITY
+# ---------------------------------------------------------------------------
+[context]
+# Estimated tokens of saved memories shown every turn, newest first. Older
+# entries past the budget are listed by key and read with list_memories_tool.
+memory_budget_tokens = 3000
+# Attach knowledge-base notes that clearly match the user's message. When off,
+# the agent only sees notes it looks up itself with search_knowledge_tool.
+auto_knowledge = true
+# Only used while the knowledge base has fewer than 5 chunks: embedding
+# similarity (0-1) a note needs to be attached. With more chunks, a note must
+# instead stand out from how the rest of the knowledge base scores.
+knowledge_min_similarity = 0.5
+
+# ---------------------------------------------------------------------------
+# Attachments (the + button in the chat box): images, PDFs and text files.
+# Images go to models that can see on the turn they're attached; a local
+# vision model also writes a short description and tags for later turns and
+# for chat search. PDF text is read with pdftotext (brew install poppler).
+# RYE_VISION_MODEL
+# ---------------------------------------------------------------------------
+[attachments]
+# Blank: the smallest installed Ollama model that can see and write text.
+# "off": no descriptions.
+vision_model = ""
+
+# ---------------------------------------------------------------------------
+# Dictation (the mic button in the chat box)
+# RYE_SPEECH_STT_COMMAND
+# ---------------------------------------------------------------------------
+[speech]
+# Command that turns a recording into text, run on this machine. {input} is the
+# audio file (mp4 or webm) and {output_dir} a scratch folder; the transcript is
+# a .txt the command writes there, or else whatever it prints. Left blank, Rye
+# uses mlx_whisper if it is installed (on PATH or in a pyenv environment);
+# without either, the mic falls back to the browser's own speech recognition.
+# stt_command = "whisper-cli -m /path/to/ggml-base.en.bin -nt -f {input}"
+stt_command = ""
+
+# ---------------------------------------------------------------------------
+# Ollama (local LLM — default provider)
+# RYE_OLLAMA_BASE_URL, RYE_OLLAMA_MODEL, RYE_OLLAMA_EMBEDDING_MODEL, RYE_OLLAMA_CONTEXT_WINDOW
+# ---------------------------------------------------------------------------
+[ollama]
+base_url = "http://localhost:11434"
+model = "llama3.1"
+embedding_model = "nomic-embed-text"
+# Changing embedding_model means reindexing (Settings → Search does it and keeps the previous
+# model's vectors as a backup to switch back to).
+# Context window in tokens; long chats are summarised at ~72% of it.
+# Match the context length Ollama runs the model with (OLLAMA_CONTEXT_LENGTH / num_ctx).
+context_window = 32768
+
+# ---------------------------------------------------------------------------
+# GitHub Copilot (cloud LLM — enable with llm_provider = "github" or ["github", ...])
+# RYE_COPILOT_API_KEY, RYE_COPILOT_BASE_URL, RYE_COPILOT_MODEL
+# ---------------------------------------------------------------------------
+[copilot]
+api_key = ""                                  # required when using copilot
+base_url = "https://api.githubcopilot.com"
+# Leave blank (or omit) to auto-select the newest Sonnet from the live catalog.
+# Set an explicit id to pin one, e.g. model = "gpt-4.1".
+model = ""
+
+# ---------------------------------------------------------------------------
+# Model tiers — pick a model per cost/capability tier, then route tasks to a tier.
+# Blank tier = auto-pick from the live catalog:
+#   low    → newest Claude Haiku, then GPT-4.x mini, then Gemini Flash
+#   medium → [copilot].model if set, else the newest Sonnet
+#   high   → newest Claude Opus (falls back to medium)
+# Blank tiers use Copilot when it is listed in llm_provider (in any position),
+# else [ollama].model, and move to Copilot by themselves once it is added.
+# A tier with a model set here or in the app is never changed by Rye.
+# With harness = "claude", blank tiers are haiku / [claude].model / opus instead.
+# Each call starts Claude Code, so set low to a Copilot or Ollama model if the
+# small background tasks (labels, compaction) feel slow.
+# A tier can name a model from any listed provider (e.g. low = "llama3.2").
+# RYE_MODEL_LOW, RYE_MODEL_MEDIUM, RYE_MODEL_HIGH
+# Values changed in the app's Settings page are stored in
+# ~/.local/share/rye/model-settings.json and take precedence over this file.
+# ---------------------------------------------------------------------------
+[models]
+low = ""
+medium = ""
+high = ""
+
+[models.tasks]
+chat = "medium"         # conversations, investigations, reports
+subagent = "medium"     # parallel research agents
+compaction = "medium"   # summarizing long conversations
+extraction = "medium"   # capturing SOPs and Skills from a chat
+doc_review = "low"      # AI Editor suggested edits
+labels = "low"          # chat titles and step summaries
+
+# ---------------------------------------------------------------------------
+# Reranker — re-reads the knowledge notes a search found against the question,
+# so only relevant ones are attached to a message and searches return the best
+# first. If it fails or takes over 6 s, search carries on without it.
+#   provider = "off"      — no reranking (default)
+#   provider = "decision" — the decision model below judges every note in one request
+#   provider = "ollama"   — a chat model in Ollama answers yes/no per note
+#                           (model = e.g. "llama3.2"). Not zerank or bge-reranker:
+#                           Ollama can't score those.
+#   provider = "server"   — a /v1/rerank server, e.g. `llama-server --rerank`
+#                           (url = its address, model = optional name). This is
+#                           how zerank and cross-encoder rerankers run.
+# Also on the app's Settings → Search page (stored in model-settings.json).
+# RYE_RERANK_PROVIDER, RYE_RERANK_MODEL, RYE_RERANK_URL
+# ---------------------------------------------------------------------------
+[rerank]
+provider = "off"
+model = ""
+url = ""
+
+# ---------------------------------------------------------------------------
+# Decision model — picks which tool groups each message needs, to cut the
+# tool definitions sent per call. Its picks are added to the keyword
+# selector's (never removes them); on timeout or error, keyword picks are used.
+#   provider = "off"    — keyword selector only (default)
+#   provider = "ollama" — a decision model served by Ollama 0.35.1+ through
+#                         /v1/systemone, e.g. Clef: `ollama pull clef-flash`.
+#                         model = its tag (e.g. "clef-flash:9b"); blank = first
+#                         installed decision model. Kept loaded between messages.
+#   provider = "chat"   — any chat model Rye supports (Copilot or Ollama) answers
+#                         as strict JSON. model = a model id; blank = the low tier.
+#   provider = "clef"   — Clef over an API: Cloudflare Workers AI or a
+#                         self-hosted Jev/SystemOne server (model = "clef" or
+#                         "clef-flash"; blank = "clef-flash").
+# provider and model can also be changed on the app's Settings page (stored in
+# model-settings.json). Secrets stay here or in env vars only.
+# RYE_DECISION_PROVIDER, RYE_DECISION_MODEL,
+# RYE_CLEF_BASE_URL, RYE_CLEF_ACCOUNT_ID, RYE_CLEF_API_TOKEN
+# ---------------------------------------------------------------------------
+[decision]
+provider = "off"
+model = ""
+timeout_ms = 2500       # give up and use keyword selection after this
+tool_threshold = 0.5    # include a group when p(needed) >= this
+
+[decision.clef]
+base_url = ""           # self-hosted: POST {base_url}/v1/systemone; wins when set
+account_id = ""         # Cloudflare Workers AI, used when base_url is blank
+api_token = ""          # e.g. "${CLOUDFLARE_API_TOKEN}"
+
+# ---------------------------------------------------------------------------
+# Your code — one [[repos]] entry per repo. Each is read by code search,
+# read_code and the git tools (search = true, the default), and may be
+# allowed for code sessions (sessions = true; off by default). The session
+# fields (base, isolation, setup, checks, policy, allow_write) matter only
+# with sessions on. Settings → Code lists them all.
+# The older [[code_search.repos]] (= search) and [[code.repos]] (= sessions)
+# still work and are merged into this list; a repo listed under both with
+# the same name and path is one entry.
+# ---------------------------------------------------------------------------
+# [[repos]]
+# name = "my-service"
+# path = "~/Code/my-service"
+# sessions = true                   # let code sessions work in a copy of it
+# base = "main"
+# isolation = "clone"
+# setup = ["bun install --frozen-lockfile"]
+# checks = ["bun test"]
+#
+# [[repos]]
+# name = "shared-lib"               # read by code search only
+# path = "/absolute/path/to/shared-lib"
+
+# ---------------------------------------------------------------------------
+# Code search
+# RYE_CODE_SEARCH_REPOS_ROOT, RYE_CODE_SEARCH_USE_RIPGREP,
+# RYE_CODE_SEARCH_MAX_RESULTS
+# ---------------------------------------------------------------------------
+[code_search]
+# Directory to auto-scan for git repos (any subdirectory containing .git).
+# Set this to wherever you keep your local checkouts, e.g. ~/Code.
+repos_root = "~/Code"
+
+# Prefer ripgrep (rg) when available; falls back to pure Python automatically.
+use_ripgrep = true
+
+# Maximum number of search results returned per query.
+max_results = 100
+
+# Directory names to skip during search (applied at every level of the tree).
+file_excludes = [
+  "node_modules",
+  ".venv",
+  "venv",
+  "__pycache__",
+  ".git",
+  "dist",
+  "build",
+  ".turbo",
+  "coverage",
+]
+
+# Repos outside repos_root, or with friendlier names, go under [[repos]] above.
+# (The older [[code_search.repos]] entries, name and path, still work.)
+
+# ---------------------------------------------------------------------------
+# Code sessions — a coding agent (Claude Code through the Agent SDK, or the
+# GitHub Copilot CLI over ACP) working in a sandboxed, Rye-owned clone of an
+# allowed repo, on a branch of its own.
+# Nothing appears in the app until at least one repo allows sessions
+# ([[repos]] with sessions = true, above): being read by code search does NOT
+# allow code sessions. The agent never
+# touches your checkout, refs or remotes; only you (Create branch / Merge with
+# base) write anything back, and then only as a NEW rye/* branch.
+# See docs/design/code-sessions.md.
+# ---------------------------------------------------------------------------
+# [code]
+# enabled = true
+# engine = "claude"                 # "claude" | "acp:copilot"; "pi" later
+# model = ""                        # blank: claude.model (Claude), Copilot's own default (Copilot)
+# copilot_path = ""                 # the Copilot CLI; blank: `copilot` on PATH.
+#                                   # acp:copilot runs the whole CLI inside sandbox-runtime
+#                                   # (needs ripgrep; bubblewrap + socat on Linux). It signs in
+#                                   # with your Copilot login (`copilot`, then /login) or
+#                                   # COPILOT_GITHUB_TOKEN (a fine-grained token with only the
+#                                   # "Copilot Requests" permission); GH_TOKEN/GITHUB_TOKEN are
+#                                   # never passed to it.
+# worktree_root = ""                # blank: ~/.local/share/rye/code
+# max_sessions = 6                  # active sessions at once
+# archive_after_days = 14
+# approval_timeout_minutes = 30     # an unanswered approval is denied after this
+# max_turns = 200                   # per run; asks to continue
+# max_cost_usd = 5                  # per run; asks to continue
+# editor = "vscode"                 # vscode | cursor | zed | none
+#
+# [code.policy]                     # added to the built-in policy; its denials can't be removed
+# allowed_domains = []              # hosts reachable without asking (empty: no network)
+# allow = ["bun test *"]
+# ask = ["bun run dev *"]
+# deny = []
+#
+# Repos are listed under [[repos]] above. The older form still works:
+# [[code.repos]] with name, path, base, isolation, setup, checks.
+
+# ---------------------------------------------------------------------------
+# Skills — folders with a SKILL.md plus optional bundled files and scripts/.
+# Rye-owned skills live in ~/.local/share/rye/skills/<name>/ (editable in the app).
+# `dirs` lists READ-ONLY roots of installed skills (the `skills` CLI installs to
+# ~/.agents/skills). Rye never modifies or deletes anything in these roots;
+# install/remove goes through `bunx skills`. A Rye-owned skill wins over an
+# installed one with the same name. Scripts under scripts/ only run after you
+# approve each run.
+# RYE_SKILLS_DIRS (comma-separated, ~ expanded)
+# ---------------------------------------------------------------------------
+[skills]
+dirs = ["~/.agents/skills"]
+
+# ---------------------------------------------------------------------------
+# Notes — a folder of Markdown files, edited on the Notes page. Point `dir` at
+# an existing Obsidian vault to use it here: Rye changes only the notes you
+# edit, writes nothing else into the folder, and keeps its index in its own
+# data directory. Left out, notes live in <data dir>/notes, created with the
+# first note.
+# RYE_NOTES_DIR
+# ---------------------------------------------------------------------------
+# [notes]
+# dir = "~/Documents/Vault"
+
+# ---------------------------------------------------------------------------
+# AWS CloudWatch
+# RYE_AWS_REGION, RYE_AWS_PROFILE, RYE_AWS_ACCESS_KEY_ID,
+# RYE_AWS_SECRET_ACCESS_KEY
+# ---------------------------------------------------------------------------
+[aws]
+region = "us-east-1"
+# profile = "my-aws-profile"       # named profile from ~/.aws/credentials
+# access_key_id = ""               # explicit creds (prefer profile or IAM role)
+# secret_access_key = ""
+
+# ---------------------------------------------------------------------------
+# Databases (read-only): any number of named connections, MySQL or PostgreSQL
+#
+# Each [databases.<name>] is one connection. The agent sees the names, engines,
+# default databases and descriptions (never hosts or credentials) and passes a
+# name as `connection` to its SQL tools; the first one is the default.
+# Queries are read-only: PostgreSQL runs them in a read-only transaction the
+# server enforces, MySQL statements are checked before they are sent. Use a
+# read-only database user as well.
+# ---------------------------------------------------------------------------
+# [databases.orders]
+# type = "postgres"                  # "postgres" or "mysql"
+# host = "orders-db.internal"
+# port = 5432                        # default: 5432 for postgres, 3306 for mysql
+# user = "readonly"
+# password_env = "ORDERS_DB_PASSWORD"  # read the password from this environment variable (or .env)…
+# # password = "secret"                # …or put it here
+# database = "orders"                # default database (postgres) / schema (mysql)
+# ssl = true                         # connect over TLS; hosted Postgres usually needs it
+# description = "Orders service: orders, payments, refunds"
+#
+# A connection URL can replace the separate fields (they win where both are set):
+# [databases.analytics]
+# type = "postgres"
+# url = "postgres://readonly:secret@warehouse.internal:5432/analytics?sslmode=require"
+#
+# [databases.legacy]
+# type = "mysql"
+# host = "legacy-db.internal"
+# user = "readonly"
+# password_env = "LEGACY_DB_PASSWORD"
+# database = "appdb"
+
+# ---------------------------------------------------------------------------
+# MySQL (read-only): the original single-connection form, still supported.
+# It is the connection named "mysql". Prefer [databases.<name>] above for new
+# setups, and for more than one database.
+# RYE_MYSQL_HOST, RYE_MYSQL_PORT, RYE_MYSQL_USER, RYE_MYSQL_PASSWORD,
+# RYE_MYSQL_DATABASE
+# ---------------------------------------------------------------------------
+[mysql]
+host = "localhost"
+port = 3306
+user = "root"
+password = ""
+database = ""
+read_only = true                              # always enforced; do not change
+
+# ---------------------------------------------------------------------------
+# Jira
+# RYE_JIRA_URL, RYE_JIRA_EMAIL, RYE_JIRA_API_TOKEN, RYE_JIRA_PROJECT_KEYS
+# ---------------------------------------------------------------------------
+[jira]
+url = ""                                      # e.g. https://your-org.atlassian.net
+email = ""                                    # Atlassian account email
+api_token = ""                                # https://id.atlassian.com/manage-profile/security/api-tokens
+project_keys = []                             # e.g. ["OPS", "PLAT"]
+
+# ---------------------------------------------------------------------------
+# Git / Bitbucket (remote search — Phase 2)
+# RYE_GIT_BITBUCKET_URL, RYE_GIT_BITBUCKET_TOKEN,
+# RYE_GIT_DEFAULT_WORKSPACE
+# ---------------------------------------------------------------------------
+[git]
+bitbucket_url = ""
+bitbucket_token = ""
+default_workspace = ""
+
+# ---------------------------------------------------------------------------
+# Environments
+# Define named environments to let the agent switch connectors at runtime.
+# Each environment can override any subset of [databases.*], [mysql], [aws], [jira], [git].
+# The active environment is persisted to ~/.local/share/rye/active-env.
+# The agent can switch via the switch_env_tool, or use the UI picker.
+#
+# The base [mysql]/[aws]/[jira]/[git] sections above act as the "default"
+# environment (no overrides). For example, if your base config already points
+# to your semi/staging environment, you only need to add qa/prod overrides.
+# ---------------------------------------------------------------------------
+
+[environments.qa]
+name = "QA"                                   # optional display name for the UI
+
+[environments.qa.mysql]
+host = "qa-db.internal"
+port = 3306
+user = "readonly"
+password = "secret"
+database = "appdb"
+
+# Named connections are changed per environment field by field: this points the
+# "orders" connection at QA and keeps everything else from [databases.orders].
+# An environment can also define connections the base doesn't have (give those a type).
+# [environments.qa.databases.orders]
+# host = "orders-db.qa.internal"
+# password_env = "ORDERS_DB_PASSWORD_QA"
+
+[environments.qa.aws]
+region = "us-east-1"
+profile = "qa"
+
+[environments.prod]
+name = "Production"
+
+[environments.prod.mysql]
+host = "prod-db.internal"
+port = 3306
+user = "readonly"
+password = "secret"
+database = "appdb"
+
+[environments.prod.aws]
+region = "us-east-1"
+profile = "prod"

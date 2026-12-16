@@ -1,0 +1,946 @@
+/* ── Stored result table ── */
+
+.result-table {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--color-surface);
+  margin-top: 4px;
+}
+
+.result-table-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--color-surface-alt);
+  border-bottom: 1px solid var(--color-border);
+  font-size: 12px;
+  color: var(--color-fg-muted);
+}
+
+.result-table-count { font-weight: 600; color: var(--color-fg); }
+
+/* Opens this result in the chat's Artifacts panel. */
+.result-table-open {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  margin: -3px -4px -3px 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--color-fg-muted);
+  cursor: pointer;
+}
+.result-table-open:hover { background: var(--color-surface); color: var(--color-fg); }
+.result-table-open:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 0; }
+
+.result-table-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  opacity: 0.7;
+}
+
+.result-table-scroll { max-height: 360px; overflow: auto; }
+
+.result-table-scroll--fullscreen {
+  max-height: none;
+  height: 100%;
+}
+
+.result-table-grid {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 12px;
+}
+
+.result-table-grid th {
+  position: sticky;
+  top: 0;
+  background: var(--color-surface-alt);
+  text-align: left;
+  font-weight: 600;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--color-border);
+  white-space: nowrap;
+}
+
+.result-table-grid td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--color-border);
+  white-space: nowrap;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.result-table-text {
+  margin: 0;
+  padding: 8px 10px;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.result-table-more {
+  width: 100%;
+  border: none;
+  border-top: 1px solid var(--color-border);
+  background: transparent;
+  padding: 6px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--color-accent);
+  cursor: pointer;
+}
+.result-table-more:hover { background: var(--color-surface-alt); }
+.result-table-more-sub { color: var(--color-fg-faint); }
+
+.result-table-fullscreen-page {
+  min-width: 100%;
+  height: 100%;
+  overflow: auto;
+}
+
+.result-table-fullscreen-page .result-table-scroll--fullscreen {
+  height: auto;
+  overflow: visible;
+}
+
+.result-table-more--fullscreen {
+  position: sticky;
+  left: 0;
+  min-height: 36px;
+  background: var(--main-bg);
+}
+
+.result-table-note {
+  font-size: 12px;
+  color: var(--color-fg-faint);
+  padding: 6px 0;
+}
+
+/* ── Full-screen result data grid ──────────────────────────────────────── */
+
+.result-data-grid {
+  height: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--main-bg);
+}
+
+.result-data-toolbar {
+  min-height: 44px;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--main-border);
+  background: var(--main-surface);
+}
+
+/* Controls sit together on the left; the row count and Chart go to the right edge. */
+.result-data-summary {
+  order: 9;
+  margin-left: auto;
+  color: var(--main-fg-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.result-data-control {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--main-fg-faint);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.result-data-control select {
+  max-width: 190px;
+  height: 28px;
+  padding: 0 25px 0 8px;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-xs);
+  outline: none;
+  background: var(--main-bg);
+  color: var(--main-fg);
+  font: inherit;
+  font-size: 12px;
+}
+
+.result-data-control select:focus-visible {
+  border-color: var(--main-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--main-accent) 18%, transparent);
+}
+
+.result-data-toggle,
+.result-data-sort-clear {
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-xs);
+  background: var(--main-bg);
+  color: var(--main-fg-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.result-data-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.result-data-toggle--icon {
+  justify-content: center;
+  padding: 0 7px;
+}
+
+.result-data-toggle:hover,
+.result-data-sort-clear:hover {
+  color: var(--main-fg);
+  background: var(--main-surface-alt);
+}
+
+.result-data-toggle[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--main-accent) 38%, var(--main-border));
+  background: color-mix(in srgb, var(--main-accent) 9%, var(--main-bg));
+  color: var(--main-accent);
+}
+
+.result-data-toggle:focus-visible,
+.result-data-sort-clear:focus-visible {
+  outline: 2px solid var(--main-accent);
+  outline-offset: 1px;
+}
+
+.result-data-sort-clear {
+  border-color: transparent;
+  background: transparent;
+  color: var(--main-accent);
+}
+
+/* Search box in the grid toolbar: filters rows on any column. */
+.result-data-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-xs);
+  background: var(--main-bg);
+  color: var(--main-fg-faint);
+}
+.result-data-search:focus-within {
+  border-color: var(--main-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--main-accent) 18%, transparent);
+}
+.result-data-search input {
+  width: 150px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--main-fg);
+  font: inherit;
+  font-size: 12px;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.result-data-search input::-webkit-search-decoration { -webkit-appearance: none; }
+
+/* Number columns stay left-aligned like the rest; equal-width digits keep them easy to compare. */
+.result-data-grid .result-data-cell.is-num { font-variant-numeric: tabular-nums; }
+
+/* Chart panel above the grid: column pickers, then the plot. */
+.result-data-chart-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  order: 10;
+  margin-left: 4px;
+}
+.result-chart {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--main-border);
+}
+.result-chart-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 12px;
+}
+.result-chart-series {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.result-chart-series-label {
+  margin-right: 2px;
+  color: var(--main-fg-faint);
+  font-size: 12px;
+}
+.result-chart-series .result-data-toggle:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.result-chart-body { padding: 4px 16px 12px; }
+.result-chart-empty {
+  padding: 28px 16px;
+  color: var(--main-fg-muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.result-data-grid-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  /* No rubber-band past the ends: it drags the fixed heading row and row numbers out of place. */
+  overscroll-behavior: none;
+}
+
+/* The grid scrolls itself; a second scroller around it made the whole viewer bounce. */
+.table-fullscreen-content:has(> .result-data-grid) { overflow: hidden; }
+.table-fullscreen,
+.table-fullscreen-content { overscroll-behavior: none; }
+
+/* Fills the window, columns sharing the width. Everything is left-aligned, numbers
+   included, so each value sits directly under its heading however wide the column gets. */
+.result-data-grid .result-table-grid {
+  width: max-content;
+  min-width: 100%;
+  table-layout: fixed;
+}
+
+.result-data-grid .result-table-grid th {
+  height: 28px;
+  padding: 0;
+  background: var(--main-bg);
+  box-shadow: inset 0 -1px 0 var(--main-border);
+}
+
+.result-data-sort {
+  width: 100%;
+  min-width: 130px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  /* The arrow sits right after the name instead of at the far edge of the column. */
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--main-fg-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.result-data-sort span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.result-data-sort svg {
+  flex-shrink: 0;
+  opacity: 0.38;
+}
+
+.result-data-sort:hover,
+.result-data-sort.active {
+  color: var(--main-fg);
+  background: var(--main-surface);
+}
+
+.result-data-sort.active svg { opacity: 1; color: var(--main-accent); }
+
+.result-data-sort:focus-visible {
+  position: relative;
+  z-index: 1;
+  outline: 2px solid var(--main-accent);
+  outline-offset: -2px;
+}
+
+.result-data-grid .result-data-row-number {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  width: 54px;
+  min-width: 54px;
+  max-width: 54px;
+  padding: 0 9px;
+  box-sizing: border-box;
+  border-right: 1px solid var(--main-border);
+  background: var(--main-surface);
+  color: var(--main-fg-faint);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.result-data-grid .result-data-corner {
+  top: 0;
+  z-index: 4;
+  text-align: center;
+}
+
+.result-data-grid .result-data-cell {
+  min-width: 130px;
+  max-width: 320px;
+  height: 28px;
+  padding: 5px 10px;
+  border-right: 1px solid var(--main-border-subtle);
+  background: var(--main-bg);
+  color: var(--main-fg);
+  font-variant-numeric: tabular-nums;
+  cursor: cell;
+}
+
+.result-data-grid.is-striped tr.is-odd > .result-data-cell {
+  background: color-mix(in srgb, var(--main-surface) 58%, var(--main-bg));
+}
+
+.result-data-grid.is-striped tr.is-odd > .result-data-row-number {
+  background: color-mix(in srgb, var(--main-surface-alt) 62%, var(--main-surface));
+}
+
+.result-data-grid .result-table-grid tbody tr:hover > .result-data-cell {
+  background: var(--main-surface-alt);
+}
+
+.result-data-grid tbody .result-data-row-number { top: auto; }
+
+.result-data-grid .result-data-cell.is-selected,
+.result-data-grid .result-data-cell:focus {
+  position: relative;
+  z-index: 1;
+  outline: 2px solid var(--main-accent);
+  outline-offset: -2px;
+  background: color-mix(in srgb, var(--main-accent) 8%, var(--main-bg));
+}
+
+.result-data-grid .result-data-cell--null { color: var(--main-fg-faint); font-style: italic; }
+
+.result-data-group-row td {
+  height: 28px;
+  padding: 0;
+  border-bottom: 1px solid var(--main-border);
+  background: color-mix(in srgb, var(--main-accent) 7%, var(--main-surface));
+  color: var(--main-fg);
+  font-size: 12px;
+}
+
+.result-data-group-row button {
+  width: 100%;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 10px 0 60px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.result-data-group-row button:hover {
+  background: color-mix(in srgb, var(--main-accent) 6%, transparent);
+}
+
+.result-data-group-row button:focus-visible {
+  outline: 2px solid var(--main-accent);
+  outline-offset: -2px;
+}
+
+.result-data-group-row strong {
+  display: inline-block;
+  max-width: 520px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+  white-space: nowrap;
+}
+
+.result-data-group-row span {
+  margin-left: 2px;
+  color: var(--main-fg-faint);
+  font-size: 12px;
+}
+
+.result-data-grid .result-table-more--fullscreen {
+  z-index: 3;
+  bottom: 0;
+  border-bottom: 1px solid var(--main-border);
+}
+
+.result-data-inspector {
+  min-height: 68px;
+  max-height: 150px;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  display: grid;
+  grid-template-columns: minmax(130px, 190px) minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  gap: 4px 14px;
+  padding: 9px 12px;
+  border-top: 1px solid var(--main-border);
+  background: var(--main-surface);
+}
+
+.result-data-inspector-meta {
+  grid-row: 1 / span 2;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  color: var(--main-fg-muted);
+  font-size: 12px;
+}
+
+.result-data-inspector-meta strong {
+  color: var(--main-fg);
+  font-size: 12px;
+}
+
+.result-data-inspector-meta span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.result-data-inspector-meta span:last-child {
+  color: var(--main-fg-faint);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.result-data-inspector pre {
+  min-width: 0;
+  max-height: 82px;
+  margin: 0;
+  overflow: auto;
+  color: var(--main-fg);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.result-data-inspector-raw {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--main-fg-faint);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.result-data-copy-cell {
+  grid-column: 3;
+  grid-row: 1 / span 2;
+  align-self: center;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--main-fg-muted);
+  cursor: pointer;
+}
+
+.result-data-copy-cell:hover { background: var(--main-surface-alt); color: var(--main-fg); }
+.result-data-copy-cell:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 1px; }
+
+/* Narrow windows: the search takes the controls row's full width. */
+@media (max-width: 900px) {
+  .result-data-toolbar--header .result-data-search { flex: 1 1 100%; }
+  .result-data-toolbar--header .result-data-search input { width: 100%; }
+}
+
+@media (max-width: 840px) {
+  .result-data-toolbar {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .result-data-summary {
+    width: 100%;
+  }
+
+  .result-data-control > span { display: none; }
+  .result-data-control select { max-width: 150px; }
+
+  .result-data-inspector {
+    grid-template-columns: 110px minmax(0, 1fr) auto;
+  }
+}
+
+/* ── Shared table actions + full-screen viewer ──────────────────────────── */
+
+.table-frame {
+  position: relative;
+  min-width: 0;
+}
+
+.table-frame-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 30px;
+  padding: 3px 0 0;
+  opacity: 0;
+  transform: translateY(-3px);
+  pointer-events: none;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+
+.table-frame:hover > .table-frame-actions,
+.table-frame:focus-within > .table-frame-actions {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+
+.table-frame-action {
+  width: 27px;
+  height: 27px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--main-fg-muted);
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease, transform 0.12s ease;
+}
+
+.table-frame-action:hover {
+  background: var(--main-surface);
+  color: var(--main-fg);
+}
+
+.table-frame-action:active {
+  transform: translateY(1px);
+}
+
+.table-frame-action:focus-visible {
+  outline: 2px solid var(--main-accent);
+  outline-offset: 1px;
+}
+
+.table-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 700;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--main-bg);
+  color: var(--main-fg);
+}
+
+/*
+ * The header is the chat header's bar, so the viewer reads as part of the app: 12px round 30px controls and a
+ * 1px rule (55px), the title at the chat title's size in the UI font. Row 1 is one line: the title, then its
+ * details in muted text (they give way first), the viewer's actions and close. Row 2 is the table's own
+ * controls, so a long title (often a query) never runs into them; it collapses when there are none.
+ * (It used to be a two-line title in the page's font beside top-aligned 27px buttons and two divider lines;
+ * the user asked for a refresh.)
+ */
+.table-fullscreen-header {
+  box-sizing: border-box;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 12px 12px 20px;
+  border-bottom: 1px solid var(--main-border);
+  background: var(--main-bg);
+  font-family: var(--font-ui);
+}
+.table-fullscreen-top {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  min-height: 30px;
+}
+/* Nothing to title (a reply's table opened full screen): one row, the table's controls on the left and the
+   viewer's actions on the right, instead of an empty title row above them. */
+.table-fullscreen-header:has(.table-fullscreen-title.is-empty) {
+  flex-direction: row-reverse;
+  align-items: center;
+  gap: 12px;
+  padding-block: 11px;
+}
+.table-fullscreen-header:has(.table-fullscreen-title.is-empty) .table-fullscreen-top { flex: none; }
+.table-fullscreen-header:has(.table-fullscreen-title.is-empty) .table-fullscreen-title { display: none; }
+.table-fullscreen-header:has(.table-fullscreen-title.is-empty) .table-fullscreen-tools { flex: 1 1 0; }
+.table-fullscreen-header:has(.table-fullscreen-title.is-empty) .table-fullscreen-tools:empty { display: block; }
+/* A title opened in full grows downwards: the controls stay on its first line. */
+.table-fullscreen-top:has(.table-fullscreen-title.is-open) { align-items: flex-start; }
+/* The viewer's controls are the chat header's size (.chat-header-db-btn). */
+.table-fullscreen-top .table-frame-action {
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-sm);
+}
+
+.table-fullscreen-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-right: 12px;
+  color: var(--main-fg);
+  font-size: 13px;
+  font-weight: 600;
+}
+.table-fullscreen-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
+  /* A fixed height: two text sizes on one baseline would otherwise make the line 31px and the bar 56. */
+  height: 30px;
+  line-height: 30px;
+}
+.table-fullscreen-title-line { flex: 0 1 auto; display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.table-fullscreen-title-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.table-fullscreen-title.is-query .table-fullscreen-title-text {
+  font-family: 'Fira Code', 'Menlo', monospace;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.table-fullscreen-title-toggle {
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--main-accent);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.table-fullscreen-title-toggle:hover { text-decoration: underline; }
+.table-fullscreen-title-toggle:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 2px; border-radius: var(--radius-xs); }
+/* One muted line under the title saying what the thing is (the Artifacts viewer: a file's name and size, when a
+   result expires). Its height is kept while the details load, so the content below doesn't move when they arrive. */
+.table-fullscreen-subtitle {
+  /* Beside the title, on its line; it trims before the title does. Kept (empty) while the details load. */
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--main-fg-muted);
+  font-size: 12px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+/* The whole title or query, opened under the line. */
+.table-fullscreen-title-full {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px 6px 8px 12px;
+  border: 1px solid var(--main-border);
+  border-radius: var(--radius-sm);
+  background: var(--main-surface);
+}
+.table-fullscreen-title-full pre {
+  flex: 1;
+  min-width: 0;
+  max-height: 28vh;
+  margin: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: 'Fira Code', 'Menlo', monospace;
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.55;
+  color: var(--main-fg);
+}
+
+/* The table's controls, drawn into the header's second row by ResultDataGrid. */
+.table-fullscreen-tools {
+  min-width: 0;
+  display: flex;
+}
+.table-fullscreen-tools:empty { display: none; }
+
+/* In the header the toolbar is just a row of controls: no bar of its own. */
+.result-data-toolbar.result-data-toolbar--header {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+/* Search first, then grouping and the rest; the row count sits at the far right. */
+.result-data-toolbar--header .result-data-summary {
+  order: 9;
+  margin: 0 0 0 auto;
+  color: var(--main-fg-faint);
+}
+.result-data-toolbar--header .result-data-chart-toggle {
+  order: 0;
+  margin-left: 0;
+}
+/* Slightly larger, softer controls than the compact in-chat toolbar. */
+.result-data-toolbar--header .result-data-search,
+.result-data-toolbar--header .result-data-control select,
+.result-data-toolbar--header .result-data-toggle {
+  height: 32px;
+  border-radius: var(--radius-sm);
+}
+.result-data-toolbar--header .result-data-search { padding: 0 10px; }
+.result-data-toolbar--header .result-data-search input { width: 190px; font-size: 13px; }
+.result-data-toolbar--header .result-data-control select { font-size: 13px; }
+.result-data-toolbar--header .result-data-toggle { padding: 0 10px; font-size: 13px; }
+.result-data-toolbar--header .result-data-sort-clear { height: 32px; font-size: 13px; }
+.table-fullscreen-header .table-frame-actions--fullscreen {
+  flex-shrink: 0;
+  gap: 2px;
+  border-radius: 0;
+}
+.table-fullscreen-top .table-fullscreen-close { flex-shrink: 0; }
+
+.table-fullscreen-hint {
+  flex-shrink: 0;
+  color: var(--main-fg-faint);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.table-frame-actions--fullscreen {
+  position: static;
+  z-index: auto;
+  min-height: 0;
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+  padding: 0;
+}
+
+/* Close stands a little apart from the item's actions, at the bar's end. */
+.table-fullscreen-close {
+  margin-left: 8px;
+}
+
+.table-fullscreen-content {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0;
+  background: var(--main-bg);
+}
+
+.table-fullscreen-content > .result-table-scroll,
+.table-fullscreen-content > .md-table-grid {
+  min-width: 100%;
+}
+
+.table-fullscreen-content .result-table-grid,
+.table-fullscreen-content .md-table-grid {
+  width: max-content;
+  min-width: 100%;
+  font-size: 12px;
+}
+
+.table-fullscreen-content .result-table-grid th,
+.table-fullscreen-content .result-table-grid td,
+.table-fullscreen-content .md-table-grid th,
+.table-fullscreen-content .md-table-grid td {
+  height: 28px;
+  box-sizing: border-box;
+  padding: 5px 10px;
+  border-color: var(--main-border);
+  white-space: nowrap;
+}
+
+.table-fullscreen-content .result-table-grid tbody tr:hover td,
+.table-fullscreen-content .md-table-grid tbody tr:hover td {
+  background: var(--main-surface);
+}
+
+.table-fullscreen-content .result-table-grid th,
+.table-fullscreen-content .md-table-grid th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+/* Keep the interactive data grid as compact as its 28px body rows. */
+.table-fullscreen-content .result-data-grid .result-table-grid th,
+.table-fullscreen-content .result-data-grid .result-table-grid td {
+  height: 28px;
+}
+
+.table-fullscreen-content .result-data-grid .result-table-grid th {
+  padding: 0;
+}
+
+/* Outranks the "th { padding: 0 }" rule above, which was flattening the row numbers against the border. */
+.table-fullscreen-content .result-data-grid .result-table-grid th.result-data-row-number,
+.result-data-grid .result-table-grid th.result-data-row-number {
+  padding: 0 10px 0 6px;
+}
+
+.table-fullscreen-content .result-data-grid .result-data-group-row td {
+  padding: 0;
+}
+
+@media (hover: none) {
+  .table-frame > .table-frame-actions {
+    opacity: 1;
+    transform: none;
+    pointer-events: auto;
+  }
+}

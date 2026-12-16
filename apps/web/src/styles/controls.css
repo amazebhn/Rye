@@ -1,0 +1,139 @@
+/* ── Buttons ── */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: var(--radius-sm);
+  font-family: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s, background 0.15s;
+  border: 1px solid transparent;
+}
+.btn--sm { font-size: 12px; padding: 5px 12px; }
+.btn--primary { background: var(--color-fg); color: var(--main-bg); border-color: var(--color-fg); }
+.btn--primary:not(:disabled):hover { background: var(--main-primary-hover); border-color: var(--main-primary-hover); }
+.btn--primary:disabled { opacity: 0.4; cursor: not-allowed; }
+.btn--ghost {
+  background: none;
+  border-color: var(--color-border);
+  color: var(--color-fg-muted);
+}
+.btn--ghost:hover {
+  border-color: var(--color-fg-muted);
+  color: var(--color-fg);
+}
+.btn--danger { background: var(--color-danger); color: var(--color-on-danger); border-color: var(--color-danger); }
+.btn--danger:not(:disabled):hover { background: var(--color-danger-hover); border-color: var(--color-danger-hover); }
+
+/* Hold to confirm (HoldButton): a red fill slides across while the button is held; letting go early drains it. */
+.hold-btn {
+  position: relative;
+  overflow: hidden;
+  background: var(--color-fg);
+  color: var(--main-bg);
+  border-color: var(--color-fg);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.hold-btn:disabled { opacity: 0.35; }
+.hold-btn-fill {
+  position: absolute;
+  inset: 0;
+  background: var(--color-danger);
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 0.18s ease-out;
+}
+.hold-btn.is-holding .hold-btn-fill { transform: scaleX(1); transition: transform var(--hold-ms, 1200ms) linear; }
+.hold-btn.is-holding { color: var(--color-on-danger); border-color: var(--color-danger); transition: color var(--hold-ms, 1200ms) linear, border-color var(--hold-ms, 1200ms) linear; }
+.hold-btn-label { position: relative; display: inline-flex; align-items: center; gap: 6px; }
+.btn:focus-visible { outline: 2px solid var(--main-accent); outline-offset: 2px; }
+
+/* ── Form elements ── */
+.form-label {
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--color-fg-muted);
+}
+.form-label-hint {
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--color-fg-faint);
+}
+.form-input {
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  color: var(--color-fg);
+  font-size: 13px;
+  padding: 8px 12px;
+  font-family: inherit;
+  transition: border-color 0.15s;
+  width: 100%;
+  box-sizing: border-box;
+}
+.form-input:focus {
+  outline: none;
+  border-color: var(--color-accent);
+}
+
+/* ── SelectMenu (components/shared/SelectMenu.tsx): a form's choice in the app's own menu ──
+   The trigger is ListFilter's framed 30px button (.list-filter-btn, list-page.css) at a fixed width, framed like the
+   form's other fields. `--select-menu-width` sets the width (the `width` prop, or a caller's class); a row that stacks
+   on a narrow screen sets it to 100%. The menu is a CodeMenu (portalled), at least as wide as the trigger. */
+.select-menu { display: inline-flex; flex-shrink: 0; min-width: 0; width: var(--select-menu-width, 260px); max-width: 100%; }
+.select-menu-root { width: 100%; }
+.select-menu-btn.list-filter-btn {
+  height: var(--select-menu-height, 30px);
+  border-color: color-mix(in srgb, var(--main-fg-faint) 45%, var(--main-border));
+}
+.select-menu-btn.list-filter-btn:disabled { cursor: not-allowed; opacity: 0.55; background: var(--main-bg); }
+.select-menu-pop.code-menu-pop {
+  display: flex;
+  flex-direction: column;
+  width: max(var(--code-menu-trigger-width, 0px), 200px);
+  max-height: min(360px, calc(100dvh - 16px));
+}
+/* With a find field the menu keeps one height while the list narrows, so the field never moves under the caret. */
+.select-menu-pop.code-menu-pop.has-find { width: max(var(--code-menu-trigger-width, 0px), 240px); height: min(380px, calc(100dvh - 16px)); }
+.select-menu-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.select-menu-find {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  margin: 0 0 4px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--sidebar-menu-border);
+  color: var(--main-fg-muted);
+}
+.select-menu-find input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--sidebar-menu-fg);
+  font: inherit;
+  font-size: 13px;
+}
+.select-menu-find input::placeholder { color: var(--main-fg-faint); }
+.select-menu-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.select-menu-heading { padding-top: 8px; }
+.select-menu-list > .select-menu-heading:first-child { padding-top: 6px; }
+.select-menu-item { gap: 8px; }
+.select-menu-item.has-second { align-items: flex-start; }
+.select-menu-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.select-menu-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.25; }
+.select-menu-second { font-size: 12px; line-height: 1.35; color: var(--main-fg-muted); white-space: normal; }
+.select-menu-detail { flex-shrink: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; line-height: 1.25; color: var(--main-fg-muted); }
+.sidebar-dropdown-item > svg.select-menu-check { width: 14px; height: 14px; color: var(--sidebar-menu-fg); }
+.select-menu-item.has-second > svg.select-menu-check { margin-top: 1px; }
+.select-menu-check.is-hidden { visibility: hidden; }
+.select-menu-empty { margin: 0; padding: 10px 8px; font-size: 13px; color: var(--main-fg-muted); }
