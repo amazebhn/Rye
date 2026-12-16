@@ -4,13 +4,14 @@
  */
 import { describe, expect, test } from "bun:test";
 import type { BoardSummary } from "@rye/shared";
-import { groupChats, sidebarBoards } from "../../../apps/web/src/utils/sidebarList";
+import { folderEntries, groupChats, sidebarBoards } from "../../../apps/web/src/utils/sidebarList";
 import { unpinnedFrom } from "../../../apps/web/src/utils/sidebarNav";
 import type { ChatRecord } from "../../../apps/web/src/utils/types";
 import type { SidebarNote } from "../../../apps/web/src/utils/sidebarNotes";
 
 const NOW = Date.UTC(2026, 11, 12, 15, 0);
 const HOUR = 3_600_000;
+const MIN_MS = 60_000;
 const DAY = 24 * HOUR;
 
 const chat = (id: string, ago: number, extra: Partial<ChatRecord> = {}): ChatRecord =>
@@ -60,6 +61,15 @@ describe("boards in the sidebar's chat list", () => {
       ["Previous 7 days", ["board:b2"]],
     ]);
     expect(labels(groupChats([], [], [], NOW))).toEqual([]);
+  });
+
+  test("a folder's rows: its chats in order, its boards slotted in by last activity, no date groups", () => {
+    const chats = [chat("c1", 1 * HOUR), chat("c2", 3 * DAY), chat("c3", 60 * DAY)];
+    const boards = sidebarBoards([board("b1", 2 * HOUR), board("b2", 90 * DAY), board("b3", 30 * MIN_MS)], []);
+    const ids = folderEntries(chats, boards).map((e) => (e.kind === "chat" ? e.chat.id : e.kind === "board" ? `board:${e.board.board.id}` : ""));
+    expect(ids).toEqual(["board:b3", "c1", "board:b1", "c2", "c3", "board:b2"]);
+    expect(folderEntries([], sidebarBoards([board("b1", HOUR)], [])).map((e) => e.kind)).toEqual(["board"]);
+    expect(folderEntries(chats).map((e) => e.kind)).toEqual(["chat", "chat", "chat"]);
   });
 
   test("without boards or notes the grouping is what it was", () => {

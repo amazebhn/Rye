@@ -29,15 +29,14 @@ export const ADD_HEADING = "Add";
 export const ADD_LABELS: Readonly<Record<AddKind, string>> = { note: "Note", question: "Question", text: "Text" };
 
 /**
- * The board's rows in its chat header's ⋯ menu (2026-12-15: the header is the chat's own, so the board's title menu
- * moved there), under a "Board" heading after the chat's own rows. On a phone History is a row here too; elsewhere it
- * is the header's History button.
+ * What the board adds to its chat header's ⋯ menu, after the chat's own rows: nothing on a wider screen, where History
+ * is the header's button, and History on a phone. Rename, Share (as Markdown) and Delete are the board's sidebar row's
+ * menu, as a chat's are (2026-12-16; the user: "the board header menu doesn't need a copy, delete, rename").
  */
-export type BoardHeaderRow = "rename" | "copy" | "history" | "delete";
-export const BOARD_HEADER_HEADING = "Board";
-export const BOARD_HEADER_LABELS: Readonly<Record<BoardHeaderRow, string>> = { rename: "Rename board", copy: "Copy as Markdown", history: "History", delete: "Delete board…" };
+export type BoardHeaderRow = "history";
+export const BOARD_HEADER_LABELS: Readonly<Record<BoardHeaderRow, string>> = { history: "History" };
 export function boardHeaderRows(phone: boolean): BoardHeaderRow[] {
-  return phone ? ["rename", "copy", "history", "delete"] : ["rename", "copy", "delete"];
+  return phone ? ["history"] : [];
 }
 
 /**

@@ -43,7 +43,8 @@ function errorResponse(c: Context, err: unknown) {
   return c.json({ error: "Internal error" }, 500);
 }
 
-export function chatFolderRoutes(chats: ChatStore, folders: ChatFolderStore, categorize: CategorizeOptions = {}): Hono {
+/** `unfileBoards`: a deleted folder's boards are unfiled like its chats (server.ts: BoardsService.unfileFolder). */
+export function chatFolderRoutes(chats: ChatStore, folders: ChatFolderStore, categorize: CategorizeOptions = {}, unfileBoards?: (folderId: string) => string[]): Hono {
   const r = new Hono();
 
   r.get("/folders", (c) => c.json(folders.list()));
@@ -98,7 +99,7 @@ export function chatFolderRoutes(chats: ChatStore, folders: ChatFolderStore, cat
     try {
       const id = folderIdParam(c);
       if (!folders.remove(id)) throw new FolderError("Folder not found", 404);
-      return c.json({ status: "deleted", id, unfiled: chats.unfileFolder(id) });
+      return c.json({ status: "deleted", id, unfiled: chats.unfileFolder(id), unfiledBoards: unfileBoards?.(id) ?? [] });
     } catch (err) {
       return errorResponse(c, err);
     }

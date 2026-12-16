@@ -3,7 +3,7 @@ import { useEffect, useRef } from "react";
 // Cross-tab sync: tabs announce server-side changes over a BroadcastChannel and
 // refetch on focus, so other tabs stay current without a reload.
 
-export type SyncTopic = "chats" | "sops" | "skills" | "memory" | "agents" | "env" | "settings" | "profile" | "usage" | "artifacts" | "code" | "notes" | "tasks" | "pii" | "bites" | "boards" | "setup";
+export type SyncTopic = "chats" | "sops" | "skills" | "memory" | "agents" | "env" | "settings" | "profile" | "usage" | "artifacts" | "code" | "notes" | "tasks" | "pii" | "bites" | "boards" | "setup" | "mcp";
 
 export type SyncMessage =
   | { kind: "changed"; topic: SyncTopic }
@@ -28,7 +28,20 @@ export function onSyncMessage(handler: (msg: SyncMessage & { from: string }) => 
   return () => channel.removeEventListener("message", listener);
 }
 
-/** Runs `refresh` when another tab changes `topic`, and when this tab is shown or focused again. */
+/**
+ * Changes the server made by itself, heard in this tab (an MCP server finishing connecting, from `/tasks/events`):
+ * `useSyncRefresh` runs for them as for another tab's change. A tab never hears its own channel posts, so this is
+ * the in-tab half.
+ */
+const localChanges = new EventTarget();
+export function announceServerChange(topic: SyncTopic): void {
+  localChanges.dispatchEvent(new CustomEvent<SyncTopic>("changed", { detail: topic }));
+}
+
+/**
+ * Runs `refresh` when another tab changes `topic`, when the server announces a change to it (`announceServerChange`),
+ * and when this tab is shown or focused again.
+ */
 export function useSyncRefresh(topic: SyncTopic, refresh: () => void) {
   const refreshRef = useRef(refresh);
   useEffect(() => { refreshRef.current = refresh; });
@@ -43,11 +56,16 @@ export function useSyncRefresh(topic: SyncTopic, refresh: () => void) {
     const off = onSyncMessage((msg) => {
       if (msg.kind === "changed" && msg.topic === topic && !document.hidden) schedule();
     });
+    const onServer = (e: Event) => {
+      if ((e as CustomEvent<SyncTopic>).detail === topic && !document.hidden) schedule();
+    };
+    localChanges.addEventListener("changed", onServer);
     const onShow = () => { if (!document.hidden) schedule(); };
     document.addEventListener("visibilitychange", onShow);
     window.addEventListener("focus", onShow);
     return () => {
       off();
+      localChanges.removeEventListener("changed", onServer);
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onShow);
       window.removeEventListener("focus", onShow);
@@ -79,6 +97,9 @@ const MUTATION_TOPICS: [RegExp, SyncTopic][] = [
   [/^\/boards\//, "boards"],
   // Setup: its state, downloads started or cancelled, "Use it", kits. The settings a "Use it" changes are the models'.
   [/^\/setup\//, "setup"],
+  // MCP servers: added, edited, switched, removed, reloaded. Connecting finishes later; the server says so itself
+  // (`{type: "mcp"}` on /tasks/events, utils/tasksApi.ts).
+  [/^\/mcp\//, "mcp"],
 ];
 
 /** Announces every successful API mutation, so each call site doesn't have to. */

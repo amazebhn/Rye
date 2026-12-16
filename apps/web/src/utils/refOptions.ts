@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ContextRef } from "./attachments";
+import { useSyncRefresh } from "./sync";
 
 /**
  * SOPs and tools a message can be pointed at, as the + menu's pickers and the composer's "/sop" and "/tool" list
@@ -30,6 +31,9 @@ export const REF_FAILED: Record<RefKind, string> = {
 /** The SOPs or the tools, fetched when `kind` is set (null: nothing is asked for). Tasks come from `useTasksWhen`. */
 export function useRefOptions(kind: "sop" | "tool" | null): { options: RefOption[] | null; error: string | null } {
   const [state, setState] = useState<{ kind: string | null; options: RefOption[] | null; error: string | null }>({ kind: null, options: null, error: null });
+  // While the tool list is open, an MCP server connecting or going away changes what is in it.
+  const [mcpVersion, setMcpVersion] = useState(0);
+  useSyncRefresh("mcp", () => { if (kind === "tool") setMcpVersion((n) => n + 1); });
   useEffect(() => {
     if (!kind) return;
     let live = true;
@@ -53,7 +57,7 @@ export function useRefOptions(kind: "sop" | "tool" | null): { options: RefOption
       .then((options) => { if (live) setState({ kind, options, error: null }); })
       .catch(() => { if (live) setState({ kind, options: null, error: REF_FAILED[kind] }); });
     return () => { live = false; };
-  }, [kind]);
+  }, [kind, mcpVersion]);
   return state.kind === kind ? { options: state.options, error: state.error } : { options: null, error: null };
 }
 

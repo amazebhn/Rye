@@ -40,11 +40,39 @@ export interface ServerStatus {
   auth?: "oauth";
   authRequired?: boolean;
   authorizeUrl?: string;
+  /** Still connecting (at start-up, or after a reload or a sign-in); neither connected nor failed yet. */
+  connecting?: boolean;
 }
 
 const connections = new Map<string, Connection>();
 const failures = new Map<string, string>();
+/** Servers whose connection is under way, by name. */
+const connecting = new Set<string>();
 let initialised = false;
+
+/**
+ * Anything that changes what `getServerStatuses` says (connecting, connected, failed, disconnected, signed in)
+ * calls `changed()`. Listeners hear once per burst: a reload changes every server within a moment, and the web
+ * app re-reads the whole list on each event (server.ts sends it on `/tasks/events` as `{type: "mcp"}`).
+ */
+const changeListeners = new Set<() => void>();
+const CHANGE_COALESCE_MS = 100;
+let changeTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function onMcpStatusChange(listener: () => void): () => void {
+  changeListeners.add(listener);
+  return () => { changeListeners.delete(listener); };
+}
+
+function changed(): void {
+  if (changeTimer || changeListeners.size === 0) return;
+  changeTimer = setTimeout(() => {
+    changeTimer = null;
+    for (const listener of [...changeListeners]) {
+      try { listener(); } catch { /* one listener's failure is not the others' */ }
+    }
+  }, CHANGE_COALESCE_MS);
+}
 
 function log(msg: string, data?: unknown) {
   if (data !== undefined) console.log(`[mcp] ${msg}`, data);
@@ -89,25 +117,41 @@ function buildTransport(cfg: McpServerConfig) {
 async function connectServer(cfg: McpServerConfig): Promise<void> {
   const existing = connections.get(cfg.name);
   if (existing) {
-    try { await existing.client.close(); } catch { /* already closed */ }
     connections.delete(cfg.name);
+    try { await existing.client.close(); } catch { /* already closed */ }
   }
-  const client = new Client({ name: "rye", version: "0.1.0" }, { capabilities: {} });
-  const transport = buildTransport(cfg);
+  connecting.add(cfg.name);
+  changed();
+  try {
+    const client = new Client({ name: "rye", version: "0.1.0" }, { capabilities: {} });
+    const transport = buildTransport(cfg);
 
-  await client.connect(transport);
-  const listed = await client.listTools();
+    await client.connect(transport);
+    const listed = await client.listTools();
 
-  const tools: McpTool[] = listed.tools.map((t) => ({
-    name: t.name,
-    description: t.description,
-    inputSchema: (t.inputSchema ?? { type: "object", properties: {} }) as Record<string, unknown>,
-    readOnly: t.annotations?.readOnlyHint === true,
-  }));
+    const tools: McpTool[] = listed.tools.map((t) => ({
+      name: t.name,
+      description: t.description,
+      inputSchema: (t.inputSchema ?? { type: "object", properties: {} }) as Record<string, unknown>,
+      readOnly: t.annotations?.readOnlyHint === true,
+    }));
 
-  connections.set(cfg.name, { server: cfg, client, tools });
-  failures.delete(cfg.name);
-  log(`connected "${cfg.name}" (${tools.length} tool(s))`);
+    connections.set(cfg.name, { server: cfg, client, tools });
+    failures.delete(cfg.name);
+    // A server that goes away by itself (its process exits, the stream drops) is a failure, not still connected.
+    // Rye's own closes remove the connection first, so they don't count.
+    client.onclose = () => {
+      if (connections.get(cfg.name)?.client !== client) return;
+      connections.delete(cfg.name);
+      failures.set(cfg.name, "Disconnected");
+      log(`"${cfg.name}" disconnected`);
+      changed();
+    };
+    log(`connected "${cfg.name}" (${tools.length} tool(s))`);
+  } finally {
+    connecting.delete(cfg.name);
+    changed();
+  }
 }
 
 /** Connect to every configured server. Failures are recorded, never thrown. */
@@ -126,6 +170,7 @@ export async function initMcp(): Promise<void> {
           ? "OAuth authorization required"
           : err instanceof Error ? err.message : String(err);
         failures.set(cfg.name, msg);
+        changed();
         log(`failed to connect "${cfg.name}": ${msg}`);
       }
     })
@@ -135,12 +180,17 @@ export async function initMcp(): Promise<void> {
 export async function reloadMcp(): Promise<void> {
   await shutdownMcp();
   failures.clear();
+  changed();
   await initMcp();
 }
 
 export async function shutdownMcp(): Promise<void> {
+  // Cleared first, so a close reads as Rye's own and not as the server going away (`onclose` above).
+  const open = [...connections.values()];
+  connections.clear();
+  if (open.length) changed();
   await Promise.all(
-    [...connections.values()].map(async (conn) => {
+    open.map(async (conn) => {
       try {
         await conn.client.close();
       } catch {
@@ -148,7 +198,6 @@ export async function shutdownMcp(): Promise<void> {
       }
     })
   );
-  connections.clear();
 }
 
 export function isMcpReady(): boolean {
@@ -192,7 +241,20 @@ export function getServerStatuses(): ServerStatus[] {
       ...(conn.server.auth ? { auth: conn.server.auth } : {}),
     });
   }
+  for (const name of connecting) {
+    if (connections.has(name)) continue;
+    const cfg = loadMcpConfig().find((entry) => entry.name === name);
+    statuses.push({
+      name,
+      connected: false,
+      connecting: true,
+      toolCount: 0,
+      transport: cfg?.url ? cfg.transport ?? "http" : cfg?.command ? "stdio" : "unknown",
+      ...(cfg?.auth ? { auth: cfg.auth } : {}),
+    });
+  }
   for (const [name, error] of failures) {
+    if (connecting.has(name) || connections.has(name)) continue;
     const cfg = loadMcpConfig().find((entry) => entry.name === name);
     const pending = cfg?.auth === "oauth" ? new McpOAuthProvider(cfg).pendingAuthorization() : null;
     statuses.push({
@@ -256,6 +318,7 @@ export function cancelMcpOAuth(state: string): string | null {
     const provider = new McpOAuthProvider(cfg);
     if (!provider.consumeState(state)) continue;
     provider.clearPendingAuthorization();
+    changed();
     return cfg.name;
   }
   return null;

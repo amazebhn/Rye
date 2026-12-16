@@ -257,6 +257,14 @@ export class TasksService {
     this.emit({ type: "chats", chatId, running: [...new Set([...running, ...(this.options.alsoRunning?.() ?? [])])] });
   }
 
+  /**
+   * Something outside tasks changed on the server by itself (an MCP server connected, failed or signed in): tabs
+   * re-read it. This stream is the one each browser holds open anyway, so nothing else needs a stream of its own.
+   */
+  serverChanged(topic: "mcp"): void {
+    this.emit({ type: topic });
+  }
+
   private emit(event: TaskEvent): void {
     for (const listener of [...this.listeners]) {
       try {

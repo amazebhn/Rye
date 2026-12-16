@@ -33,8 +33,11 @@ import type { BoardArrow, BoardCard, BoardCardData, BoardCardSource, BoardHistor
  *    kind and its mark or label.
  * 6: cards.stack_name (2026-12-14): a stack's name, the same on every card of the stack ("" for the default, the
  *    cover's label). Layout only, like `stack`: renaming bumps `version`, never `revision`.
+ * 7: boards.folder_id (2026-12-16): the chat folder a board is filed in ("" for none), set only through
+ *    `PATCH /boards/:id {folder_id}` and cleared when its folder is deleted. The board's, never its chat's: a client
+ *    save of a chat can't move its board. Touches neither `version` nor `updated_at` (a chat's folder doesn't either).
  */
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 const BOARD_COLUMNS: Array<[string, string]> = [
   ["title", "TEXT NOT NULL DEFAULT ''"],
@@ -44,6 +47,7 @@ const BOARD_COLUMNS: Array<[string, string]> = [
   ["created_at", "INTEGER NOT NULL DEFAULT 0"],
   ["updated_at", "INTEGER NOT NULL DEFAULT 0"],
   ["deleted_at", "INTEGER"],
+  ["folder_id", "TEXT NOT NULL DEFAULT ''"],
 ];
 
 const CARD_COLUMNS: Array<[string, string]> = [
@@ -169,6 +173,7 @@ interface BoardRow {
   created_at: number;
   updated_at: number;
   deleted_at: number | null;
+  folder_id?: string;
 }
 
 export interface OpRow {
@@ -279,11 +284,11 @@ export class BoardStore {
     for (const [name, decl] of columns) if (!have.has(name)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${decl}`);
   }
 
-  private meta(key: string): string | null {
+  meta(key: string): string | null {
     return (this.db.query("SELECT value FROM meta WHERE key = ?").get(key) as { value: string } | null)?.value ?? null;
   }
 
-  private setMeta(key: string, value: string): void {
+  setMeta(key: string, value: string): void {
     this.db.query("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
   }
 
@@ -311,6 +316,7 @@ export class BoardStore {
       revision: row.revision,
       cardCount: count,
       chatId: this.chatsOf(row.id)[0] ?? null,
+      ...(row.folder_id ? { folderId: row.folder_id } : {}),
     };
   }
 
@@ -341,6 +347,18 @@ export class BoardStore {
 
   setTitle(id: string, title: string, now: number): void {
     this.db.query("UPDATE boards SET title = ?, updated_at = ?, version = version + 1 WHERE id = ?").run(title, now, id);
+  }
+
+  /** Files a board in a chat folder ("" unfiles it). Neither `version` nor `updated_at` moves. */
+  setFolder(id: string, folderId: string): void {
+    this.db.query("UPDATE boards SET folder_id = ? WHERE id = ?").run(folderId, id);
+  }
+
+  /** A deleted folder's boards are unfiled (deleted boards too, so a restore doesn't name a gone folder). */
+  unfileFolder(folderId: string): string[] {
+    const ids = (this.db.query("SELECT id FROM boards WHERE folder_id = ?").all(folderId) as Array<{ id: string }>).map((r) => r.id);
+    if (ids.length) this.db.query("UPDATE boards SET folder_id = '' WHERE folder_id = ?").run(folderId);
+    return ids;
   }
 
   setDeleted(id: string, at: number | null): void {
@@ -379,6 +397,16 @@ export class BoardStore {
 
   boardOfChat(chatId: string): string | null {
     return (this.db.query("SELECT board_id FROM board_chats WHERE chat_id = ?").get(chatId) as { board_id: string } | null)?.board_id ?? null;
+  }
+
+  /** Every board that records a chat, deleted ones too (the chat-link repair). */
+  boardsWithChats(): string[] {
+    return (this.db.query("SELECT DISTINCT board_id FROM board_chats").all() as Array<{ board_id: string }>).map((r) => r.board_id);
+  }
+
+  /** Forgets one board-chat link (the repair, for a chat recorded beside the board's own). */
+  unlinkChat(id: string, chatId: string): void {
+    this.db.query("DELETE FROM board_chats WHERE board_id = ? AND chat_id = ?").run(id, chatId);
   }
 
   addChat(id: string, chatId: string, now: number): void {

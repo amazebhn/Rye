@@ -35,6 +35,7 @@ export interface McpServerState {
   problems: string[];
   error?: string;
   authRequired?: boolean;
+  connecting?: boolean;
 }
 
 export interface AvailabilityInput {
@@ -134,6 +135,7 @@ export function mcpAvailability(server: McpServerState | undefined): Availabilit
   if (!server) return ready("Connected.");
   if (server.disabled) return { state: "off", reason: "Turned off in MCP servers." };
   if (server.problems.length) return { state: "off", reason: `Invalid definition: ${server.problems.join("; ")}` };
+  if (server.connecting) return { state: "partial", reason: "Connecting…" };
   if (server.authRequired) return { state: "off", reason: "Waiting for sign-in (MCP servers page)." };
   if (!server.connected) {
     const error = server.error ? `: ${server.error.replace(/\s+/g, " ").slice(0, MAX_ERROR)}` : "";

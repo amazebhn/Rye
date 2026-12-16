@@ -86,9 +86,11 @@ import { estimateCost } from "../usage/pricing.js";
 import { isMcpTool } from "../mcp/client.js";
 import {
   isApproved,
-  isDenied,
   setPending,
   resolvePending,
+  notRunNotice,
+  awaitingApprovalText,
+  settleAwaitingApproval,
   clearPendingApproval,
   consumeApproval,
   APPROVE_ONCE,
@@ -890,9 +892,9 @@ async function* runAgentTurn(
   const scriptAnswer = resolvePendingScript(sessionId, userMessage);
   if (scriptAnswer) log("info", `skill script approval answer: ${scriptAnswer}`);
   // This turn may be the user answering an MCP approval prompt.
-  const approvedTool = resolvePending(sessionId, userMessage);
-  if (approvedTool) {
-    log("info", `MCP approval answer "${userMessage.slice(0, 40)}" applied to ${approvedTool}`);
+  const mcpAnswer = resolvePending(sessionId, userMessage);
+  if (mcpAnswer) {
+    log("info", `MCP approval for ${mcpAnswer.tool} settled: ${mcpAnswer.outcome}`);
   }
   const mcpConfigDecision = await resolvePendingMcpServerAddition(sessionId, userMessage);
   if (mcpConfigDecision) log("info", mcpConfigDecision);
@@ -916,6 +918,8 @@ async function* runAgentTurn(
   // PII mode: the stored history holds tokens while the chat is in it, and has its values put back, once, when
   // the chat has left it (pii/service.ts piiHistory). Outside PII mode this is the stored history as it is.
   const history = piiHistory(sessionId, getSession(sessionId), (restored) => saveSession(sessionId, restored));
+  // An MCP call the user didn't allow (Deny, or a new message sent instead): its waiting result now says it wasn't run.
+  if (mcpAnswer && mcpAnswer.outcome !== "approved") settleAwaitingApproval(history, mcpAnswer.tool, notRunNotice(mcpAnswer.tool, mcpAnswer.outcome));
 
   const effectiveModelOverride = turnModelFor(modelOverride, agent);
   const model = await resolveModel(settings, await resolveModelId(settings, effectiveModelOverride));
@@ -1779,23 +1783,8 @@ async function* runAgentTurn(
       // MCP tools are third-party and may have side effects, so the first use
       // in a session pauses for explicit user approval.
       if (isMcpTool(block.name) && !isApproved(sessionId, block.name)) {
-
-        if (isDenied(sessionId, block.name)) {
-          const notice = `The user denied access to ${block.name} in this session. Do not call it again — find another approach or tell the user what you need.`;
-          yield { type: "tool_result", name: block.name, content: notice };
-          context.messages.push({
-            role: "toolResult",
-            toolCallId: block.id,
-            toolName: block.name,
-            content: [{ type: "text", text: notice }],
-            isError: true,
-            timestamp: Date.now(),
-          });
-          continue;
-        }
-
         setPending(sessionId, block.name);
-        const placeholderText = `[Awaiting user approval to run ${block.name}]`;
+        const placeholderText = awaitingApprovalText(block.name);
         context.messages.push({
           role: "toolResult",
           toolCallId: block.id,

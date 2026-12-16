@@ -6,9 +6,8 @@
  *
  * - **The header is ChatHeader** (2026-12-15; the user: "The board header should be the same as chat just with the
  *   revision button"), given what App gives it on `/c/<id>` (`header`) and titled with the board's name. Its additions
- *   go through ChatHeader's slots: History (`actions`), the board's rows in its ⋯ menu under a "Board" heading (Rename
- *   board, which edits the title in place through `titleEditor`; Copy as Markdown; Delete board…), and on a phone
- *   History as a row there too.
+ *   go through ChatHeader's slots: History (`actions`), and on a phone History as a row of its ⋯ menu (`menuItems`)
+ *   instead. Rename, Share (as Markdown) and Delete are the board's sidebar row's menu, as a chat's are (2026-12-16).
  * - **On the board, floating** (Wren's chrome): Board / Read at the top left; the chat toggle is the dock's last
  *   button (BoardCanvas), and over Read the dock holds it alone. No seasonal decoration (`decorate={false}`).
  *
@@ -19,9 +18,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Copy, History, Pencil, Trash2, Undo2, X } from "lucide-react";
+import { History, Undo2, X } from "lucide-react";
 import { boardMarkdown, cardLabel, cardRef, isAttachmentKind, isTextOnlyKind, type BoardCard, type BoardDetail, type BoardHistoryEntry } from "@rye/shared";
-import CodeMenu, { MenuGroup } from "../code/CodeMenu";
+import CodeMenu from "../code/CodeMenu";
 import Modal, { ModalCancelButton } from "../shared/Modal";
 import ChatHeader, { type ChatHeaderProps } from "../chat/ChatHeader";
 import { openAttachment } from "./BoardCardView";
@@ -30,22 +29,17 @@ import type { BoardCanvasHandle } from "./BoardCanvas";
 import {
   boardHistory,
   boardOps,
-  deleteBoard,
   fetchBoard,
   followBoard,
   moveCards,
-  renameBoard,
-  restoreBoard,
   startBoardChat,
   undoBoard,
   type ClientOp,
 } from "../../utils/boardsApi";
-import { BOARD_HEADER_HEADING, BOARD_HEADER_LABELS, boardHeaderRows, pastedNote } from "./boardMenus";
+import { BOARD_HEADER_LABELS, boardHeaderRows, pastedNote } from "./boardMenus";
 import { readBoardView } from "./boardReading";
-import { openAppPath, boardPath } from "../../utils/routes";
 import { useIsMobile } from "../../utils/viewport";
 import { focusComposerAtEnd } from "../../utils/focusComposer";
-import { publish } from "../../utils/sync";
 import { showBoardToast } from "./boardToast";
 import { dismissTaskToast } from "../tasks/TaskToasts";
 import { dropKind, dropLayout, dropRefusal, droppedSize, type DropItem } from "./boardDrop";
@@ -111,7 +105,7 @@ const ago = (ms: number) => {
  * The board's chat's header, as App would give it on `/c/<id>`; the board adds its title, History, its ⋯ items and
  * the rename field.
  */
-export type BoardChatHeader = Omit<ChatHeaderProps, "chatTitle" | "titleExtra" | "activeAgent" | "titleEditor" | "actions" | "menuItems" | "decorate">;
+export type BoardChatHeader = Omit<ChatHeaderProps, "chatTitle" | "titleExtra" | "activeAgent" | "actions" | "menuItems" | "decorate">;
 
 export interface BoardFrameProps {
   boardId: string;
@@ -142,7 +136,6 @@ export default function BoardFrame({ boardId, chat, header, onChat, onSelectCard
   const [pane, setPane] = useState<Pane>(readView);
   const [view, setViewState] = useState<View>(readView);
   const [chatOpen, setChatOpen] = useState(() => readStored(chatOpenKey(boardId), ["1", "0"] as const, "1") === "1");
-  const [renaming, setRenaming] = useState<string | null>(null);
   const [editing, setEditing] = useState<EditState | null>(null);
   const [history, setHistory] = useState<BoardHistoryEntry[] | null>(null);
   /** A phone's History: a sheet opened from the title's menu. */
@@ -154,14 +147,18 @@ export default function BoardFrame({ boardId, chat, header, onChat, onSelectCard
     store(VIEW_KEY, v);
   };
 
+  const loadSeq = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     try {
       const next = await fetchBoard(boardId);
+      // Only the latest read lands: an earlier one answering late would put an older board back.
+      if (seq !== loadSeq.current) return;
       versionRef.current = next.version;
       setBoard(next);
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't load this board.");
+      if (seq === loadSeq.current) setError(err instanceof Error ? err.message : "Couldn't load this board.");
     }
   }, [boardId]);
 
@@ -174,6 +171,8 @@ export default function BoardFrame({ boardId, chat, header, onChat, onSelectCard
         if (version !== versionRef.current) void load();
       },
       () => setError("This board was deleted."),
+      // The tab shown again, or the stream back after an error: read the board (nothing was announced meanwhile).
+      () => void load(),
     );
   }, [boardId, load]);
 
@@ -394,23 +393,6 @@ export default function BoardFrame({ boardId, chat, header, onChat, onSelectCard
     window.setTimeout(() => go(20), 30);
   }, [tabs]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  async function rename(title: string) {
-    setRenaming(null);
-    if (!board || !title.trim() || title.trim() === board.title) return;
-    await after(renameBoard(boardId, title.trim()));
-    publish({ kind: "changed", topic: "boards" });
-  }
-
-  async function removeBoard() {
-    if (!board) return;
-    await deleteBoard(board.id);
-    openAppPath("/");
-    showBoardToast(`Deleted "${board.title}". Its chat stays in your chats.`, {
-      label: "Undo",
-      run: () => void restoreBoard(board.id).then(() => openAppPath(boardPath(board.id))),
-    });
-  }
-
   async function newChat() {
     try {
       await startBoardChat(boardId);
@@ -480,23 +462,6 @@ export default function BoardFrame({ boardId, chat, header, onChat, onSelectCard
         onFind={header.onFind ? findInChat : undefined}
         // No holiday decoration on a board (the user; the pet's hat is the companion's own and stays).
         decorate={false}
-        titleEditor={
-          renaming !== null ? (
-            <input
-              className="board-head-rename"
-              value={renaming}
-              autoFocus
-              aria-label="Board name (Enter saves, Escape cancels)"
-              onChange={(e) => setRenaming(e.target.value)}
-              onFocus={(e) => e.currentTarget.select()}
-              onBlur={() => void rename(renaming)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void rename(renaming);
-                if (e.key === "Escape") setRenaming(null);
-              }}
-            />
-          ) : undefined
-        }
         actions={
           // On a phone History is a row of the ⋯ menu instead, so the header is a chat's.
           !isMobile && (
@@ -521,41 +486,28 @@ export default function BoardFrame({ boardId, chat, header, onChat, onSelectCard
             </CodeMenu>
           )
         }
-        menuItems={(close) => (
-          <>
-            <div className="sidebar-dropdown-separator" role="separator" />
-            <MenuGroup label={BOARD_HEADER_HEADING}>
-              {boardHeaderRows(isMobile).map((row) => {
-                const Icon = { rename: Pencil, copy: Copy, history: History, delete: Trash2 }[row];
-                const run = {
-                  rename: () => board && setRenaming(board.title),
-                  copy: () => board && void navigator.clipboard?.writeText(markdown),
-                  history: () => {
-                    setHistory(null);
-                    setHistorySheet(true);
-                    void boardHistory(boardId).then(setHistory).catch(() => setHistory([]));
-                  },
-                  delete: () => void removeBoard(),
-                }[row];
-                return (
+        // A phone's History (elsewhere the button above). Rename, Share and Delete are the sidebar row's, as a chat's.
+        menuItems={
+          isMobile
+            ? (close) =>
+                boardHeaderRows(isMobile).map((row) => (
                   <button
                     key={row}
                     type="button"
                     role="menuitem"
-                    className={`sidebar-dropdown-item${row === "delete" ? " code-menu-danger" : ""}`}
-                    disabled={!board && row !== "history"}
+                    className="sidebar-dropdown-item"
                     onClick={() => {
                       close();
-                      run();
+                      setHistory(null);
+                      setHistorySheet(true);
+                      void boardHistory(boardId).then(setHistory).catch(() => setHistory([]));
                     }}
                   >
-                    <Icon size={17} aria-hidden="true" /> <span>{BOARD_HEADER_LABELS[row]}</span>
+                    <History size={17} aria-hidden="true" /> <span>{BOARD_HEADER_LABELS[row]}</span>
                   </button>
-                );
-              })}
-            </MenuGroup>
-          </>
-        )}
+                ))
+            : undefined
+        }
       />
       {tabs && (
         // Narrow: the board, Read and the chat one at a time, chosen in a row under the header (a phone: Read, Chat).

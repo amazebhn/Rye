@@ -279,6 +279,8 @@ export interface BoardSummary {
   cardCount: number;
   /** The board's chat (one in size A); null when it was deleted and no new one was started. */
   chatId: string | null;
+  /** The chat folder the board is filed in (absent: unfiled). Server-owned: set only by `PATCH /boards/:id {folder_id}`. */
+  folderId?: string;
 }
 
 export interface BoardDetail extends BoardSummary {

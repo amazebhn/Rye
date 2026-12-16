@@ -24,22 +24,8 @@
 
 /*
  * The top bar is the chat's own header (ChatHeader, 2026-12-15): the board's name as its title, History before the
- * environment pill, the board's rows in its ⋯. Rename board turns the title into this field, in the title's place.
+ * environment pill (on a phone a row of its ⋯). Rename, Share and Delete are the sidebar row's menu.
  */
-.board-head-rename {
-  font: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--main-fg);
-  background: var(--main-bg);
-  border: 1px solid color-mix(in srgb, var(--main-accent) 55%, var(--main-border));
-  border-radius: var(--radius-sm);
-  padding: 3px 6px;
-  margin: -4px 0 -4px -7px;
-  min-width: 0;
-  width: min(360px, 100%);
-  outline: none;
-}
 .board-history-btn { flex-shrink: 0; }
 /* Narrow (and a phone): Board · Read · Chat (Read · Chat) in a row under the header, one pane at a time. */
 .board-tabs-row {
@@ -1799,7 +1785,6 @@ button.bcard-sources:focus-visible { outline: 2px solid var(--main-accent); outl
 @media (max-width: 767px) {
   .board-tabs-row { padding: 8px 16px; }
   .board-view-tabs { flex-basis: 100%; }
-  .board-head-rename { font-size: 16px; }
   .board-read-inner { padding: 12px 16px 40px; }
   .board-read-search input { font-size: 16px; }
   .board-read-answers { padding-left: 12px; margin-left: 6px; }

@@ -76,7 +76,7 @@ import {
 import { BOARD_REF_MIME, SPRING_LOAD_MS, readDraggedRef, springLoads, taskDragPayload } from "../../../apps/web/src/components/board/boardDrop";
 import { boardStacks, hiddenInStacks, moveInList, stackOrderFor, stackTitle } from "@rye/shared";
 import { arrowEndAt, arrowRoute, dropEnd, shiftFreeEnds, straightArrowPath } from "../../../apps/web/src/components/board/viewport";
-import { ADD_HEADING, ADD_LABELS, BOARD_HEADER_HEADING, BOARD_HEADER_LABELS, addMenuKinds, arrowMenuItems, boardHeaderRows } from "../../../apps/web/src/components/board/boardMenus";
+import { ADD_HEADING, ADD_LABELS, BOARD_HEADER_LABELS, addMenuKinds, arrowMenuItems, boardHeaderRows } from "../../../apps/web/src/components/board/boardMenus";
 import { BOARD_CARD_BODY_CHARS, cardLabel, readSections, type BoardCard } from "@rye/shared";
 
 describe("board addresses", () => {
@@ -585,11 +585,9 @@ describe("the Add menus", () => {
 });
 
 describe("the board's rows in the chat header's ⋯", () => {
-  test("under a Board heading: rename, copy, delete last; on a phone History too (elsewhere it is the header's button)", () => {
-    expect(BOARD_HEADER_HEADING).toBe("Board");
-    expect(boardHeaderRows(false).map((r) => BOARD_HEADER_LABELS[r])).toEqual(["Rename board", "Copy as Markdown", "Delete board…"]);
-    expect(boardHeaderRows(true).map((r) => BOARD_HEADER_LABELS[r])).toEqual(["Rename board", "Copy as Markdown", "History", "Delete board…"]);
-    expect(boardHeaderRows(true).at(-1)).toBe("delete");
+  test("no rename, copy or delete (the sidebar row's menu has them); on a phone History only (elsewhere a button)", () => {
+    expect(boardHeaderRows(false)).toEqual([]);
+    expect(boardHeaderRows(true).map((r) => BOARD_HEADER_LABELS[r])).toEqual(["History"]);
   });
 });
 
@@ -1042,5 +1040,68 @@ describe("stacks (boardStacks.ts)", () => {
     expect(springLoads(["Files"])).toBe(true);
     expect(springLoads(["text/plain"])).toBe(false);
     expect(SPRING_LOAD_MS).toBe(800);
+  });
+});
+
+describe("a board's event stream (followBoard)", () => {
+  test("held only while the tab is visible; shown again or back after an error, the page reads the board", async () => {
+    const g = globalThis as Record<string, unknown>;
+    const saved = { window: g.window, document: g.document, EventSource: g.EventSource };
+    const sources: Array<{ url: string; closed: boolean; onopen?: () => void; onerror?: () => void; close: () => void }> = [];
+    let visibility = "visible";
+    const listeners = new Set<() => void>();
+    const timers: Array<() => void> = [];
+    g.window = { setTimeout: (fn: () => void) => (timers.push(fn), timers.length), clearTimeout: () => {} };
+    g.document = {
+      get visibilityState() {
+        return visibility;
+      },
+      addEventListener: (_: string, fn: () => void) => listeners.add(fn),
+      removeEventListener: (_: string, fn: () => void) => listeners.delete(fn),
+    };
+    g.EventSource = class {
+      url: string;
+      closed = false;
+      constructor(url: string) {
+        this.url = url;
+        sources.push(this as never);
+      }
+      close() {
+        this.closed = true;
+      }
+    };
+    const setVisibility = (v: string) => {
+      visibility = v;
+      for (const fn of listeners) fn();
+    };
+    try {
+      const { followBoard } = await import("../../../apps/web/src/utils/boardsApi");
+      let resumed = 0;
+      const stop = followBoard("b1", () => {}, () => {}, () => resumed++);
+      expect(sources.map((s) => s.url)).toEqual(["/boards/b1/events"]);
+      setVisibility("hidden");
+      expect(sources[0].closed).toBe(true);
+      setVisibility("visible");
+      expect(sources).toHaveLength(2);
+      expect(resumed).toBe(1);
+      // An error, then the stream back: read again (nothing was announced meanwhile).
+      sources[1].onerror?.();
+      timers.shift()?.();
+      expect(sources).toHaveLength(3);
+      sources[2].onopen?.();
+      expect(resumed).toBe(2);
+      stop();
+      expect(sources[2].closed).toBe(true);
+      expect(listeners.size).toBe(0);
+      // Opened in a hidden tab: nothing until it is shown.
+      setVisibility("hidden");
+      const stop2 = followBoard("b2", () => {}, () => {});
+      expect(sources).toHaveLength(3);
+      setVisibility("visible");
+      expect(sources.at(-1)?.url).toBe("/boards/b2/events");
+      stop2();
+    } finally {
+      Object.assign(g, saved);
+    }
   });
 });

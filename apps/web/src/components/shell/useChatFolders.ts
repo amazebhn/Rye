@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { ChatFolder, ChatRecord } from "../../utils/types";
 import { useSyncRefresh } from "../../utils/sync";
+import { reloadBoards } from "../../utils/boardsApi";
 
 const SUGGEST_FOLDERS_KEY = "rye.suggest-folders";
 // Lets the titled record's debounced PUT land before the server reads it.
@@ -88,6 +89,8 @@ export function useChatFolders(chats: ChatRecord[], setChats: Dispatch<SetStateA
     await folderApi(`/chat/folders/${encodeURIComponent(id)}`, "DELETE");
     setFolders((prev) => prev.filter((f) => f.id !== id));
     patchChats(chatsRef.current.filter((c) => c.folderId === id).map((c) => c.id), ({ folderId: _, ...rest }) => rest);
+    // The server unfiled the folder's boards with its chats: the sidebar reads them again.
+    void reloadBoards().catch(() => {});
   }, [patchChats]);
 
   const moveChats = useCallback(async (ids: string[], folderId: string | null) => {

@@ -159,10 +159,13 @@ export default function ToolsSection({ focus }: { focus?: ToolFocus | null }) {
   // app (config.toml, mcp.json), so the page checks again, without dimming the list, whenever the window
   // is focused or shown again, and when another tab changes an environment.
   const quietCheck = useRef(false);
-  useSyncRefresh("env", () => {
+  const checkQuietly = () => {
     quietCheck.current = true;
     setReloadToken((n) => n + 1);
-  });
+  };
+  useSyncRefresh("env", checkQuietly);
+  // An MCP server connecting, failing or signing in changes its group's tools and availability (announced by the server).
+  useSyncRefresh("mcp", checkQuietly);
 
   // PII mode: each group's policy (what its tools are given in a chat that is in PII mode) is shown in its row and
   // changed in its opened body. It is one of PII mode's settings, saved with them (utils/pii.ts).

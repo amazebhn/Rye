@@ -7,6 +7,7 @@
  *   PATCH  /boards/:id                     {title}
  *   DELETE /boards/:id                     deleted for a week (its chat stays, as a plain chat)
  *   POST   /boards/:id/restore             undo a delete (the chat is docked again)
+ *   POST   /boards/:id/folder              {folder_id: string | null}: file the board in a chat folder, or unfile it
  *   POST   /boards/:id/chat                a new docked chat for a board whose chat was deleted
  *   POST   /boards/:id/ops                 {ops: [...], group?}: add, update, remove, link, unlink, as one undoable group
  *                                         (`group`: join an editing session's group, BoardsService.apply)
@@ -43,6 +44,8 @@ const HEARTBEAT_MS = 10_000;
 export interface BoardRoutesDeps {
   /** A pin from a chat: the stored result's rows and where it came from. */
   pinSource?: (resultId: string, sessionId: string) => { chatId?: string; chatTitle?: string } | null;
+  /** Whether a chat folder exists (`POST /boards/:id/folder`). Without it no folder can be set, only cleared. */
+  folderExists?: (folderId: string) => boolean;
 }
 
 export function boardRoutes(service: () => BoardsService, deps: BoardRoutesDeps = {}): Hono {
@@ -79,6 +82,7 @@ export function boardRoutes(service: () => BoardsService, deps: BoardRoutesDeps 
     }
   });
   r.post("/:id/restore", write((c) => service().restore(c.req.param("id")!)));
+  r.post("/:id/folder", write((c, body) => service().setFolder(c.req.param("id")!, body.folder_id, deps.folderExists ?? (() => false))));
   r.post("/:id/chat", write((c) => service().startChat(c.req.param("id")!)));
   r.post(
     "/:id/ops",

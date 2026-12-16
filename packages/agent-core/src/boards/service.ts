@@ -95,6 +95,8 @@ export const DELETED_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 /** At most this many operations in one call (the agent's tool, or one request). */
 export const MAX_OPS = 12;
 const CHART_CHARS = 60_000;
+/** board.db meta key: `repairChatLinks` has run. */
+const REPAIR_KEY = "chat_links_repaired";
 
 /** What a stored result looks like to the board (results/store.ts `StoredResult`, and the call that made it). */
 export interface ResultSource {
@@ -375,6 +377,24 @@ export class BoardsService {
   }
 
   /**
+   * Files a board in a chat folder, or unfiles it (null). `exists` says whether a folder id is real (the chat folders
+   * live in chat-folders.json, which this service doesn't read). Nothing else about the board changes: no history, no
+   * event, no `updated_at`, as moving a chat into a folder changes nothing else about it.
+   */
+  setFolder(id: string, folderId: unknown, exists: (folderId: string) => boolean): BoardSummary {
+    const db = this.store();
+    this.boardOrThrow(db, id);
+    if (folderId !== null && (typeof folderId !== "string" || !exists(folderId))) throw new BoardError("folder_id must be an existing folder id or null.");
+    db!.setFolder(id, folderId ?? "");
+    return db!.boardSummary(id)!;
+  }
+
+  /** A chat folder was deleted: its boards are unfiled, as its chats are. Never creates board.db. */
+  unfileFolder(folderId: string): string[] {
+    return this.store()?.unfileFolder(folderId) ?? [];
+  }
+
+  /**
    * Deletes a board for a week (restore undoes it). Its chat is not deleted: it leaves the board and is a plain chat
    * in the chat list again, until the board is restored. Returns the chats that left.
    */
@@ -399,6 +419,57 @@ export class BoardsService {
     }
     this.changed(id, "user");
     return this.get(id);
+  }
+
+  /**
+   * One-off repair of chats docked in a board that isn't theirs (`attached`: every chat whose board_id is set). A
+   * board's own chat is the first existing chat its `board_chats` records (the one made with it, or by Start a new
+   * chat; size A has one). Only that chat keeps its board_id, and only while the board isn't deleted (deleting clears
+   * it; restoring sets it again). Any other chat naming the board has board_id cleared, so it is a plain chat in the
+   * sidebar again, and any other chat recorded beside the own one is unrecorded (else the board's agent would run in
+   * it, and restoring the board would dock it again). A board recording no chat takes a lone chat naming it as its own
+   * (and records it); several are all let go, and the board offers "Start a new chat". No chat, card or board is
+   * deleted. Runs once, remembered in board.db's meta (`chat_links_repaired`); without board.db no board exists, so
+   * every link is cleared.
+   */
+  repairChatLinks(attached: Array<{ id: string; boardId: string }>): { detached: Array<{ chatId: string; boardId: string }>; recorded: string[]; unrecorded: Array<{ chatId: string; boardId: string }> } {
+    const out = { detached: [] as Array<{ chatId: string; boardId: string }>, recorded: [] as string[], unrecorded: [] as Array<{ chatId: string; boardId: string }> };
+    const db = this.store();
+    if (db?.meta(REPAIR_KEY)) return out;
+    const exists = (chatId: string) => this.options.chats?.exists(chatId) ?? true;
+    const claimants = new Map<string, string[]>();
+    for (const c of attached) claimants.set(c.boardId, [...(claimants.get(c.boardId) ?? []), c.id]);
+    const boards = new Set([...claimants.keys(), ...(db?.boardsWithChats() ?? [])]);
+    for (const boardId of boards) {
+      const row = db?.boardRow(boardId, { deleted: true }) ?? null;
+      const chatIds = claimants.get(boardId) ?? [];
+      let own: string | null = null;
+      if (row && db) {
+        const recorded = db.chatsOf(boardId);
+        own = recorded.find(exists) ?? null;
+        if (!own && chatIds.length === 1) {
+          own = chatIds[0];
+          db.addChat(boardId, own, this.now());
+          out.recorded.push(own);
+        }
+        for (const chatId of recorded) {
+          if (chatId === own || !exists(chatId)) continue;
+          db.unlinkChat(boardId, chatId);
+          out.unrecorded.push({ chatId, boardId });
+        }
+      }
+      const docked = row && row.deleted_at === null ? own : null;
+      for (const chatId of chatIds) {
+        if (chatId === docked) continue;
+        this.options.chats?.setBoard(chatId, null);
+        out.detached.push({ chatId, boardId });
+      }
+    }
+    db?.setMeta(REPAIR_KEY, String(this.now()));
+    for (const d of out.detached) this.options.log?.(`[boards] repair: chat ${d.chatId} is not board ${d.boardId}'s own chat (or the board is gone); cleared its board_id, it is a plain chat again`);
+    for (const d of out.unrecorded) this.options.log?.(`[boards] repair: chat ${d.chatId} was recorded beside board ${d.boardId}'s own chat; unrecorded it`);
+    for (const id of out.recorded) this.options.log?.(`[boards] repair: recorded chat ${id} as its board's own chat`);
+    return out;
   }
 
   /** A chat was deleted: its board forgets it and keeps every card. */

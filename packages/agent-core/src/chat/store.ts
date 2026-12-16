@@ -825,6 +825,11 @@ export class ChatStore {
     return { ...parsed, boardId };
   }
 
+  /** Every chat docked in a board (its board_id set), for the boards' one-off repair (BoardsService.repairChatLinks). */
+  boardLinks(): Array<{ id: string; boardId: string }> {
+    return (this.db.query("SELECT id, board_id FROM chats WHERE board_id IS NOT NULL AND board_id != ''").all() as Array<{ id: string; board_id: string }>).map((r) => ({ id: r.id, boardId: r.board_id }));
+  }
+
   /** Docks a chat in a board, or (null) takes it out: the board was deleted or restored. False for no such chat. */
   setBoardId(id: string, boardId: string | null): boolean {
     return this.db.query("UPDATE chats SET board_id = ? WHERE id = ?").run(boardId, id).changes > 0;

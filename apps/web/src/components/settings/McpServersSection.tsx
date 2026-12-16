@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, ExternalLink, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import Modal, { ModalCancelButton } from "../shared/Modal";
 import RowMenu from "../shared/RowMenu";
 import { SheetAction, SheetSection } from "../shared/MobileListControls";
 import ListPageHeader, { type ListView } from "../shared/ListPageHeader";
+import { useSyncRefresh } from "../../utils/sync";
 
 /** A server definition as it is written in mcp.json. Secrets there are `${ENV}` references. */
 interface McpServerConfig {
@@ -33,6 +34,8 @@ interface McpServer {
   auth?: "oauth";
   authRequired?: boolean;
   authorizeUrl?: string;
+  /** Still connecting (start-up, a reload, a sign-in): neither connected nor failed yet. */
+  connecting?: boolean;
 }
 
 interface McpServersResponse {
@@ -279,14 +282,16 @@ function ServerMenu({ onEdit, onRemove }: { onEdit: () => void; onRemove: () => 
 
 /** How a server is doing: the colour of its dot, a one-line summary, and where to sign in if it needs to. */
 function serverStatus(server: McpServer) {
-  const state = server.disabled ? "off" : server.connected ? "ok" : server.authRequired ? "warn" : "error";
+  const state = server.disabled ? "off" : server.connected ? "ok" : server.authRequired || server.connecting ? "warn" : "error";
   const summary = server.disabled
     ? "Turned off"
     : server.problems.length > 0
       ? `Can't be used: ${server.problems[0]}`
       : server.connected
         ? `Connected · ${toolCountLabel(server.toolCount)}`
-        : server.authRequired
+        : server.connecting
+          ? "Connecting…"
+          : server.authRequired
           ? "Sign-in required"
           : `Not connected${server.error ? `: ${server.error}` : ""}`;
   const authorizeUrl = server.authorizeUrl && /^https?:\/\//.test(server.authorizeUrl) ? server.authorizeUrl : null;
@@ -376,7 +381,10 @@ export default function McpServersSection() {
   // The server whose details are open from a card (grid view). Looked up by name so it follows reloads.
   const [detailsName, setDetailsName] = useState<string | null>(null);
 
+  // Bumped by every answer taken, so a quiet re-read that a write overtook doesn't put the older list back.
+  const applied = useRef(0);
   const apply = useCallback((data: McpServersResponse) => {
+    applied.current += 1;
     setServers(data.servers);
     if (data.config_file) setConfigFile(data.config_file);
     setError(data.error ?? null);
@@ -398,6 +406,14 @@ export default function McpServersSection() {
   );
 
   useEffect(() => { void run("load", () => mcpRequest("/mcp/servers", "GET")); }, [run]);
+  // Connections change by themselves (one finishes connecting, fails, goes away, a sign-in completes in another
+  // tab): the server announces each (`mcp`, utils/tasksApi.ts), and the list is re-read quietly, nothing dimmed.
+  useSyncRefresh("mcp", () => {
+    const at = applied.current;
+    mcpRequest("/mcp/servers", "GET")
+      .then((data) => { if (applied.current === at) apply(data); })
+      .catch(() => { /* the list on screen stays; the next change or focus tries again */ });
+  });
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();

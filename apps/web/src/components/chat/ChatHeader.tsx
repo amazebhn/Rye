@@ -30,7 +30,7 @@ type ChatActionsProps = {
   onHandoff?: () => void;
   onFind?: () => void;
   pii?: ChatHeaderPii;
-  /** More rows after the chat's own (a board's: Rename board, Copy as Markdown, Delete board…). */
+  /** More rows after the chat's own (a board's on a phone: History). */
   menuItems?: (close: () => void) => React.ReactNode;
 };
 
@@ -185,8 +185,6 @@ export interface ChatHeaderProps {
   pii?: ChatHeaderPii;
   /** The chat's environment and how to change it, with its connections' status ring (`EnvStatus`). */
   env?: { value: string | undefined; onChange: (key: string) => void };
-  /** In place of the title: a field renaming what the header names (a board's Rename board). */
-  titleEditor?: React.ReactNode;
   /** Buttons before the environment pill (a board's History). */
   actions?: React.ReactNode;
   /** Rows after the ⋯ menu's own (a board's items); with them the ⋯ is always there. */
@@ -200,8 +198,8 @@ export interface ChatHeaderProps {
 
 /**
  * The chat's top bar. A board's page (BoardFrame) uses this same header for the board's chat, titled with the board's
- * name, with its History button (`actions`), its items in the ⋯ menu (`menuItems`) and an in-place rename
- * (`titleEditor`); nothing else differs from `/c/<id>`.
+ * name, with its History button (`actions`, on a phone a row of the ⋯ menu: `menuItems`); nothing else differs from
+ * `/c/<id>`.
  */
 export default function ChatHeader({
   chatTitle,
@@ -216,7 +214,6 @@ export default function ChatHeader({
   onFind,
   pii,
   env,
-  titleEditor,
   actions,
   menuItems,
   decorate = true,
@@ -232,9 +229,7 @@ export default function ChatHeader({
       <SidebarButton />
       <span className={`chat-header-title${titleExtra ? " chat-header-title--extra" : ""}`} style={activeAgent ? { display: "inline-flex", alignItems: "center", gap: 8 } : undefined}>
         {/* Keyed by what it says, so a new title eases in (chat-header-in) instead of snapping. */}
-        {titleEditor ? (
-          titleEditor
-        ) : activeAgent ? (
+        {activeAgent ? (
           <AgentHoverCard agent={activeAgent} placement="bottom">
             <span key={activeAgent.id} className="chat-header-title-text" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
               <AgentAvatar agent={activeAgent} size="sm" hideTooltip />

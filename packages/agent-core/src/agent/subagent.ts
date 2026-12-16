@@ -29,7 +29,7 @@ import { outboundToolNote, piiShown } from "../pii/service.js";
 import { toolTitle } from "../tools/titles.js";
 import type { SubagentUpdate } from "@rye/shared";
 import { isMcpTool } from "../mcp/client.js";
-import { applyApprovalAnswer, consumeApproval, isApproved, isDenied, mcpApprovalPrompt } from "../mcp/approval.js";
+import { applyApprovalAnswer, consumeApproval, isApproved, mcpApprovalPrompt } from "../mcp/approval.js";
 import type { SubagentAsk } from "./subagent-pool.js";
 
 /**
@@ -41,17 +41,17 @@ import type { SubagentAsk } from "./subagent-pool.js";
 async function mcpGate(tool: string, args: unknown, sessionId: string | undefined, ask: SubagentAsk | undefined): Promise<string | null> {
   if (!sessionId) return `error: ${tool} needs the user's approval, and this subagent has no chat to ask in. Say in your report that it is needed.`;
   for (;;) {
-    if (isDenied(sessionId, tool)) return `The user denied ${tool} in this chat. Don't call it again; report what you found without it.`;
     if (isApproved(sessionId, tool)) return null;
     if (!ask) return `error: ${tool} needs the user's approval, which only the main conversation can ask for. Say in your report that it is needed.`;
     const prompt = mcpApprovalPrompt(sessionId, tool, args, "A subagent wants to run");
-    const result = await ask({ ...prompt, stillNeeded: () => !isApproved(sessionId, tool) && !isDenied(sessionId, tool) });
+    const result = await ask({ ...prompt, stillNeeded: () => !isApproved(sessionId, tool) });
     if ("skipped" in result) continue; // an earlier answer (for this tool, from another subagent's question) decided it
     if ("timedOut" in result) {
       return `The user didn't answer the approval for ${tool} before this subagent's time ran out, so it wasn't run. Report what you found without it, and say that it needs the user's approval.`;
     }
     if ("stopped" in result) return "[subagent cancelled]";
-    applyApprovalAnswer(sessionId, tool, result.answer);
+    // Deny declines this call only (nothing is remembered: a later call asks again).
+    if (!applyApprovalAnswer(sessionId, tool, result.answer)) return `The user denied this call to ${tool}. Report what you found without it.`;
   }
 }
 

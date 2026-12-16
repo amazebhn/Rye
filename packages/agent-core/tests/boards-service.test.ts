@@ -895,6 +895,40 @@ describe("routes", () => {
     expect((await req("GET", `/${board.id}`)).status).toBe(200);
   });
 
+  test("folders: a board's own field, set by its route, unfiled with its folder; nothing else moves", async () => {
+    const ctx = setup();
+    const folders = new Set(["f1", "f2"]);
+    const r = boardRoutes(() => ctx.service, { folderExists: (id) => folders.has(id) });
+    const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
+      r.request(`http://local${path}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+    // Asking to unfile a folder before any board creates nothing.
+    expect(ctx.service.unfileFolder("f1")).toEqual([]);
+    expect(existsSync(ctx.dbPath)).toBe(false);
+    const board = ctx.service.create({ title: "Churn" });
+    const before = ctx.service.get(board.id);
+    const filed = await post(`/${board.id}/folder`, { folder_id: "f1" });
+    expect(filed.status).toBe(200);
+    expect(((await filed.json()) as { folderId?: string }).folderId).toBe("f1");
+    const after = ctx.service.get(board.id);
+    expect(after.folderId).toBe("f1");
+    expect([after.version, after.updatedAt, after.revision]).toEqual([before.version, before.updatedAt, before.revision]);
+    expect(ctx.service.list()[0].folderId).toBe("f1");
+    // Its chat's record is untouched: the folder is the board's.
+    expect(ctx.chats.get(board.chatId!)?.folderId).toBeUndefined();
+    // An unknown folder, a bad value, another site: refused, nothing changes.
+    expect((await post(`/${board.id}/folder`, { folder_id: "nope" })).status).toBe(400);
+    expect((await post(`/${board.id}/folder`, { folder_id: 3 })).status).toBe(400);
+    expect((await post(`/${board.id}/folder`, { folder_id: "f2" }, { origin: "https://evil.example" })).status).toBe(403);
+    expect(ctx.service.get(board.id).folderId).toBe("f1");
+    expect((await post(`/nosuchboard1/folder`, { folder_id: "f1" })).status).toBe(404);
+    // Deleting the folder unfiles it; null unfiles too.
+    expect(ctx.service.unfileFolder("f1")).toEqual([board.id]);
+    expect(ctx.service.get(board.id).folderId).toBeUndefined();
+    await post(`/${board.id}/folder`, { folder_id: "f2" });
+    expect((await post(`/${board.id}/folder`, { folder_id: null })).status).toBe(200);
+    expect(ctx.service.get(board.id).folderId).toBeUndefined();
+  });
+
   test("writes take JSON from this machine only", async () => {
     const { req, service } = app();
     const board = service.create({});
@@ -941,5 +975,85 @@ describe("routes", () => {
     expect(((await res.json()) as { code: string }).code).toBe("not_found");
     expect(service.get(board.id).cards).toHaveLength(0);
     expect((await req("GET", "/not-a-board")).status).toBe(404);
+  });
+
+  test("pinning copies the item and leaves the source chat a plain chat", async () => {
+    const { req, chats, service } = app();
+    const source: ChatHistoryRecord = { id: "chat-src", title: "Orders", sessionId: "s-src", messages: [{ role: "user", content: "hi" }], updatedAt: 5 };
+    chats.upsert(source);
+    const board = service.create({ title: "Evidence" });
+    expect((await req("POST", `/${board.id}/pin`, { resultId: "res_abc12345", sessionId: "s-src", chatId: "chat-src" })).status).toBe(200);
+    expect((await req("POST", `/${board.id}/pin`, { card: { kind: "note", title: "", body: "from the chat" }, chatId: "chat-src" })).status).toBe(200);
+    expect(chats.get("chat-src")!.boardId).toBeUndefined();
+    expect(service.boardForChat("chat-src")).toBeNull();
+    expect(service.get(board.id).chatId).toBe(board.chatId);
+    expect(chats.boardLinks()).toEqual([{ id: board.chatId!, boardId: board.id }]);
+  });
+});
+
+describe("repairing chats docked in a board that isn't theirs", () => {
+  const plain = (id: string): ChatHistoryRecord => ({ id, title: id, sessionId: `s-${id}`, messages: [{ role: "user", content: "hi" }], updatedAt: 5 });
+
+  test("only the board's own chat keeps board_id; others become plain chats, nothing deleted, once", () => {
+    const { chats, service, dir } = setup();
+    const lines: string[] = [];
+    const board = service.create({ title: "Evidence" });
+    const gone = service.create({ title: "Old" });
+    service.remove(gone.id);
+    for (const id of ["chat-a", "chat-b", "chat-c", "chat-d"]) chats.upsert(plain(id));
+    // As something left them: a chat docked in the board, one also recorded beside its own chat, one in a deleted
+    // board, one in no board.
+    chats.setBoardId("chat-a", board.id);
+    chats.setBoardId("chat-b", gone.id);
+    chats.setBoardId("chat-c", "b0123456789ab");
+    chats.setBoardId("chat-d", board.id);
+    service.store()!.addChat(board.id, "chat-d", 99_999);
+    expect(service.boardForChat("chat-d")).toBe(board.id);
+    const logged = new BoardsService({ dbPath: join(dir, "board.db"), chats: { create: () => null, setBoard: (c, b) => void chats.setBoardId(c, b), exists: (c) => chats.get(c) !== null }, log: (l) => lines.push(l) });
+    const out = logged.repairChatLinks(chats.boardLinks());
+    expect(out.detached.map((d) => d.chatId).sort()).toEqual(["chat-a", "chat-b", "chat-c", "chat-d"]);
+    expect(out.unrecorded).toEqual([{ chatId: "chat-d", boardId: board.id }]);
+    expect(chats.boardLinks()).toEqual([{ id: board.chatId!, boardId: board.id }]);
+    expect(logged.boardForChat("chat-d")).toBeNull();
+    expect(logged.get(board.id).chatId).toBe(board.chatId);
+    for (const id of ["chat-a", "chat-b", "chat-c", "chat-d"]) expect(chats.get(id)!.messages).toHaveLength(1);
+    expect(lines.filter((l) => l.includes("plain chat again"))).toHaveLength(4);
+    // The deleted board still has its own chat recorded: restoring it docks that chat again, and only that one.
+    logged.restore(gone.id);
+    expect(chats.get(gone.chatId!)!.boardId).toBe(gone.id);
+    expect(chats.get("chat-b")!.boardId).toBeUndefined();
+    // Remembered: a second run changes nothing, even for a chat docked wrongly since.
+    chats.setBoardId("chat-a", board.id);
+    expect(logged.repairChatLinks(chats.boardLinks()).detached).toEqual([]);
+    expect(chats.get("chat-a")!.boardId).toBe(board.id);
+    logged.close();
+  });
+
+  test("a board that records no chat keeps a lone claimant and records it; several claimants all go", () => {
+    const { chats, service, dbPath } = setup();
+    const one = service.create({ title: "One" });
+    const two = service.create({ title: "Two" });
+    const db = new Database(dbPath);
+    db.query("DELETE FROM board_chats").run();
+    db.close();
+    service.close();
+    for (const id of ["chat-x", "chat-y"]) chats.upsert(plain(id));
+    chats.setBoardId("chat-x", two.id);
+    chats.setBoardId("chat-y", two.id);
+    const out = service.repairChatLinks(chats.boardLinks());
+    expect(out.recorded).toEqual([one.chatId!]);
+    expect(service.get(one.id).chatId).toBe(one.chatId);
+    expect(chats.get(one.chatId!)!.boardId).toBe(one.id);
+    expect(out.detached.map((d) => d.chatId).sort()).toEqual([two.chatId!, "chat-x", "chat-y"].sort());
+    expect(service.get(two.id).chatId).toBeNull();
+  });
+
+  test("without board.db every link is cleared and no board.db is made", () => {
+    const { chats, service, dbPath } = setup();
+    chats.upsert(plain("chat-z"));
+    chats.setBoardId("chat-z", "b0123456789ab");
+    expect(service.repairChatLinks(chats.boardLinks()).detached).toEqual([{ chatId: "chat-z", boardId: "b0123456789ab" }]);
+    expect(chats.get("chat-z")!.boardId).toBeUndefined();
+    expect(existsSync(dbPath)).toBe(false);
   });
 });

@@ -106,6 +106,7 @@ import {
   getServerStatuses,
   getServerTools,
   initMcp,
+  onMcpStatusChange,
   reloadMcp,
 } from "./mcp/client.js";
 import {
@@ -1304,7 +1305,8 @@ app.delete("/chat/history/:id", (c) => {
   });
 });
 
-app.route("/chat", chatFolderRoutes(chatStore, chatFolderStore));
+// A deleted folder's boards are unfiled with its chats (boardsService is made further down; called only on a request).
+app.route("/chat", chatFolderRoutes(chatStore, chatFolderStore, {}, (folderId) => boardsService.unfileFolder(folderId)));
 app.route("/chat/attachments/", attachmentRoutes(attachmentStore));
 
 // The tools the user can point a message at (the composer's "Use a tool"), by group. Includes MCP and custom tools.
@@ -1935,6 +1937,7 @@ app.route(
       const chat = chatStore.getBySession(sessionId);
       return chat ? { chatId: chat.id, chatTitle: chat.title } : null;
     },
+    folderExists: (folderId) => chatFolderStore.get(folderId) !== null,
   }),
 );
 // A deleted chat leaves its board (the cards stay).
@@ -2304,6 +2307,7 @@ function mcpServerList() {
       toolCount: status?.toolCount ?? 0,
       tools: getServerTools(entry.name),
       ...(status?.error ? { error: status.error } : {}),
+      ...(status?.connecting ? { connecting: true } : {}),
       ...(entry.config.auth ? { auth: entry.config.auth } : {}),
       ...(status?.authRequired
         ? { authRequired: true, authorizeUrl: status.authorizeUrl }
@@ -3239,6 +3243,10 @@ export default Object.assign(app, { port: Number(process.env.PORT) || 3333 });
 
 if (import.meta.main) {
   const { host, port } = settings;
+  // Every change in an MCP server's state (connecting, connected, failed, gone, signed in) goes to the tabs on the
+  // one stream each browser already holds (`/tasks/events`, `{type: "mcp"}`), so Settings → MCP servers, Tools and
+  // the tool picker re-read it without a refresh. Subscribed first, so start-up's own connections are heard.
+  onMcpStatusChange(() => tasksService.serverChanged("mcp"));
   // Fire and forget: MCP tools appear as soon as each server handshakes.
   void initMcp();
   // Ollama helper models (ollama/residency.ts): unloaded when memory is tight or a chat model needs the room, and the
@@ -3252,6 +3260,10 @@ if (import.meta.main) {
   // The journal's sweep: with every "Remember recent chats" turned off it reads the settings and does nothing else.
   // On (the default), an existing install's first sweeps backfill each owner's latest 50 chats, gently (service.ts).
   journal.start();
+  // Once: a chat docked in a board that isn't its own (only the chat made with the board is) becomes a plain chat
+  // again. Clears board_id only; nothing is deleted. Remembered in board.db (BoardsService.repairChatLinks).
+  const links = chatStore.boardLinks();
+  if (links.length > 0) boardsService.repairChatLinks(links);
   console.log(`Rye agent listening on http://${host}:${port}`);
   Bun.serve({
     fetch: app.fetch,

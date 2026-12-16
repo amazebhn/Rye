@@ -1337,8 +1337,9 @@
 /* "More": the pages unpinned in Settings → General → Sidebar, as a nav row opening the app's menu under it. */
 .code-menu.sidebar-more { display: flex; width: 100%; margin-top: 1px; }
 .sidebar-more-menu.code-menu-pop { width: 220px; }
-/* A board row's menu: a chat row's width. */
-.sidebar-board-menu.code-menu-pop { width: 192px; }
+/* A chat or board row's menu (SidebarItemMenu): the sidebar menus' width; its Move to folder ▸ list scrolls. */
+.sidebar-item-menu-pop.code-menu-pop { width: 192px; }
+.sidebar-item-menu-pop .submenu-row .submenu-row-label { flex: 1 1 auto; }
 .sidebar-dropdown-item.is-current { background: var(--sidebar-menu-hover); font-weight: 500; }
 
 /* ── Environment dot (EnvStatus's menu in the chat header) ──────────────── */

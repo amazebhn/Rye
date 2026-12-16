@@ -15,7 +15,7 @@ import {
   type TaskWhen,
 } from "@rye/shared";
 import { clockOptions } from "./clock";
-import { useSyncRefresh } from "./sync";
+import { announceServerChange, useSyncRefresh } from "./sync";
 
 /*
  * Tasks in this tab (docs/design/tasks.md): the list every surface reads (the Tasks page, Home's Today strip, the
@@ -428,6 +428,9 @@ function handle(event: TaskEvent, leader: boolean) {
   } else if (event.type === "run_notice") {
     refreshSoon();
     for (const listener of runNoticeListeners) listener(event.notice, leader);
+  } else if (event.type === "mcp") {
+    // Not a task: an MCP server's state changed. Views that show it follow the `mcp` sync topic.
+    announceServerChange("mcp");
   }
 }
 
@@ -465,6 +468,10 @@ function connect() {
     retryMs = 2_000;
     deriveRunning = true;
     if (state.loaded) refreshSoon();
+    // Whatever was announced while the stream was down (Rye restarting reconnects every MCP server) was missed.
+    const mcp: TaskEvent = { type: "mcp" };
+    channel?.postMessage(mcp);
+    handle(mcp, true);
   };
   // The browser reconnects a stream that drops, but gives up for good when the answer isn't a stream at all,
   // which is what a proxy says while Rye restarts. This tab holds the lock, so no other tab would take over:

@@ -62,13 +62,24 @@ export function groupChats(
     const age = now - at;
     return age < DAY ? 0 : age < 2 * DAY ? 1 : age < 7 * DAY ? 2 : age < 30 * DAY ? 3 : 4;
   };
-  const slot = (entry: SidebarListEntry) => {
-    const items = groups[bucket(entry.at)].items;
-    const before = items.findIndex((e) => e.at < entry.at);
-    items.splice(before === -1 ? items.length : before, 0, entry);
-  };
   for (const chat of chats) groups[bucket(chat.updatedAt ?? 0)].items.push({ kind: "chat", chat, at: chat.updatedAt ?? 0 });
-  for (const note of notes) slot({ kind: "note", note, at: note.at });
-  for (const board of boards) slot({ kind: "board", board, at: board.at });
+  for (const note of notes) slot(groups[bucket(note.at)].items, { kind: "note", note, at: note.at });
+  for (const board of boards) slot(groups[bucket(board.at)].items, { kind: "board", board, at: board.at });
   return groups.filter((g) => g.items.length > 0);
+}
+
+/** Puts `entry` before the first item older than it (items newest first; a tie goes after). */
+function slot(items: SidebarListEntry[], entry: SidebarListEntry): void {
+  const before = items.findIndex((e) => e.at < entry.at);
+  items.splice(before === -1 ? items.length : before, 0, entry);
+}
+
+/**
+ * A chat folder's rows: its chats in their order (the list's own, newest first) with its boards slotted in by their
+ * last activity, by the same rule as the unfiled list, without the date groups (a folder has none).
+ */
+export function folderEntries(chats: readonly ChatRecord[], boards: readonly SidebarBoard[] = []): SidebarListEntry[] {
+  const items: SidebarListEntry[] = chats.map((chat) => ({ kind: "chat", chat, at: chat.updatedAt ?? 0 }));
+  for (const board of boards) slot(items, { kind: "board", board, at: board.at });
+  return items;
 }

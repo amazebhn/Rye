@@ -351,6 +351,11 @@ export type TaskEvent =
   | { type: "chats"; chatId: string; running: string[] }
   /** A run needs the user, or finished: worth a notification. */
   | { type: "run_notice"; notice: TaskRunNotice }
+  /**
+   * Not about tasks: an MCP server's state changed (connecting, connected, failed, gone, signed in). This is the
+   * one stream every browser holds, so it carries that too; tabs re-read their MCP views (the `mcp` sync topic).
+   */
+  | { type: "mcp" }
   /** Nothing happened: the server is checking that the connection is still there. */
   | { type: "ping" };
 

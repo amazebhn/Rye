@@ -8,17 +8,13 @@ import {
   Brain,
   Bot,
   MoreHorizontal,
-  MoreVertical,
   NotebookPen,
   Pencil,
   Pin,
   Trash2,
   MessageCircle,
-  Share2,
   Folder,
   FolderPlus,
-  FolderMinus,
-  Check,
   ChevronRight,
   Plus,
   Search,
@@ -33,8 +29,10 @@ import type { ChatFolder, ChatRecord } from "../../utils/types";
 import { kindClient, kindOf, useAvailableKinds, useCreatableKinds, type ChatKindClient } from "../../chat/kinds";
 import { openAppPath } from "../../utils/routes";
 import { useSidebarNotes, useSidebarNotesMode, type SidebarNote } from "../../utils/sidebarNotes";
-import { groupChats, sidebarBoards, type SidebarBoard, type SidebarListEntry } from "../../utils/sidebarList";
-import { deleteBoard, reloadBoards, renameBoard, restoreBoard, useBoards } from "../../utils/boardsApi";
+import { folderEntries, groupChats, sidebarBoards, type SidebarBoard, type SidebarListEntry } from "../../utils/sidebarList";
+import { boardMarkdown } from "@rye/shared";
+import { deleteBoard, fetchBoard, reloadBoards, renameBoard, restoreBoard, setBoardFolder, useBoards } from "../../utils/boardsApi";
+import SidebarItemMenu from "./SidebarItemMenu";
 import { publish } from "../../utils/sync";
 import { showBoardToast } from "../board/boardToast";
 import { ChatStatusMarks, WorkingSpinner, useCodeActivityByChat } from "./ChatStatus";
@@ -49,6 +47,8 @@ import { BOARD_REF_MIME, SPRING_LOAD_MS, dragRefPayload, springLoads } from "../
 
 const COLLAPSED_FOLDERS_KEY = "rye.collapsed-folders";
 const DRAG_TYPE = "application/x-rye-chat";
+/** A board row dragged onto a folder (or the unfiled list) files it there. */
+const BOARD_DRAG_TYPE = "application/x-rye-board";
 const MENU_WIDTH = 192;
 
 // The browser snapshots the row's square box; a copy on its own compositing layer keeps the corners transparent.
@@ -342,7 +342,7 @@ function NewMenu({ onNewChat, onNewFolder, createKinds = [], onCreateKind, onNew
 }
 
 type FolderModal =
-  | { kind: "create"; moveChatId?: string }
+  | { kind: "create"; moveChatId?: string; moveBoardId?: string }
   | { kind: "rename"; folder: ChatFolder }
   | { kind: "delete"; folder: ChatFolder };
 
@@ -462,9 +462,10 @@ export default function Sidebar({
     () => (onOpenBoard && boards ? sidebarBoards(boards, boardChats) : []),
     [onOpenBoard, boards, boardChats],
   );
-  // A board row's menu opened at the pointer (right-click) or under the row (Shift+F10): which row, and where.
-  const [boardMenuAt, setBoardMenuAt] = useState<{ id: string; x: number; y: number; token: number } | null>(null);
-  const [boardMenuOpenId, setBoardMenuOpenId] = useState<string | null>(null);
+  // A chat or board row's menu (SidebarItemMenu) opened at the pointer (right-click) or under the row (Shift+F10, a
+  // board's): which row ("chat:<id>", "board:<id>"), and where; and which row's menu is open (its ⋯ stays shown).
+  const [rowMenuAt, setRowMenuAt] = useState<{ id: string; x: number; y: number; token: number } | null>(null);
+  const [rowMenuOpenId, setRowMenuOpenId] = useState<string | null>(null);
   const boardMenuKeyAt = useRef(0);
   /** The board row a drag is resting on (it opens after SPRING_LOAD_MS), and the one that just opened (a flash). */
   const [springBoard, setSpringBoard] = useState<string | null>(null);
@@ -496,14 +497,11 @@ export default function Sidebar({
   const SetupDialog = creatingKind && !creatingReady ? kindClient(creatingKind)?.SetupDialog : undefined;
   // Code sessions' live state, for the row indicators (ChatStatusMarks).
   const codeActivity = useCodeActivityByChat();
-  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0 });
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   // A board being renamed from its row (the same dialog as a chat's).
   const [renamingBoard, setRenamingBoard] = useState<{ id: string; title: string } | null>(null);
-  const [submenuPosition, setSubmenuPosition] = useState<{ top: number; left: number } | null>(null);
-  const submenuRef = useRef<HTMLDivElement>(null);
   const [folderMenuId, setFolderMenuId] = useState<string | null>(null);
   const [folderModal, setFolderModal] = useState<FolderModal | null>(null);
   /** The chat waiting for "Delete chat" to be confirmed. */
@@ -523,7 +521,7 @@ export default function Sidebar({
   }, [folderModal]);
 
   useEffect(() => {
-    if (!openMenuId && !folderMenuId) return;
+    if (!folderMenuId) return;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape") closeMenus();
     };
@@ -531,16 +529,10 @@ export default function Sidebar({
     return () => {
       document.removeEventListener("keydown", closeOnEscape);
     };
-  }, [openMenuId, folderMenuId]);
-
-  useEffect(() => {
-    if (submenuPosition) submenuRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
-  }, [submenuPosition]);
+  }, [folderMenuId]);
 
   function closeMenus() {
-    setOpenMenuId(null);
     setFolderMenuId(null);
-    setSubmenuPosition(null);
   }
 
   function toggleFolder(id: string) {
@@ -559,6 +551,15 @@ export default function Sidebar({
   function moveChat(chatId: string, folderId: string | null) {
     closeMenus();
     void onMoveChats([chatId], folderId).catch(() => {});
+  }
+
+  /** Files a board in a folder (its own server-owned field, never its chat's), then reads the list again. */
+  async function moveBoard(boardId: string, folderId: string | null) {
+    try {
+      await setBoardFolder(boardId, folderId);
+    } catch (err) {
+      showBoardToast("Couldn't move the board", undefined, { icon: "alert", detail: err instanceof Error ? err.message : undefined });
+    }
   }
 
   function openFolderModal(modal: FolderModal) {
@@ -581,6 +582,7 @@ export default function Sidebar({
       else {
         const folder = await onCreateFolder(name);
         if (folderModal.moveChatId) await onMoveChats([folderModal.moveChatId], folder.id);
+        if (folderModal.moveBoardId) await moveBoard(folderModal.moveBoardId, folder.id);
       }
       setFolderModal(null);
     } catch (err) {
@@ -590,12 +592,12 @@ export default function Sidebar({
     }
   }
 
-  // Drag a chat onto a folder to file it, or onto the unfiled list to remove it from its folder.
+  // Drag a chat or a board onto a folder to file it, or onto the unfiled list to remove it from its folder.
   function dropProps(target: string | null) {
     const key = target ?? "";
     return {
       onDragOver: (e: React.DragEvent) => {
-        if (!e.dataTransfer.types.includes(DRAG_TYPE)) return;
+        if (!e.dataTransfer.types.includes(DRAG_TYPE) && !e.dataTransfer.types.includes(BOARD_DRAG_TYPE)) return;
         e.preventDefault();
         e.dataTransfer.dropEffect = "move";
         if (dropTarget !== key) setDropTarget(key);
@@ -608,6 +610,8 @@ export default function Sidebar({
         setDropTarget(null);
         const chat = chats.find((c) => c.id === e.dataTransfer.getData(DRAG_TYPE));
         if (chat && (chat.folderId ?? null) !== target) void onMoveChats([chat.id], target).catch(() => {});
+        const board = boards?.find((b) => b.id === e.dataTransfer.getData(BOARD_DRAG_TYPE));
+        if (board && (board.folderId ?? null) !== target) void moveBoard(board.id, target);
       },
     };
   }
@@ -641,11 +645,24 @@ export default function Sidebar({
     } catch {
       // Closing the native share sheet is not an error the UI needs to surface.
     }
-    setOpenMenuId(null);
+  }
+
+  /** A board's Share: the board as Markdown (as its Read view and paper have it), to the share sheet or the clipboard. */
+  async function shareBoard(id: string) {
+    try {
+      const board = await fetchBoard(id);
+      const text = boardMarkdown(board);
+      if (navigator.share) await navigator.share({ title: board.title, text });
+      else {
+        await navigator.clipboard.writeText(text);
+        showBoardToast(`Copied "${board.title}" as Markdown`, undefined, { key: "board-share" });
+      }
+    } catch {
+      // Closing the native share sheet is not an error the UI needs to surface.
+    }
   }
 
   function startRename(chat: ChatRecord) {
-    setOpenMenuId(null);
     setRenamingBoard(null);
     setRenamingId(chat.id);
     setRenameValue(chat.title);
@@ -694,15 +711,18 @@ export default function Sidebar({
 
   /**
    * A board: its icon and title, like a chat row; its chat's marks (the chat itself isn't listed); opens its page. Its
-   * ⋯ menu (Rename, Delete with Undo) also opens at the pointer on a right-click, or under the row on Shift+F10 or the
-   * ContextMenu key. Boards aren't filed in chat folders (that would need a folder field on the board, server-owned).
+   * ⋯ menu is a chat row's (SidebarItemMenu: Share as Markdown, Rename, Move to folder ▸, Delete with Undo), also at the
+   * pointer on a right-click, or under the row on Shift+F10 or the ContextMenu key. Filed in a folder by its own
+   * server-owned `folderId` (the menu, or dragged onto the folder).
    */
   function renderBoard({ board, chat }: SidebarBoard) {
     const isActive = activePanel === "board" && activeBoardId === board.id;
-    const menuOpen = boardMenuOpenId === board.id;
+    const menuKey = `board:${board.id}`;
+    const menuOpen = rowMenuOpenId === menuKey;
+    const currentFolderId = board.folderId && folders.some((f) => f.id === board.folderId) ? board.folderId : undefined;
     const menuAtRow = (row: HTMLElement) => {
       const r = row.getBoundingClientRect();
-      setBoardMenuAt({ id: board.id, x: r.left + 12, y: r.bottom, token: Date.now() });
+      setRowMenuAt({ id: menuKey, x: r.left + 12, y: r.bottom, token: Date.now() });
     };
     // Spring-loading: a task, chat, note, file or address dragged onto the row and held there opens the board, and the
     // drag carries on onto it (the drop makes a link card there). The row flashes as it opens.
@@ -718,6 +738,14 @@ export default function Sidebar({
         aria-current={isActive ? "page" : undefined}
         title={board.title}
         onClick={() => onOpenBoard?.(board.id)}
+        // Dragged onto a folder, it is filed there (as a chat row is).
+        draggable
+        onDragStart={(e) => {
+          e.dataTransfer.setData(BOARD_DRAG_TYPE, board.id);
+          e.dataTransfer.effectAllowed = "move";
+          setRoundedDragImage(e);
+        }}
+        onDragEnd={() => setDropTarget(null)}
         onDragEnter={(e) => {
           if (!onOpenBoard || !springLoads(e.dataTransfer.types) || springBoard === board.id) return;
           window.clearTimeout(springTimer.current);
@@ -750,7 +778,7 @@ export default function Sidebar({
           // already open under the row.
           if (Date.now() - boardMenuKeyAt.current < 500) return;
           if (e.clientX === 0 && e.clientY === 0) menuAtRow(e.currentTarget);
-          else setBoardMenuAt({ id: board.id, x: e.clientX, y: e.clientY, token: Date.now() });
+          else setRowMenuAt({ id: menuKey, x: e.clientX, y: e.clientY, token: Date.now() });
         }}
       >
         <span className="sidebar-kind-icon" aria-hidden="true">
@@ -771,53 +799,36 @@ export default function Sidebar({
             e.stopPropagation();
           }}
         >
-          <CodeMenu
+          <SidebarItemMenu
             label={`Options for ${board.title}`}
-            title="Options"
-            triggerClassName="icon-btn sidebar-menu-btn"
-            menuClassName="sidebar-board-menu"
-            openAt={boardMenuAt?.id === board.id ? boardMenuAt : null}
-            onOpenChange={(open) => {
-              setBoardMenuOpenId((id) => (open ? board.id : id === board.id ? null : id));
-              if (!open) setBoardMenuAt((at) => (at?.id === board.id ? null : at));
+            {...rowMenuProps(menuKey)}
+            folders={folders}
+            currentFolderId={currentFolderId}
+            onShare={() => void shareBoard(board.id)}
+            onRename={() => {
+              closeMenus();
+              setRenamingId(null);
+              setRenamingBoard({ id: board.id, title: board.title });
+              setRenameValue(board.title);
             }}
-            trigger={<MoreVertical size={14} />}
-          >
-            {(close) => (
-              <>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="sidebar-dropdown-item"
-                  onClick={() => {
-                    close();
-                    closeMenus();
-                    setRenamingId(null);
-                    setRenamingBoard({ id: board.id, title: board.title });
-                    setRenameValue(board.title);
-                  }}
-                >
-                  <Pencil size={17} />
-                  <span>Rename</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="sidebar-dropdown-item danger"
-                  onClick={() => {
-                    close();
-                    void removeBoard(board);
-                  }}
-                >
-                  <Trash2 size={17} />
-                  <span>Delete</span>
-                </button>
-              </>
-            )}
-          </CodeMenu>
+            onMove={(folderId) => void moveBoard(board.id, folderId)}
+            onNewFolder={() => openFolderModal({ kind: "create", moveBoardId: board.id })}
+            onDelete={() => void removeBoard(board)}
+          />
         </div>
       </div>
     );
+  }
+
+  /** The open/at state SidebarItemMenu takes, for the row keyed `key` ("chat:<id>", "board:<id>"). */
+  function rowMenuProps(key: string) {
+    return {
+      openAt: rowMenuAt?.id === key ? rowMenuAt : null,
+      onOpenChange: (open: boolean) => {
+        setRowMenuOpenId((id) => (open ? key : id === key ? null : id));
+        if (!open) setRowMenuAt((at) => (at?.id === key ? null : at));
+      },
+    };
   }
 
   /** A recent note: its icon, its file name (as the Notes tree shows it); opens it on the Notes page. */
@@ -855,7 +866,8 @@ export default function Sidebar({
     // A code chat (when the server has code sessions) shows its kind's icon and its session's state.
     const kind = kindOf(chat);
     const KindIcon = kind !== "chat" && kinds.some((k) => k.id === kind) ? kindClient(kind)?.icon : undefined;
-    const menuOpen = openMenuId === chat.id;
+    const menuKey = `chat:${chat.id}`;
+    const menuOpen = rowMenuOpenId === menuKey;
     const currentFolderId = chat.folderId && folders.some((f) => f.id === chat.folderId) ? chat.folderId : undefined;
     const chatAgent = chat.agentId ? agentById.get(chat.agentId) : undefined;
     return (
@@ -875,10 +887,8 @@ export default function Sidebar({
         // A right-click (a two-finger click) opens the row's ⋯ menu at the pointer instead of the browser's.
         onContextMenu={(e) => {
           e.preventDefault();
-          setMenuPosition({ top: Math.min(e.clientY, window.innerHeight - 220), left: Math.min(e.clientX, window.innerWidth - MENU_WIDTH - 8) });
-          setSubmenuPosition(null);
           setFolderMenuId(null);
-          setOpenMenuId(chat.id);
+          setRowMenuAt({ id: menuKey, x: e.clientX, y: e.clientY, token: Date.now() });
         }}
       >
         {chatAgent && (
@@ -900,145 +910,26 @@ export default function Sidebar({
         <ChatStatusMarks chat={chat} running={runningChatIds} codeActivity={codeActivity} isActive={isActive} />
         <div
           className={`sidebar-item-menu${menuOpen ? " open" : ""}`}
+          // The menu is portalled, but in React it is this row's child: its clicks, keys and right-clicks stop here.
           onClick={(e) => e.stopPropagation()}
-          // A right-click on the open menu or its backdrop never reopens it at the row (the backdrop's closes it).
+          onKeyDown={(e) => e.stopPropagation()}
           onContextMenu={(e) => {
             e.preventDefault();
             e.stopPropagation();
-            if ((e.target as HTMLElement).classList.contains("sidebar-dropdown-backdrop")) closeMenus();
           }}
         >
-          <button
-            className="icon-btn sidebar-menu-btn"
-            onClick={(e) => {
-              e.stopPropagation();
-              setMenuPosition(menuPositionFor(e.currentTarget.getBoundingClientRect()));
-              setSubmenuPosition(null);
-              setFolderMenuId(null);
-              setOpenMenuId(menuOpen ? null : chat.id);
-            }}
-            title="Options"
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
-          >
-            <MoreVertical size={14} />
-          </button>
-          {menuOpen && (
-            <>
-              <div
-                className="sidebar-dropdown-backdrop"
-                aria-hidden="true"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  closeMenus();
-                }}
-              />
-              <div
-                className="sidebar-dropdown"
-                role="menu"
-                style={{ top: menuPosition.top, left: menuPosition.left }}
-              >
-                <button
-                  className="sidebar-dropdown-item"
-                  role="menuitem"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void shareChat(chat);
-                  }}
-                >
-                  <Share2 size={17} />
-                  <span>Share</span>
-                </button>
-                <button
-                  className="sidebar-dropdown-item"
-                  role="menuitem"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    startRename(chat);
-                  }}
-                >
-                  <Pencil size={17} />
-                  <span>Rename</span>
-                </button>
-                <button
-                  className="sidebar-dropdown-item sidebar-dropdown-project"
-                  role="menuitem"
-                  aria-haspopup="menu"
-                  aria-expanded={submenuPosition !== null}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    const rect = e.currentTarget.getBoundingClientRect();
-                    const right = menuPosition.left + MENU_WIDTH + 4;
-                    setSubmenuPosition(submenuPosition ? null : {
-                      top: Math.max(8, Math.min(rect.top - 5, window.innerHeight - 280)),
-                      left: right + MENU_WIDTH <= window.innerWidth ? right : Math.max(8, menuPosition.left - MENU_WIDTH - 4),
-                    });
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "ArrowRight") e.currentTarget.click();
-                  }}
-                >
-                  <Folder size={17} />
-                  <span>Move to folder</span>
-                  <ChevronRight className="sidebar-dropdown-chevron" size={16} />
-                </button>
-                <button
-                  className="sidebar-dropdown-item danger"
-                  role="menuitem"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    closeMenus();
-                    // Deleting can't be undone, so ask first.
-                    setConfirmDeleteChat({ id: chat.id, title: chatAgent?.name ?? chat.title, ...(KindIcon && kind === "code" ? { code: true } : {}) });
-                  }}
-                >
-                  <Trash2 size={17} />
-                  <span>Delete</span>
-                </button>
-              </div>
-              {submenuPosition && (
-                <div
-                  ref={submenuRef}
-                  className="sidebar-dropdown sidebar-submenu"
-                  role="menu"
-                  aria-label="Move to folder"
-                  style={{ top: submenuPosition.top, left: submenuPosition.left }}
-                  onKeyDown={(e) => {
-                    if (e.key === "ArrowLeft") setSubmenuPosition(null);
-                  }}
-                >
-                  {folders.map((folder) => (
-                    <button
-                      key={folder.id}
-                      className="sidebar-dropdown-item"
-                      role="menuitemradio"
-                      aria-checked={folder.id === currentFolderId}
-                      disabled={folder.id === currentFolderId}
-                      onClick={() => moveChat(chat.id, folder.id)}
-                    >
-                      {folder.id === currentFolderId ? <Check size={17} /> : <Folder size={17} />}
-                      <span className="sidebar-dropdown-label">{folder.name}</span>
-                    </button>
-                  ))}
-                  {folders.length > 0 && <div className="sidebar-dropdown-separator" role="separator" />}
-                  <button
-                    className="sidebar-dropdown-item"
-                    role="menuitem"
-                    onClick={() => openFolderModal({ kind: "create", moveChatId: chat.id })}
-                  >
-                    <FolderPlus size={17} />
-                    <span>New folder…</span>
-                  </button>
-                  {currentFolderId && (
-                    <button className="sidebar-dropdown-item" role="menuitem" onClick={() => moveChat(chat.id, null)}>
-                      <FolderMinus size={17} />
-                      <span>Remove from folder</span>
-                    </button>
-                  )}
-                </div>
-              )}
-            </>
-          )}
+          <SidebarItemMenu
+            label={`Options for ${chatAgent?.name ?? chat.title}`}
+            {...rowMenuProps(menuKey)}
+            folders={folders}
+            currentFolderId={currentFolderId}
+            onShare={() => void shareChat(chat)}
+            onRename={() => startRename(chat)}
+            onMove={(folderId) => moveChat(chat.id, folderId)}
+            onNewFolder={() => openFolderModal({ kind: "create", moveChatId: chat.id })}
+            // Deleting a chat can't be undone, so it asks first.
+            onDelete={() => setConfirmDeleteChat({ id: chat.id, title: chatAgent?.name ?? chat.title, ...(KindIcon && kind === "code" ? { code: true } : {}) })}
+          />
         </div>
       </div>
     );
@@ -1193,11 +1084,15 @@ export default function Sidebar({
             <div className="sidebar-empty" role="status">{chatsLoading ? "Loading chats…" : "No conversations yet."}</div>
           )}
           {folders.map((folder) => {
-            const items = chats.filter((c) => c.folderId === folder.id);
+            // Its chats and boards, sorted like the unfiled list (each board by its last activity among the chats).
+            const items = folderEntries(chats.filter((c) => c.folderId === folder.id), boardRows.filter((b) => b.board.folderId === folder.id));
+            const itemChats = items.flatMap((e) => (e.kind === "chat" ? [e.chat] : e.kind === "board" && e.board.chat ? [e.board.chat] : []));
             const isCollapsed = collapsed.has(folder.id);
-            const anyRunning = items.some((c) => runningChatIds.has(c.id));
-            const anyUnread = items.some((c) => c.unread);
-            const holdsActive = isCollapsed && activePanel === "chat" && items.some((c) => c.id === activeChatId);
+            const anyRunning = itemChats.some((c) => runningChatIds.has(c.id));
+            const anyUnread = itemChats.some((c) => c.unread);
+            const holdsActive =
+              isCollapsed &&
+              items.some((e) => (e.kind === "chat" ? activePanel === "chat" && e.chat.id === activeChatId : e.kind === "board" && activePanel === "board" && e.board.board.id === activeBoardId));
             const menuOpen = folderMenuId === folder.id;
             return (
               <div
@@ -1223,14 +1118,13 @@ export default function Sidebar({
                         {anyUnread && <span className="sidebar-unread" role="img" aria-label="Unread" />}
                       </span>
                     )}
-                    <span className="sidebar-sops-count" aria-label={`${items.length} chats`}>{items.length}</span>
+                    <span className="sidebar-sops-count" aria-label={`${items.length} ${items.length === 1 ? "item" : "items"}`}>{items.length}</span>
                   </button>
                   <button
                     type="button"
                     className="icon-btn sidebar-folder-menu-btn"
                     onClick={(e) => {
                       setMenuPosition(menuPositionFor(e.currentTarget.getBoundingClientRect()));
-                      setOpenMenuId(null);
                       setFolderMenuId(menuOpen ? null : folder.id);
                     }}
                     aria-label={`Options for ${folder.name}`}
@@ -1267,7 +1161,7 @@ export default function Sidebar({
                 </div>
                 {!isCollapsed && (
                   <div className="sidebar-folder-items">
-                    {items.length === 0 ? <div className="sidebar-folder-empty">No chats</div> : items.map(renderChat)}
+                    {items.length === 0 ? <div className="sidebar-folder-empty">No chats</div> : items.map(renderEntry)}
                   </div>
                 )}
               </div>
@@ -1280,7 +1174,7 @@ export default function Sidebar({
           {groupChats(
             chats.filter((c) => !c.folderId || !folders.some((f) => f.id === c.folderId)),
             notesMode === "mixed" ? recentNotes : [],
-            boardRows,
+            boardRows.filter((b) => !b.board.folderId || !folders.some((f) => f.id === b.board.folderId)),
           ).map((group) => (
             <div className="sidebar-list-group" key={group.label}>
               <div className="sidebar-list-group-label">{group.label}</div>
@@ -1405,7 +1299,7 @@ export default function Sidebar({
       {folderModal?.kind === "delete" && (
         <Modal
           title={`Delete “${folderModal.folder.name}”?`}
-          description="The chats in this folder are not deleted. They move back to your chat list."
+          description="The chats and boards in this folder are not deleted. They move back to your chat list."
           className="sidebar-rename-modal modal--compact"
           onClose={() => setFolderModal(null)}
           footer={
@@ -1429,7 +1323,7 @@ export default function Sidebar({
       {folderModal && folderModal.kind !== "delete" && (
         <Modal
           title={folderModal.kind === "rename" ? "Rename folder" : "New folder"}
-          description={folderModal.kind === "create" && folderModal.moveChatId ? "The chat moves into the new folder." : undefined}
+          description={folderModal.kind === "create" && folderModal.moveChatId ? "The chat moves into the new folder." : folderModal.kind === "create" && folderModal.moveBoardId ? "The board moves into the new folder." : undefined}
           className="sidebar-rename-modal modal--compact"
           onClose={() => setFolderModal(null)}
           lockBackdrop

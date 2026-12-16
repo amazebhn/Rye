@@ -72,6 +72,15 @@ export async function restoreBoard(id: string): Promise<BoardDetail> {
   return out;
 }
 
+/**
+ * Files a board in a chat folder, or unfiles it (null): the board's own field on the server, never its chat's. The
+ * list is read again (and other tabs told, by the `boards` topic every write to /boards/ publishes).
+ */
+export async function setBoardFolder(id: string, folderId: string | null): Promise<void> {
+  await json(await post(`/boards/${id}/folder`, { folder_id: folderId }));
+  await reloadBoards().catch(() => []);
+}
+
 // ── One board ──────────────────────────────────────────────────────────────
 
 export const fetchBoard = async (id: string) => json<BoardDetail>(await fetch(`/boards/${id}`));
@@ -141,14 +150,45 @@ export async function pinToBoard(
   return json<OpResult>(await post(`/boards/${id}/pin`, what));
 }
 
-/** Follows one board's changes: `onChange` with the new version when something changed (by anyone). */
-export function followBoard(id: string, onChange: (version: number) => void, onDeleted: () => void): () => void {
+/**
+ * Follows one board's changes: `onChange` with the new version when something changed (by anyone).
+ *
+ * **Only while the tab is visible** (the blank board, 2026-12-16): an event stream holds one of the few connections
+ * a browser allows per site across all its tabs (6 over HTTP/1.1, which the dev server's proxy speaks), so a few tabs
+ * left on boards used every one, and the next board opened (or the next tab's page) waited for a free connection with
+ * nothing on screen until a reload let go of that tab's own. A hidden tab closes its stream; shown again, it reopens
+ * it and calls `onResume` (the page reads the board, since nothing was announced meanwhile).
+ */
+export function followBoard(id: string, onChange: (version: number) => void, onDeleted: () => void, onResume?: () => void): () => void {
   let source: EventSource | null = null;
   let closed = false;
   let retry: number | undefined;
-  const open = () => {
+  let failed = false;
+  const hidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
+  const stop = () => {
+    window.clearTimeout(retry);
+    retry = undefined;
+    source?.close();
+    source = null;
+  };
+  const onVisibility = () => {
     if (closed) return;
+    if (hidden()) stop();
+    else if (!source && retry === undefined) {
+      open();
+      onResume?.();
+    }
+  };
+  const open = () => {
+    retry = undefined;
+    if (closed || hidden()) return;
     source = new EventSource(`/boards/${id}/events`);
+    // Back after an error (the server restarted, `bun --watch`): what changed meanwhile wasn't announced either.
+    source.onopen = () => {
+      if (!failed) return;
+      failed = false;
+      onResume?.();
+    };
     source.onmessage = (e) => {
       try {
         const event = JSON.parse(e.data as string) as { type: string; version?: number };
@@ -159,14 +199,17 @@ export function followBoard(id: string, onChange: (version: number) => void, onD
       }
     };
     source.onerror = () => {
+      failed = true;
       source?.close();
+      source = null;
       if (!closed) retry = window.setTimeout(open, 3_000);
     };
   };
   open();
+  document.addEventListener("visibilitychange", onVisibility);
   return () => {
     closed = true;
-    window.clearTimeout(retry);
-    source?.close();
+    document.removeEventListener("visibilitychange", onVisibility);
+    stop();
   };
 }
